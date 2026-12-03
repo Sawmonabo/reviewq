@@ -17,6 +17,9 @@ use tokio::process::{Child, Command};
 use super::DesktopOutcome;
 use crate::wsl;
 
+/// The picture Windows shows with ReviewQ's notifications, which each release carries.
+pub const ICON: &[u8] = include_bytes!("../../assets/notification.png");
+
 pub struct WindowsDesktop {
     executable: PathBuf,
     owner: String,

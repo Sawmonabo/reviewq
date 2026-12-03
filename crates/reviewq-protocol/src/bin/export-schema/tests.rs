@@ -23,15 +23,12 @@ use reviewq_protocol::ids::{
 };
 use reviewq_protocol::message_text::MessageText;
 use reviewq_protocol::timestamp::Timestamp;
-use reviewq_protocol::tools::validate::Validators;
-use reviewq_protocol::tools::{TOOLS, Tool, ToolGroup};
 use schemars::JsonSchema;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use super::contract_settings;
-use super::ledger::release_names;
 
 const SHA: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const DIGEST: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
@@ -112,24 +109,6 @@ fn every_schema_override_accepts_its_own_json() {
     ];
     let refused: Vec<_> = ids.into_iter().chain(values).flatten().collect();
     assert!(refused.is_empty(), "{refused:#?}");
-
-    let samples = tool_inputs();
-    let validators = Validators::new(&release_names());
-    for (tool, input) in &samples {
-        if let Err(errors) = validators.validate(*tool, input) {
-            panic!("the {} sample is refused: {errors:?}", tool.name());
-        }
-    }
-    for tool in TOOLS
-        .into_iter()
-        .filter(|tool| tool.group() == ToolGroup::Reviewing)
-    {
-        assert!(
-            samples.iter().any(|(sampled, _)| *sampled == tool),
-            "the {} tool has no sample input",
-            tool.name()
-        );
-    }
 }
 
 /// The error text when the schema the exporter writes for `T` refuses `value`'s JSON.
@@ -256,61 +235,4 @@ fn choice() -> Choice {
         description: "Keep it.".into(),
         preview: Some("Number 7 stays.".into()),
     }
-}
-
-/// At least one input per reviewing tool, after the spec's worked calls. `submit_review` has
-/// two, one for each of its shapes.
-fn tool_inputs() -> [(Tool, Value); 7] {
-    [
-        (
-            Tool::SaveFinding,
-            json!({
-                "title": "Retry writes the same invoice twice",
-                "severity": "P1",
-                "blocking": true,
-                "kind": "functional",
-                "locations": [{ "path": "src/invoices.rs", "line": 74 }],
-                "issue": "The retry builds a fresh idempotency key after the first insert commits.",
-                "consequence": "A lost acknowledgement creates a duplicate invoice.",
-                "evidence": { "kind": "observed", "text": "Replaying the request inserted two rows." },
-                "proposedComment": "Reuse the key stored with the first attempt.",
-                "replyToNote": "9001",
-            }),
-        ),
-        (
-            Tool::SetFindingOutcome,
-            json!({
-                "id": "F-01",
-                "expectedRevision": 1,
-                "outcome": "fixed",
-                "reason": "The retry now reuses the stored key.",
-                "checkedSha": SHA,
-            }),
-        ),
-        (
-            Tool::SaveSection,
-            json!({ "section": "summary", "body": "The MR retries invoice creation." }),
-        ),
-        (Tool::ReadDraft, json!({ "ids": ["F-01"] })),
-        (
-            Tool::SubmitReview,
-            json!({ "verdict": "request_changes", "revision": { "sha": SHA } }),
-        ),
-        (
-            Tool::SubmitReview,
-            json!({
-                "assessments": [{
-                    "discussionId": "D7",
-                    "conclusion": "still_present",
-                    "reason": "The selected guard still permits an empty list.",
-                    "findingIds": ["F-01"],
-                    "nextAction": "waiting_author",
-                }],
-            }),
-        ),
-        (
-            Tool::WaitForUser,
-            json!({ "question": "Should a retried invoice keep its original number?" }),
-        ),
-    ]
 }

@@ -2,7 +2,7 @@
 # Runs one command with the build tools this checkout pins: Rust from rust-toolchain.toml,
 # Node from the "engines" of web/package.json and pnpm from its "packageManager".
 #
-#   tools/package/with-tools.sh <tools-dir> <command> [argument...]
+#   scripts/with-tools.sh <tools-dir> <command> [argument...]
 #
 # A tool already on this machine that fits is used as it is. A missing one is fetched into
 # <tools-dir>, and nothing outside that folder changes. The compiler, make, git and binutils
@@ -137,7 +137,7 @@ need_pnpm() {
 mkdir -p "$1"
 tools=$(cd "$1" && pwd -P)
 shift
-cd "$(dirname "$0")/../.."
+cd "$(dirname "$0")/.."
 system_tools
 need_rust
 need_node

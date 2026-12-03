@@ -39,7 +39,7 @@ jobs:
           fi
 
       - name: Build the release files
-        run: sh tools/package/with-tools.sh target/build-tools make web-install release-assets BUILD_JOBS="$(nproc)"
+        run: sh scripts/with-tools.sh target/build-tools make web-install release-assets BUILD_JOBS="$(nproc)"
 
       - uses: actions/upload-artifact@v7
         with:

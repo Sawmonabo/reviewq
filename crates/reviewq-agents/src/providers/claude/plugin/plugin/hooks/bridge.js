@@ -1,6 +1,6 @@
-async function nativeArgv($) {
+async function programArgv($) {
   const home = await $.env.get("HOME");
-  const binary = await $.env.get("REVIEWQ_NATIVE_BIN");
+  const binary = await $.env.get("REVIEWQ_BIN");
   if (!home?.startsWith("/") || (binary && !binary.startsWith("/"))) {
     return undefined;
   }
@@ -16,8 +16,8 @@ function withProof(state, value) {
 
 export async function invoke($, action, state, value, timeoutMs = 5000) {
   try {
-    const argv = await nativeArgv($);
-    if (!argv) return { error: "ReviewQ could not resolve the installed native helper." };
+    const argv = await programArgv($);
+    if (!argv) return { error: "ReviewQ could not resolve the installed helper." };
     let stdin;
     if (action === "registration") {
       argv.push("claude-companion", state.id);
@@ -51,7 +51,7 @@ export async function invoke($, action, state, value, timeoutMs = 5000) {
 // helper. Nothing awaits between the check of `signal` and the listener on it, which never
 // fires once added to a signal already aborted.
 export async function waitForQuestion($, state, address, questions, signal) {
-  const argv = await nativeArgv($);
+  const argv = await programArgv($);
   const env = argv && await $.process.hookEnv();
   if (!argv || signal.aborted) return undefined;
   argv.push("claude-bridge", "question", state.id);

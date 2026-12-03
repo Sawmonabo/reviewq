@@ -167,7 +167,7 @@ pub(crate) async fn run_bridge(
     let proof = fields.remove("proof");
     if matches!(operation, BridgeOperation::QuestionFinished) {
         fields.remove("answerDigest");
-        if let Some(answers) = fields.remove("nativeAnswers")
+        if let Some(answers) = fields.remove("answers")
             && let Ok(answers) = serde_json::from_value::<ClaudeQuestionAnswers>(answers)
             && let Some(digest) = claude_answer_digest(&answers)
         {
@@ -188,7 +188,7 @@ pub(crate) async fn run_bridge(
                     "protocolVersion": 1,
                     "sessionId": native.as_str(),
                     "cwd": std::env::current_dir()?.canonicalize()?,
-                    "profile": home()?.canonicalize()?,
+                    "agentHome": home()?.canonicalize()?,
                 }),
             );
         }
@@ -214,10 +214,10 @@ pub(crate) async fn run_bridge(
         per_try,
     };
     let reply = match operation {
-        // `track_posting` answers within its tool's deadline, the one limit on the call, so a
+        // `track_action` answers within its tool's deadline, the one limit on the call, so a
         // slow GitLab read ends with its message.
         BridgeOperation::Action | BridgeOperation::ActionStatus => {
-            let deadline = Tool::TrackPosting.deadline();
+            let deadline = Tool::TrackAction.deadline();
             tokio::time::timeout(deadline.limit, daemon.post(request))
                 .await
                 .map_err(|_| deadline.timed_out)??
@@ -270,7 +270,7 @@ fn refused(what: &str, reply: &[u8]) -> String {
     }
 }
 
-/// What the model reads when ReviewQ refuses `track_posting`, from the refusal's error code:
+/// What the model reads when ReviewQ refuses `track_action`, from the refusal's error code:
 /// a declaration when `declare`, else a reconcile. A refused declaration stores nothing. A call
 /// the transcript records under another ReviewQ tool's name, from a plugin loaded before the
 /// current tools, reads Claude Code's `outdated_tool_reply`, as an unknown ledger tool does.
@@ -293,39 +293,39 @@ fn action_refusal(declare: bool, reply: &[u8]) -> String {
             "ReviewQ takes a publication action only in a turn that the user's latest instruction started, typed in this conversation or sent from ReviewQ. This turn did not start that way, so nothing was recorded. Ask the user for the instruction."
         }
         (Ok(ErrorCode::NotFound), true) => {
-            "ReviewQ found no open {TRACK_POSTING} call in the current turn of this conversation's linked review, or a comment names a discussion that is not on the merge request, so nothing was recorded."
+            "ReviewQ found no open {TRACK_ACTION} call in the current turn of this conversation's linked review, or a comment names a discussion that is not on the merge request, so nothing was recorded."
         }
         (Ok(ErrorCode::NotFound), false) => {
-            "ReviewQ found no open {TRACK_POSTING} call in the current turn of this conversation's linked review."
+            "ReviewQ found no open {TRACK_ACTION} call in the current turn of this conversation's linked review."
         }
         (Ok(ErrorCode::StaleRevision), true) => {
             "The merge request no longer matches this declaration: it is not open at reviewedSha, or ReviewQ's settings changed. Nothing was recorded. Read the merge request again before declaring the action."
         }
         (Ok(ErrorCode::StaleRevision), false) => {
-            "The action changed while ReviewQ checked it. Call {TRACK_POSTING} with operation reconcile again to read it."
+            "The action changed while ReviewQ checked it. Call {TRACK_ACTION} with operation reconcile again to read it."
         }
         (Ok(ErrorCode::Conflict), true) => {
-            "Something newer stands in this declaration's way: the merge request is not open, the user has a newer instruction waiting, a later action is declared, or this turn changed while ReviewQ checked it. Nothing was recorded. Call {TRACK_POSTING} with operation reconcile to read the current action."
+            "Something newer stands in this declaration's way: the merge request is not open, the user has a newer instruction waiting, a later action is declared, or this turn changed while ReviewQ checked it. Nothing was recorded. Call {TRACK_ACTION} with operation reconcile to read the current action."
         }
         (Ok(ErrorCode::Conflict), false) => {
             "The merge request or the GitLab user changed since the action was declared, the user has a newer instruction waiting, or this turn changed while ReviewQ checked it."
         }
         (Ok(ErrorCode::IdempotencyConflict), _) => {
-            "This {TRACK_POSTING} call already declared a different action, so nothing new was recorded. Call {TRACK_POSTING} with operation reconcile to read it."
+            "This {TRACK_ACTION} call already declared a different action, so nothing new was recorded. Call {TRACK_ACTION} with operation reconcile to read it."
         }
         (Ok(ErrorCode::PayloadTooLarge), _) => {
             "This action, or the transcript entry ReviewQ read to check it, is larger than ReviewQ accepts."
         }
         (Ok(ErrorCode::Busy), _) => {
-            "ReviewQ cannot settle this action yet, so nothing was recorded. Call {TRACK_POSTING} again in a moment."
+            "ReviewQ cannot settle this action yet, so nothing was recorded. Call {TRACK_ACTION} again in a moment."
         }
         (Ok(ErrorCode::Unavailable), _) => {
-            "ReviewQ could not read GitLab or this conversation's transcript, or the merge request's project is no longer configured, so it could not check the action. Check the GitLab connection and project settings, then call {TRACK_POSTING} again."
+            "ReviewQ could not read GitLab or this conversation's transcript, or the merge request's project is no longer configured, so it could not check the action. Check the GitLab connection and project settings, then call {TRACK_ACTION} again."
         }
         _ => {
-            "ReviewQ failed while checking this action. Call {TRACK_POSTING} with operation reconcile before declaring the action again."
+            "ReviewQ failed while checking this action. Call {TRACK_ACTION} with operation reconcile before declaring the action again."
         }
     };
     // Each sentence names the tool by its one constant.
-    text.replace("{TRACK_POSTING}", Tool::TrackPosting.name())
+    text.replace("{TRACK_ACTION}", Tool::TrackAction.name())
 }

@@ -1,5 +1,5 @@
 import { invoke } from "./bridge.js";
-import { keepCounters } from "./companion.js";
+import { keepCounters } from "./presence.js";
 
 const MAX_TRACKED = 2_048;
 const MAX_INSPECTED = 64;

@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::fs;
 use std::io::Read;
@@ -15,35 +16,20 @@ use super::Failure;
 
 const MAX_MANIFEST: u64 = 4 * 1024 * 1024;
 const MAX_FILES: usize = 16_384;
-const REQUIRED: &[&str] = &[
+/// The release's own files every release holds; each agent's files follow them.
+pub(super) const FIXED: &[&str] = &[
     "bin/reviewq",
     "web/index.html",
     "web/icon.svg",
-    "hosts/claude/.claude-plugin/marketplace.json",
-    "hosts/claude/plugin/.claude-plugin/plugin.json",
-    "hosts/claude/plugin/hooks/hooks.json",
-    "hosts/claude/plugin/hooks/bridge.js",
-    "hosts/claude/plugin/hooks/children.js",
-    "hosts/claude/plugin/hooks/companion.js",
-    "hosts/claude/plugin/hooks/delivery.js",
-    "hosts/claude/plugin/hooks/questions.js",
-    "hosts/claude/plugin/hooks/register.jsx",
-    "hosts/claude/plugin/hooks/settings.js",
-    "hosts/claude/plugin/hooks/tool-schema.js",
-    "hosts/claude/plugin/hooks/tool-schema/manage-changes.js",
-    "hosts/claude/plugin/hooks/tool-schema/manage-reads.js",
-    "hosts/claude/plugin/hooks/tools.js",
-    "hosts/claude/plugin/hooks/workflow.js",
-    "hosts/claude/plugin/skills/reviewq-manage/SKILL.md",
-    "hosts/claude/plugin/types/index.d.ts",
-    "hosts/codex/marketplace/.agents/plugins/marketplace.json",
-    "hosts/codex/marketplace/plugins/reviewq/.codex-plugin/plugin.json",
-    "hosts/codex/marketplace/plugins/reviewq/skills/reviewq-manage/SKILL.md",
-    "hosts/codex/skills/reviewq/SKILL.md",
-    "hosts/codex/skills/reviewq/agents/openai.yaml",
+    "web/diagram-producer.html",
+    "web/stopped.html",
+    "web/worker.js",
+    "web/manifest.webmanifest",
     "packaging/reviewq.service.in",
     "packaging/notification.png",
 ];
+/// The store format a release's service reads, which its manifest names.
+pub(super) const STORE: i64 = 2;
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -55,6 +41,22 @@ pub(super) struct Manifest {
     protocol: u32,
     pub store: i64,
     pub files: Vec<Entry>,
+}
+
+impl Manifest {
+    /// The manifest of a release built from `source`, its files sorted by path.
+    pub(super) fn new(version: String, source: String, mut files: Vec<Entry>) -> Self {
+        files.sort_by(|left, right| left.path.cmp(&right.path));
+        Self {
+            format: 1,
+            version,
+            target: target(),
+            source,
+            protocol: 1,
+            store: STORE,
+            files,
+        }
+    }
 }
 
 #[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
@@ -120,11 +122,10 @@ impl Bundle {
     }
 
     fn verify_supported(&self) -> Result<(), Failure> {
-        let target = format!("{}-unknown-linux-{}", std::env::consts::ARCH, target_env());
         let manifest = &self.manifest;
         if manifest.protocol != 1
-            || manifest.store != 2
-            || manifest.target != target
+            || manifest.store != STORE
+            || manifest.target != target()
             || !path_token(&manifest.version)
             || !hash_string(&manifest.source, 40)
         {
@@ -142,10 +143,10 @@ impl Bundle {
                 return Err(format!("Invalid release entry {}", entry.path).into());
             }
         }
-        if REQUIRED.iter().any(|path| {
+        if required_files()?.any(|path| {
             manifest
                 .files
-                .binary_search_by_key(path, |entry| entry.path.as_str())
+                .binary_search_by_key(&&*path, |entry| entry.path.as_str())
                 .is_err()
         }) {
             return Err("A required release component is missing.".into());
@@ -180,6 +181,20 @@ impl Bundle {
             .iter()
             .filter_map(|entry| Some((entry.path.strip_prefix("web/assets/")?, entry)))
     }
+}
+
+/// Every file a release must hold: its own, then each agent's at the paths it gives.
+pub(super) fn required_files() -> Result<impl Iterator<Item = Cow<'static, str>>, Failure> {
+    let agents = super::build::release_paths()?;
+    Ok(FIXED
+        .iter()
+        .map(|path| Cow::Borrowed(*path))
+        .chain(agents.into_iter().map(Cow::Borrowed)))
+}
+
+/// The platform a release runs on, as its manifest names it.
+pub(super) fn target() -> String {
+    format!("{}-unknown-linux-{}", std::env::consts::ARCH, target_env())
 }
 
 fn walk(root: &Path, directory: &Path, output: &mut BTreeSet<String>) -> Result<(), Failure> {

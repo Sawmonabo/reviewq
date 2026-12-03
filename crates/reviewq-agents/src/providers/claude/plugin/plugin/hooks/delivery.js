@@ -1,6 +1,6 @@
 import { invoke } from "./bridge.js";
 import { currentSettings } from "./settings.js";
-import { claimDelivery, phaseOf } from "./companion.js";
+import { claimDelivery, phaseOf } from "./presence.js";
 
 const PLUGIN = "reviewq";
 

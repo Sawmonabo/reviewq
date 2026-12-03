@@ -81,7 +81,7 @@ pub(crate) async fn call(
         | Tool::ReadDraft
         | Tool::SubmitReview
         | Tool::WaitForUser
-        | Tool::TrackPosting => Err(Error::InvalidRequest),
+        | Tool::TrackAction => Err(Error::InvalidRequest),
     };
     measured(&result?)
 }

@@ -6,9 +6,12 @@ use std::time::Duration;
 
 use reviewq_protocol::ids::ProviderId;
 use reviewq_protocol::providers::{self as lists, ProviderLists};
+use reviewq_protocol::tools::ToolNames;
 use url::Url;
 
 use crate::error::{ProblemKind, ProviderProblem};
+use crate::providers::agents::capabilities::QuestionAnswers;
+use crate::providers::agents::descriptor::AgentDescriptor;
 use crate::providers::agents::registry::{AgentRegistry, RegisteredAgent};
 use crate::providers::agents::transcript::TranscriptFormat;
 use crate::providers::connections::{SettingsField, VerifiedAccount};
@@ -102,41 +105,18 @@ impl Registries {
         &self.lists
     }
 
-    /// The provider names the texts an agent reads from a tool give, each kind by its short
-    /// names, and the Git hosting provider's note ID form. The agents are named by how their
-    /// questions are answered. `Internal` unless exactly one Git hosting provider is installed,
-    /// since the tools read one note ID form.
-    pub fn tool_names(&self) -> Result<reviewq_protocol::tools::ToolNames> {
-        use crate::providers::agents::capabilities::QuestionAnswers;
-        let mut hosts = self
-            .git_hosting
-            .iter()
-            .map(|provider| provider.descriptor());
-        let (Some(host), None) = (hosts.next(), hosts.next()) else {
-            return Err(Error::Internal);
-        };
-        let agents = |answers| {
-            let names: Vec<_> = self
-                .agents
+    /// The provider names the texts an agent reads from a tool give, from the installed
+    /// providers' descriptors (see [`tool_names`]).
+    pub fn tool_names(&self) -> Result<ToolNames> {
+        tool_names(
+            self.agents.iter().map(|agent| agent.provider.descriptor()),
+            self.git_hosting
                 .iter()
-                .map(|agent| agent.provider.descriptor())
-                .filter(|agent| agent.capabilities.question_answers == answers)
-                .map(|agent| agent.short_name)
-                .collect();
-            names.join(" or ")
-        };
-        let trackers: Vec<_> = self
-            .issue_trackers
-            .iter()
-            .map(|provider| provider.descriptor().short_name)
-            .collect();
-        Ok(reviewq_protocol::tools::ToolNames {
-            git_hosting: host.short_name.to_owned(),
-            issue_tracker: trackers.join(" or "),
-            answers_by_tool: agents(QuestionAnswers::Pending),
-            answers_elsewhere: agents(QuestionAnswers::Held),
-            note_id: host.note_id,
-        })
+                .map(|provider| provider.descriptor()),
+            self.issue_trackers
+                .iter()
+                .map(|provider| provider.descriptor()),
+        )
     }
 }
 
@@ -161,6 +141,42 @@ impl ProviderTexts {
             retry_after: retry_after.filter(|_| kind == ProblemKind::RateLimited),
         }
     }
+}
+
+/// The provider names the texts an agent reads from a tool give, each kind by its short names,
+/// and the Git hosting provider's note ID form, from the descriptors of the providers a build
+/// holds. The agents are named by how their questions are answered. `Internal` unless exactly
+/// one Git hosting provider is given, since the tools read one note ID form. The running
+/// service and the release build both take the names from here.
+pub fn tool_names<'a>(
+    agents: impl IntoIterator<Item = &'a AgentDescriptor>,
+    git_hosting: impl IntoIterator<Item = &'a GitHostingDescriptor>,
+    issue_trackers: impl IntoIterator<Item = &'a IssueTrackerDescriptor>,
+) -> Result<ToolNames> {
+    let mut hosts = git_hosting.into_iter();
+    let (Some(host), None) = (hosts.next(), hosts.next()) else {
+        return Err(Error::Internal);
+    };
+    let agents: Vec<_> = agents.into_iter().collect();
+    let answering = |answers| {
+        let names: Vec<_> = agents
+            .iter()
+            .filter(|agent| agent.capabilities.question_answers == answers)
+            .map(|agent| agent.short_name)
+            .collect();
+        names.join(" or ")
+    };
+    let trackers: Vec<_> = issue_trackers
+        .into_iter()
+        .map(|tracker| tracker.short_name)
+        .collect();
+    Ok(ToolNames {
+        git_hosting: host.short_name.to_owned(),
+        issue_tracker: trackers.join(" or "),
+        answers_by_tool: answering(QuestionAnswers::Pending),
+        answers_elsewhere: answering(QuestionAnswers::Held),
+        note_id: host.note_id,
+    })
 }
 
 /// `Conflict` when a pinned account exists and the service now answers as someone else.

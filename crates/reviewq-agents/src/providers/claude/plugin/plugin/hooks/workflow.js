@@ -2,34 +2,10 @@ import { invoke } from "./bridge.js";
 import { actionTool } from "./tool-schema.js";
 import { isUnparsed, refusal, registerTool, toolId, toolResult, unparsedRefusal } from "./tools.js";
 
-const sha = { type: "string", pattern: "^(?:[a-f0-9]{40}|[a-f0-9]{64})$" };
-const digest = { type: "string", pattern: "^[a-f0-9]{64}$" };
-const id = { type: "string", minLength: 1, maxLength: 512 };
-
-const declaration = {
-  type: "object",
-  properties: {
-    intent: { enum: ["comments", "approval", "both", "cancel"] },
-    reviewedSha: sha,
-    comments: { type: "array", maxItems: 50, items: {
-      type: "object",
-      properties: { bodySha256: digest, discussionId: id },
-      required: ["bodySha256"],
-      additionalProperties: false,
-    } },
-  },
-  required: ["intent", "reviewedSha"],
-  additionalProperties: false,
-};
-
-export const actionInput = { type: "object", properties: {
-  operation: { enum: ["declare", "reconcile"] }, declaration,
-}, required: ["operation"], additionalProperties: false };
-
 export const actionToolId = toolId(actionTool.name);
 
 export async function registerWorkflowTools($) {
-  await registerTool($, { ...actionTool, inputSchema: actionInput });
+  await registerTool($, actionTool);
 }
 
 export async function stageAction($, state, event) {

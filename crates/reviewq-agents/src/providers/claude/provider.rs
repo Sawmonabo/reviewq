@@ -274,8 +274,8 @@ pub(crate) struct ClaudeChild {
 /// What the plugin's routes ask of Claude Code's home folder.
 impl Claude {
     /// Whether the plugin's session runs in this installation's Claude Code home folder.
-    pub(crate) fn accepts_profile(&self, profile: &AbsolutePath) -> bool {
-        profile == &self.home
+    pub(crate) fn accepts_home(&self, home: &AbsolutePath) -> bool {
+        home == &self.home
     }
 
     /// Proves `child`, which the plugin reported, from the transcript of its lead `root`.
@@ -319,13 +319,13 @@ impl Claude {
 
     /// Proves the session a plugin hook names from its transcript in this home folder.
     pub(crate) async fn prove(&self, context: ClaudeContext) -> Result<SessionProof, Error> {
-        if context.profile != self.home {
+        if context.agent_home != self.home {
             return Err(Error::Forbidden);
         }
         validate_id(&context.session_id)?;
         self.blocking_read(move |stopped| {
             let identity =
-                AgentIdentity::new(HostProvider::Claude, context.profile, context.session_id);
+                AgentIdentity::new(HostProvider::Claude, context.agent_home, context.session_id);
             let binding = AgentBinding::new(identity, context.cwd);
             let source = claude_lead_source(&binding, context.transcript.as_ref(), stopped)?
                 .ok_or(Error::NotFound)?;

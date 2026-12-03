@@ -1,5 +1,5 @@
 import { invoke } from "./bridge.js";
-import { ledgerTools, manageTools } from "./tool-schema.js";
+import { manageTools, reviewingTools, toolPrefix } from "./tool-schema.js";
 
 // The host's own fields on a tool-call event. An input key that collides with one of them is
 // moved under `$shadowed`.
@@ -10,31 +10,29 @@ const HOST_FIELDS = new Set(["tool", "tool_use_id", "agentId", "requestMeta", "c
 const UNPARSED = "__unparsedToolInput";
 
 // Claude Code names a tool the plugin registers after the plugin.
-export const toolId = name => `mcp__reviewq__${name}`;
+export const toolId = name => `${toolPrefix}${name}`;
 
-export const ledgerToolIds = ledgerTools.map(tool => toolId(tool.name));
+export const reviewingToolIds = reviewingTools.map(tool => toolId(tool.name));
 export const manageToolIds = manageTools.map(tool => toolId(tool.name));
 
-const DRAFT_07 = "http://json-schema.org/draft-07/schema#";
-
 export async function registerServedTools($) {
-  for (const tool of [...ledgerTools, ...manageTools]) await registerTool($, tool);
+  for (const tool of [...reviewingTools, ...manageTools]) await registerTool($, tool);
 }
 
 // Every tool the plugin serves is registered here with its draft 2020-12 schema, the one schema
 // the model reads, the MCP server lists and the service checks each call against. Claude Code
 // 2.1.332 accepts any schema here and checks no plugin tool's input before the call. The draft 7
-// retry is for a host that refuses the newer schema form; Claude Code 2.1.332 accepts both. If
-// the retry fails too, the caller gets the first refusal. Claude Code's check of a plugin's code
-// follows `$` only into plain function calls, so this is a function rather than an object's
-// method.
-export async function registerTool($, { name, description, inputSchema }) {
+// retry, written beside each tool when the release is built, is for a host that refuses the newer
+// schema form; Claude Code 2.1.332 accepts both. If the retry fails too, the caller gets the first
+// refusal. Claude Code's check of a plugin's code follows `$` only into plain function calls, so
+// this is a function rather than an object's method.
+export async function registerTool($, { name, description, inputSchema, inputSchemaDraft07 }) {
   try {
     return await $.tool.register({ name, description, inputSchema });
   } catch (error) {
     let registered;
     try {
-      registered = await $.tool.register({ name, description, inputSchema: draft07(inputSchema) });
+      registered = await $.tool.register({ name, description, inputSchema: inputSchemaDraft07 });
     } catch {
       throw error;
     }
@@ -44,45 +42,13 @@ export async function registerTool($, { name, description, inputSchema }) {
   }
 }
 
-// Keywords whose values are instance data, not schemas, so they are copied as they are, and
-// keywords whose values name schemas, so only the schemas under the names are rewritten.
-const DATA_KEYWORDS = new Set(["const", "default", "enum", "examples"]);
-const SCHEMA_MAPS = new Set(["properties", "patternProperties", "dependentSchemas", "definitions"]);
-
-// The draft 7 form schemars writes of a draft 2020-12 schema it wrote: `$defs` become
-// `definitions`, and a `$ref` with other keywords beside it moves into `allOf`, since draft 7
-// ignores a `$ref`'s siblings. Schemars' draft 7 settings also rewrite `unevaluatedProperties`
-// and `prefixItems`, which no ReviewQ tool schema uses; `make contracts-check` holds this rule
-// to schemars' own draft 7 output for every generated tool, so it fails if one ever does.
-export function draft07(schema) {
-  const { $defs, ...rest } = schema;
-  return downgrade({ ...rest, $schema: DRAFT_07, ...($defs && { definitions: $defs }) });
-}
-
-function downgrade(value) {
-  if (Array.isArray(value)) return value.map(downgrade);
-  if (!value || typeof value !== "object") return value;
-  const { $ref, ...rest } = value;
-  const schema = Object.fromEntries(Object.entries(rest).map(([key, item]) => [key, downgradeChild(key, item)]));
-  if ($ref === undefined) return schema;
-  const ref = { $ref: $ref.replace(/^#\/\$defs\//, "#/definitions/") };
-  if (Object.keys(schema).length === 0) return ref;
-  return { ...schema, allOf: [...(schema.allOf ?? []), ref] };
-}
-
-function downgradeChild(key, item) {
-  if (DATA_KEYWORDS.has(key)) return item;
-  if (!SCHEMA_MAPS.has(key) || !item || typeof item !== "object") return downgrade(item);
-  return Object.fromEntries(Object.entries(item).map(([name, schema]) => [name, downgrade(schema)]));
-}
-
 // The review's ledger. ReviewQ itself answers every call it can be reached for, including one
 // from a conversation that is not linked and a closing call from a subagent.
-export function callLedger($, state, event) {
+export function callReviewing($, state, event) {
   const context = {};
   if (state?.turn?.activeTurn) context.turnId = state.turn.activeTurn;
   if (event.agentId) context.agentId = event.agentId;
-  return callTool($, "ledger", ledgerTools, state, event, context);
+  return callTool($, "ledger", reviewingTools, state, event, context);
 }
 
 // A management call needs no linked review and proves no companion, so it names only the

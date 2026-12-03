@@ -23,7 +23,7 @@ mod workspace;
 const AGENT_COMMANDS: usize = 10;
 /// Where the agents' hidden commands start in `reviewq internal --help`: after the program's
 /// own.
-const AGENT_HIDDEN_COMMANDS: usize = 2;
+const AGENT_HIDDEN_COMMANDS: usize = 3;
 
 type Failure = Box<dyn std::error::Error + Send + Sync>;
 
@@ -121,6 +121,15 @@ enum Internal {
     },
     /// Print the headers an agent host's MCP client sends to ReviewQ, with the agent key.
     McpHeaders,
+    /// Write a release folder from this program and a built web folder.
+    BuildRelease {
+        #[arg(long, value_name = "DIRECTORY")]
+        web: PathBuf,
+        #[arg(long, value_name = "COMMIT")]
+        source: String,
+        #[arg(value_name = "OUTPUT-PARENT")]
+        output: Option<PathBuf>,
+    },
 }
 
 #[derive(Args)]
@@ -238,6 +247,11 @@ async fn execute(options: CommandLine) -> Result<(), Failure> {
         Some(Command::Internal(Internal::VerifyBundle { directory })) => {
             crate::install::verify_bundle(&directory)
         }
+        Some(Command::Internal(Internal::BuildRelease {
+            web,
+            source,
+            output,
+        })) => install::build::build_release(&web, &source, output.as_deref()).await,
         Some(Command::Internal(Internal::McpHeaders)) => {
             let headers = reviewq_daemon::agent_key::headers(&runtime::profile(options.profile)?)?;
             println!("{headers}");

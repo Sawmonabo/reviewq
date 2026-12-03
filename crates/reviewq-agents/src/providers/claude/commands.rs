@@ -178,7 +178,7 @@ pub(crate) async fn register(
         "protocolVersion": 1,
         "sessionId": native.as_str(),
         "cwd": cwd,
-        "profile": home,
+        "agentHome": home,
         "transcript": transcript,
         "target": target,
     }))?;
@@ -288,7 +288,7 @@ pub(crate) async fn run_hook(daemon: &dyn DaemonClient) -> Result<(), Failure> {
     let body = serde_json::to_vec(&serde_json::json!({
         "context": {
             "protocolVersion": 1, "sessionId": session.as_str(), "cwd": hook.cwd.canonicalize()?,
-            "profile": home()?.canonicalize()?, "transcript": transcript,
+            "agentHome": home()?.canonicalize()?, "transcript": transcript,
         },
         "classic": event,
     }))?;

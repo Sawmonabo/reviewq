@@ -2,11 +2,13 @@
 //! these phases at fixed points, for every agent in the list's order, and prints what they
 //! report.
 
+use std::borrow::Cow;
 use std::error::Error as StdError;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use futures_util::future::BoxFuture;
+use reviewq_protocol::tools::ToolNames;
 use serde::{Deserialize, Serialize};
 
 use crate::providers::agents::commands::DaemonClient;
@@ -100,6 +102,20 @@ pub enum OwnedFile {
     Data(&'static str),
     /// In the state folder.
     State(&'static str),
+}
+
+/// One file an agent needs in a release, at its path inside the release.
+pub struct ReleaseFile {
+    pub path: &'static str,
+    pub contents: Cow<'static, [u8]>,
+}
+
+/// What the release being built gives an agent's files: the release's version and the provider
+/// names its tool texts are written with.
+#[derive(Clone, Copy)]
+pub struct ReleaseContext<'a> {
+    pub version: &'a str,
+    pub tools: &'a ToolNames,
 }
 
 /// A phase's failure: the error, with the lines the phase printed before it failed, which the
@@ -206,6 +222,14 @@ pub trait AgentInstaller: Sync {
     fn owned_files(&self) -> &'static [OwnedFile] {
         &[]
     }
+
+    /// Checks the agent's files in a release staged at `staged` before the release is written.
+    fn release_check<'a>(&'a self, _staged: &'a Path) -> BoxFuture<'a, Result<(), InstallError>> {
+        Box::pin(async { Ok(()) })
+    }
+
+    /// Every file the agent needs in a release, at its path inside the release.
+    fn release_files(&self, release: &ReleaseContext<'_>) -> Vec<ReleaseFile>;
 }
 
 /// The installation lock, as the installed service takes it after it starts.

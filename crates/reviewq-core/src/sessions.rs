@@ -105,7 +105,7 @@ impl Core {
 /// hook names it, its transcript.
 pub struct ClaudeContext {
     pub session_id: AgentSessionId,
-    pub profile: AbsolutePath,
+    pub agent_home: AbsolutePath,
     pub cwd: AbsolutePath,
     pub transcript: Option<AbsolutePath>,
 }

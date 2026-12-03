@@ -28,6 +28,7 @@ pub(crate) mod provider;
 pub(crate) mod questions;
 mod readiness;
 pub(crate) mod routes;
+mod tool_modules;
 pub(crate) mod transcript;
 
 pub(crate) const REGISTRATION: AgentRegistration = AgentRegistration {

@@ -1,8 +1,7 @@
 //! Writes one schema of every registered API, event and fixed number type to the path it is
 //! given. The Makefile writes it to `target/schema/api.schema.json`, and the browser types are
 //! generated from it: json-schema-to-typescript writes them as one text, and the
-//! `--browser-modules` mode splits that text into one module per area. A `--claude-…` mode
-//! instead writes one of the Claude plugin's tool modules to standard output.
+//! `--browser-modules` mode splits that text into one module per area.
 
 use std::collections::BTreeMap;
 use std::error::Error;
@@ -23,8 +22,6 @@ use reviewq_protocol::{Failure, Success};
 use schemars::{JsonSchema, generate::SchemaSettings, transform::RemoveRefSiblings};
 use serde_json::{Value, json};
 
-#[path = "export-schema/ledger.rs"]
-mod ledger;
 #[path = "export-schema/modules.rs"]
 mod modules;
 #[cfg(test)]
@@ -166,10 +163,6 @@ fn main() -> Result<(), Box<dyn Error>> {
     let path = std::env::args()
         .nth(1)
         .ok_or("give the path to write the schema to")?;
-    // Until the agents crate writes them, the Claude plugin's tool modules are written here.
-    if path.starts_with("--claude-") {
-        return ledger::export(&path);
-    }
     let registry = registry()?;
     if path == "--browser-modules" {
         let mut paths = std::env::args().skip(2);

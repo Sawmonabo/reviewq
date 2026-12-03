@@ -15,11 +15,10 @@ use serde_json::Value;
 
 use super::CLAUDE;
 use super::records::{RecordType, same_session};
+use crate::providers::claude::tool_modules::TOOL_PREFIX;
 
 const SCAN_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_ROW: u64 = 8 * 1024 * 1024;
-/// What every ReviewQ plugin tool's recorded name starts with, before the tool's name.
-const REVIEWQ_TOOL: &str = "mcp__reviewq__";
 
 /// Where the input an action call answers ends, in which generation of the file.
 pub(crate) struct ClaudeOpening {
@@ -88,10 +87,10 @@ pub(crate) fn claude_workflow_opening(
 }
 
 /// The refusal for a call recorded under `name`, or `None` for the action tool itself,
-/// `track_posting` after `REVIEWQ_TOOL`.
+/// `track_action` after `TOOL_PREFIX`.
 fn named(name: &Value) -> Option<Refusal> {
-    match name.as_str().map(|name| name.strip_prefix(REVIEWQ_TOOL)) {
-        Some(Some(name)) if name == Tool::TrackPosting.name() => None,
+    match name.as_str().map(|name| name.strip_prefix(TOOL_PREFIX)) {
+        Some(Some(name)) if name == Tool::TrackAction.name() => None,
         Some(Some(_)) => Some(Refusal::OutdatedTool),
         _ => Some(Refusal::Conflict),
     }
@@ -258,7 +257,7 @@ mod tests {
 
     use super::*;
 
-    /// The rows Claude Code 2.1.332 writes in a typed turn while `track_posting` runs: the
+    /// The rows Claude Code 2.1.332 writes in a typed turn while `track_action` runs: the
     /// prompt, a finished ToolSearch call, and the running calls named only in
     /// `data-flow-records`, one of them under an earlier ReviewQ tool name; then a background
     /// task's notice and a queued slash command, which change nothing, and a message the user
@@ -272,13 +271,13 @@ mod tests {
                    "message":{"role":"user","content":"Approve the merge request now."}}),
             json!({"type":"assistant","uuid":"search","sessionId":"session","isSidechain":false,
                    "message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_search",
-                              "name":"ToolSearch","input":{"query":"select:mcp__reviewq__track_posting"}}]}}),
+                              "name":"ToolSearch","input":{"query":"select:mcp__reviewq__track_action"}}]}}),
             json!({"type":"user","uuid":"search-result","sessionId":"session","isSidechain":false,
                    "message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_search",
                               "content":"loaded"}]}}),
             json!({"type":"data-flow-records","v":1,"sessionId":"session","records":[
-                   {"tool_name":"mcp__reviewq__track_posting","tool_use_id":"toolu_action",
-                    "server":{"type":"unknown"},"mcp_tool_name":"track_posting"},
+                   {"tool_name":"mcp__reviewq__track_action","tool_use_id":"toolu_action",
+                    "server":{"type":"unknown"},"mcp_tool_name":"track_action"},
                    {"tool_name":"Bash","tool_use_id":"toolu_shell"},
                    {"tool_name":"mcp__reviewq__review_action","tool_use_id":"toolu_old"},
                    {"response_id":"msg_1","listed":["msg_0"]}]}),

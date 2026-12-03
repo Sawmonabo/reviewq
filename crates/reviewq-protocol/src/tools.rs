@@ -44,7 +44,7 @@ pub const TOOLS: [Tool; 15] = [
     Tool::ReadDraft,
     Tool::SubmitReview,
     Tool::WaitForUser,
-    Tool::TrackPosting,
+    Tool::TrackAction,
     Tool::SearchReviews,
     Tool::GetReview,
     Tool::GetFindings,
@@ -64,7 +64,7 @@ labelled!(
         ReadDraft => "read_draft",
         SubmitReview => "submit_review",
         WaitForUser => "wait_for_user",
-        TrackPosting => "track_posting",
+        TrackAction => "track_action",
         SearchReviews => "search_reviews",
         GetReview => "get_review",
         GetFindings => "get_findings",
@@ -90,7 +90,7 @@ impl Tool {
             | Self::ReadDraft
             | Self::SubmitReview
             | Self::WaitForUser => ToolGroup::Reviewing,
-            Self::TrackPosting => ToolGroup::Action,
+            Self::TrackAction => ToolGroup::Action,
             Self::SearchReviews
             | Self::GetReview
             | Self::GetFindings
@@ -163,7 +163,7 @@ impl Tool {
             Self::ReadDraft => root::<reviewing::ReadDraft>(settings),
             Self::SubmitReview => root::<reviewing::SubmitReview>(settings),
             Self::WaitForUser => root::<reviewing::WaitForUser>(settings),
-            Self::TrackPosting => return None,
+            Self::TrackAction => return None,
             Self::SearchReviews => root::<managing::SearchReviews>(settings),
             Self::GetReview => root::<managing::GetReview>(settings),
             Self::GetFindings => root::<managing::GetFindings>(settings),
@@ -226,7 +226,7 @@ impl Tool {
             Self::WaitForUser => {
                 "Pauses the review until the user replies, so your turn can end without submitting it. ReviewQ tells the user only that the review needs input, so give your question as question and also ask it in your reply. This is not your host's own question prompt: it does not ask the user anything for you. For the lead agent only, and refused when no review is open. It publishes nothing and keeps everything saved; once the user replies, submit the review with submit_review. Returns the paused review pass and how many findings and sections changed since the last published version."
             }
-            Self::TrackPosting => action::TRACK_POSTING_DESCRIPTION,
+            Self::TrackAction => action::TRACK_ACTION_DESCRIPTION,
             Self::SearchReviews => {
                 "Finds reviews of every project configured in ReviewQ by text and status, a page at a time. query matches what the dashboard's search matches (merge request title, project path, author, ticket key and title) and the titles of the findings any published report version of the review showed; a review found by a finding title names that finding as matchedFinding, with its run's sessionKey and the receiptId of the newest version that showed it, ready for get_findings. filter picks all, unstarted, working, waiting, needs_input, agent_questions or archived, and both apply; it defaults to all with a query and to needs_input without one. offset and limit page through the list. Returns each review's summary and dashboard link, the total, nextOffset and when ReviewQ last synced the projects."
             }
@@ -327,6 +327,25 @@ impl ToolNames {
     }
 }
 
+/// The schema with every object's keys in byte order, the order the reviewing tools' schemas
+/// and the Claude plugin's tool modules have always been listed in.
+pub fn sorted(value: Value) -> Value {
+    match value {
+        Value::Object(object) => {
+            let mut entries: Vec<_> = object.into_iter().collect();
+            entries.sort_by(|(left, _), (right, _)| left.cmp(right));
+            Value::Object(
+                entries
+                    .into_iter()
+                    .map(|(key, value)| (key, sorted(value)))
+                    .collect(),
+            )
+        }
+        Value::Array(items) => Value::Array(items.into_iter().map(sorted).collect()),
+        other => other,
+    }
+}
+
 /// One self-contained schema of `T` as it is read, which a host registers as a tool's input
 /// schema as is.
 fn root<T: JsonSchema>(settings: SchemaSettings) -> Value {
@@ -381,25 +400,6 @@ fn adapt_strings(schema: &mut Value) {
         }
         Value::Array(items) => items.iter_mut().for_each(adapt_strings),
         _ => (),
-    }
-}
-
-/// The schema with every object's keys in byte order, the order the reviewing tools' schemas
-/// have always been listed in.
-fn sorted(value: Value) -> Value {
-    match value {
-        Value::Object(object) => {
-            let mut entries: Vec<_> = object.into_iter().collect();
-            entries.sort_by(|(left, _), (right, _)| left.cmp(right));
-            Value::Object(
-                entries
-                    .into_iter()
-                    .map(|(key, value)| (key, sorted(value)))
-                    .collect(),
-            )
-        }
-        Value::Array(items) => Value::Array(items.into_iter().map(sorted).collect()),
-        other => other,
     }
 }
 

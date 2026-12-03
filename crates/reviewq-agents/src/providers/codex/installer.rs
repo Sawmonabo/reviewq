@@ -1,7 +1,8 @@
 //! Codex's install steps: the skill link, ReviewQ's hooks in `hooks.json` and Codex's trust
 //! in them, and the Codex plugin that brings the management tools.
 
-use std::path::PathBuf;
+use std::borrow::Cow;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::SystemTime;
 
@@ -9,25 +10,46 @@ use futures_util::future::BoxFuture;
 use reviewq_core::providers::agents::installer::files::exists;
 use reviewq_core::providers::agents::installer::{
     AgentInstaller, AgentRecord, InstallContext, InstallError, InstallFailure, InstallLock,
-    InstallReport, OwnedFile, OwnedLink, ReleaseEntry, Stream, UnitSetting,
+    InstallReport, OwnedFile, OwnedLink, ReleaseContext, ReleaseEntry, ReleaseFile, Stream,
+    UnitSetting,
 };
 use reviewq_core::providers::agents::provider::HookApproval;
 use reviewq_utils::text::with_full_stop;
 use serde::Deserialize;
+use serde_json::Value;
 
 pub(crate) use self::hooks::trust_record;
 use crate::providers::codex::commands::HOOKS_PENDING;
 use crate::providers::codex::descriptor::DESCRIPTOR;
 use crate::providers::codex::routes::{HOOKS, HookReports};
 use crate::providers::codex::{HookRevocation, approve_hooks, revoke_hooks};
+use crate::providers::{content_version, manage_skill, stamp};
 
 mod config_file;
 mod hooks;
 mod json_edit;
 mod plugin;
 
+/// A file of one of Codex's source folders beside this file, `plugin/` or `skills/`, at its
+/// path under the matching folder of `hosts/codex/` in a release.
+macro_rules! release_file {
+    ($release:literal, $source:literal, $path:literal) => {
+        ReleaseFile {
+            path: concat!($release, $path),
+            contents: Cow::Borrowed(include_bytes!(concat!($source, $path))),
+        }
+    };
+}
+
 /// Where the release keeps the skill the link in the Codex home points to.
 const SKILL: &str = "hosts/codex/skills/reviewq";
+/// Where a release keeps the marketplace Codex installs the plugin from, its list and the
+/// plugin's manifest.
+const MARKETPLACE: &str = "hosts/codex/marketplace/";
+const MARKETPLACE_LIST: &str = "hosts/codex/marketplace/.agents/plugins/marketplace.json";
+const PLUGIN: &str = "hosts/codex/marketplace/plugins/reviewq/.codex-plugin/plugin.json";
+/// The refusal of a release whose plugin or marketplace is not ReviewQ's.
+const IDENTITY: &str = "Invalid ReviewQ Codex plugin or marketplace identity";
 
 pub(crate) static INSTALLER: CodexInstaller = CodexInstaller;
 
@@ -202,6 +224,63 @@ impl AgentInstaller for CodexInstaller {
             OwnedFile::State(hooks::OWNERSHIP),
             OwnedFile::State(hooks::SERVICE_NOTE),
         ]
+    }
+
+    /// The marketplace and the plugin are ReviewQ's, and the marketplace finds the plugin in
+    /// its own folder.
+    fn release_check<'a>(&'a self, staged: &'a Path) -> BoxFuture<'a, Result<(), InstallError>> {
+        Box::pin(async move {
+            let read = |path| -> Option<Value> {
+                serde_json::from_slice(&std::fs::read(staged.join(path)).ok()?).ok()
+            };
+            let (Some(plugin), Some(market)) = (read(PLUGIN), read(MARKETPLACE_LIST)) else {
+                return Err(IDENTITY.into());
+            };
+            let entry = market["plugins"]
+                .as_array()
+                .and_then(|plugins| plugins.iter().find(|entry| entry["name"] == "reviewq"));
+            if plugin["name"] != "reviewq"
+                || market["name"] != "reviewq"
+                || entry.is_none_or(|entry| {
+                    entry["source"]["source"] != "local"
+                        || entry["source"]["path"] != "./plugins/reviewq"
+                })
+            {
+                return Err(IDENTITY.into());
+            }
+            Ok(())
+        })
+    }
+
+    /// The marketplace Codex installs the plugin from, with the management skill and the
+    /// plugin's version stamped with what the marketplace holds, and the skill the Codex home
+    /// links to. Codex copies the plugin into a folder named for its version, and `plugin add`
+    /// replaces that copy at a new version or the same one.
+    fn release_files(&self, release: &ReleaseContext<'_>) -> Vec<ReleaseFile> {
+        let mut files = vec![
+            release_file!(
+                "hosts/codex/marketplace/",
+                "plugin/",
+                ".agents/plugins/marketplace.json"
+            ),
+            release_file!(
+                "hosts/codex/marketplace/",
+                "plugin/",
+                "plugins/reviewq/.codex-plugin/plugin.json"
+            ),
+            manage_skill("hosts/codex/marketplace/plugins/reviewq/skills/reviewq-manage/SKILL.md"),
+            release_file!("hosts/codex/skills/", "skills/", "reviewq/SKILL.md"),
+            release_file!(
+                "hosts/codex/skills/",
+                "skills/",
+                "reviewq/agents/openai.yaml"
+            ),
+        ];
+        let version = Value::from(content_version(&files, MARKETPLACE, release.version));
+        stamp(&mut files, PLUGIN, |plugin| {
+            plugin.insert("version".into(), version);
+        });
+        files
     }
 }
 

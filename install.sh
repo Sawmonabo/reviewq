@@ -201,7 +201,7 @@ from_source() {
 		die "a source build needs git, a C compiler and make, and git was not found. Install them with your package manager, then run this again"
 	if [ "$rq_dry_run" = yes ]; then
 		log "would clone the \"$rq_branch\" branch of $rq_repository, build it with its own"
-		log "tools/package/with-tools.sh and run the built \"reviewq install\""
+		log "scripts/with-tools.sh and run the built \"reviewq install\""
 		return 0
 	fi
 	# A measured build filled 2.9 GB of the work folder at its peak.
@@ -216,11 +216,11 @@ from_source() {
 	log "building the \"$rq_branch\" branch from source; this takes several minutes"
 	git clone --quiet --depth 1 --branch "$rq_branch" "$rq_repository" "$rq_work/source" ||
 		die "could not fetch the \"$rq_branch\" branch of $rq_repository"
-	[ -f "$rq_work/source/tools/package/with-tools.sh" ] ||
-		die "that branch has no tools/package/with-tools.sh, so this installer cannot build it"
+	[ -f "$rq_work/source/scripts/with-tools.sh" ] ||
+		die "that branch has no scripts/with-tools.sh, so this installer cannot build it"
 	rq_jobs=$(getconf _NPROCESSORS_ONLN 2>/dev/null) || rq_jobs=2
 	# The person's own Claude Code, whatever its version, must not decide whether this builds.
-	REVIEWQ_PACKAGE_CLAUDE=skip sh "$rq_work/source/tools/package/with-tools.sh" "$rq_work/tools" \
+	REVIEWQ_PACKAGE_CLAUDE=skip sh "$rq_work/source/scripts/with-tools.sh" "$rq_work/tools" \
 		make web-install package BUILD_JOBS="$rq_jobs" PACKAGE_OUT="$rq_work/built" ||
 		die "the build failed; nothing was installed"
 	set -- "$rq_work"/built/reviewq-*

@@ -573,7 +573,7 @@ impl LaunchStore for Core {
 /// Whether a launch made in the last 30 seconds, in the context's folder and home folder, may
 /// still become the context's session.
 pub(crate) fn pending_launches(db: &Connection, context: &ClaudeContext) -> Result<bool, Error> {
-    let profile = context.profile.as_path().as_os_str().as_bytes();
+    let profile = context.agent_home.as_path().as_os_str().as_bytes();
     let reserved_profile = serde_json::to_string(profile).map_err(|_| Error::Internal)?;
     // The provisional hint only drives the companion's bounded startup retries.
     // Linkage still requires the exact registered native identity and transcript.

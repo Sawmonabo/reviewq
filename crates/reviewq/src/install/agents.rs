@@ -108,8 +108,7 @@ mod tests {
     /// reads that choice back from the unit's bytes rather than from its own environment.
     #[test]
     fn each_agent_renders_its_unit_line_and_reads_it_back() -> Result<(), Failure> {
-        let template =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packaging/reviewq.service.in");
+        let template = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/reviewq.service.in");
         let home = PathBuf::from("/home/someone");
         for named in [true, false] {
             let paths = |explicit| Paths {

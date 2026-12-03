@@ -1,11 +1,15 @@
 //! The agents ReviewQ works with, each in its own folder, and the one list of them.
 
+use std::borrow::Cow;
 use std::path::PathBuf;
 
+use data_encoding::HEXLOWER;
 use reviewq_core::providers::agents::descriptor::AgentHome;
-use reviewq_core::providers::agents::installer::InstallFailure;
+use reviewq_core::providers::agents::installer::{InstallFailure, ReleaseContext, ReleaseFile};
 use reviewq_core::providers::agents::registry::AgentRegistration;
 use reviewq_platform::folders::find_executable;
+use serde_json::{Map, Value};
+use sha2::{Digest, Sha256};
 
 mod absent;
 mod claude;
@@ -13,6 +17,8 @@ mod codex;
 
 /// Every agent, one line each, in the order commands ask them.
 pub const AGENT_PROVIDERS: &[AgentRegistration] = &[codex::REGISTRATION, claude::REGISTRATION];
+/// The management skill, which each agent's plugin carries at its own path.
+const MANAGE_SKILL: &[u8] = include_bytes!("../assets/skills/reviewq-manage/SKILL.md");
 
 /// An agent's home folder: the folder its variable names, else its folder under the user's
 /// home. `None` unless the path is absolute.
@@ -41,6 +47,73 @@ pub fn default_executable(
         .filter(|home| home.is_absolute())?;
     let executable = home.join(".local/bin").join(name);
     executable.is_file().then_some(executable)
+}
+
+/// Every file the agents need in a release, at its path inside the release, plugin versions
+/// stamped.
+pub fn release_files(release: &ReleaseContext<'_>) -> Vec<ReleaseFile> {
+    AGENT_PROVIDERS
+        .iter()
+        .flat_map(|agent| agent.installer.release_files(release))
+        .collect()
+}
+
+/// The management skill at `path` in a release.
+pub(crate) fn manage_skill(path: &'static str) -> ReleaseFile {
+    ReleaseFile {
+        path,
+        contents: Cow::Borrowed(MANAGE_SKILL),
+    }
+}
+
+/// The version an agent's plugin is stamped with: the release's version up to its first `+`,
+/// then `+reviewq.` and the first 20 hex digits of the SHA-256 of what the agent installs from
+/// under `root`, taken before the stamp, so a change to any of those files gives the agent a new
+/// version to update to. That digest is over the JSON list of each file's path below `root` and
+/// its SHA-256, sorted by path, and a newline.
+pub(crate) fn content_version(files: &[ReleaseFile], root: &str, version: &str) -> String {
+    let mut listed: Vec<[String; 2]> = files
+        .iter()
+        .filter_map(|file| {
+            let path = file.path.strip_prefix(root)?;
+            Some([
+                path.to_owned(),
+                HEXLOWER.encode(&Sha256::digest(&file.contents)),
+            ])
+        })
+        .collect();
+    listed.sort();
+    let mut text = Value::from(
+        listed
+            .into_iter()
+            .map(|pair| Value::from(pair.to_vec()))
+            .collect::<Vec<_>>(),
+    )
+    .to_string();
+    text.push('\n');
+    let digest = HEXLOWER.encode(&Sha256::digest(text.as_bytes()));
+    let release = version.split('+').next().unwrap_or(version);
+    format!("{release}+reviewq.{}", &digest[..20])
+}
+
+/// Rewrites the JSON file at `path` among `files` with `edit`, compact and with a final newline,
+/// its keys in the file's own order. A file that is not a JSON object is left as it is, and the
+/// agent's release check refuses it.
+pub(crate) fn stamp(
+    files: &mut [ReleaseFile],
+    path: &str,
+    edit: impl FnOnce(&mut Map<String, Value>),
+) {
+    let Some(file) = files.iter_mut().find(|file| file.path == path) else {
+        return;
+    };
+    let Ok(Value::Object(mut object)) = serde_json::from_slice(&file.contents) else {
+        return;
+    };
+    edit(&mut object);
+    let mut text = Value::Object(object).to_string();
+    text.push('\n');
+    file.contents = Cow::Owned(text.into_bytes());
 }
 
 /// ReviewQ's entry in one of an agent's lists, found by the `key` that names it. An agent

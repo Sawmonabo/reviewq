@@ -10,8 +10,6 @@ RELEASE_OUT ?= target/release-assets
 override SCHEMA := target/schema/api.schema.json
 override TYPES_TEXT := target/schema/api.ts
 override TYPES := web/src/api/generated
-# The Claude plugin's tool modules, which export-schema writes.
-override CLAUDE_TOOLS := hosts/claude/plugin/hooks/tool-schema
 ifeq ($(CARGO_DRIVER),mbx)
 # Cached build-script artifacts can be read-only when plain Cargo recompiles them.
 RUST_COMMAND = CARGO_TARGET_DIR="$(or $(CARGO_TARGET_DIR),target)/mbx" mbx
@@ -20,9 +18,9 @@ RUST_COMMAND = $(CARGO_DRIVER)
 endif
 EXPORT_SCHEMA = $(RUST_COMMAND) run --locked --quiet -p reviewq-protocol --bin export-schema -j $(BUILD_JOBS) --
 
-.PHONY: check deny schema types types-check contracts contracts-check rust-check fmt-check lint test doc-test web-check web-build web-install web-test fmt check-low check-cached test-package package release-assets
+.PHONY: check deny schema types types-check rust-check fmt-check lint test doc-test web-check web-build web-install web-test fmt check-low check-cached test-package package release-assets
 
-check: deny types-check contracts-check rust-check web-check
+check: deny types-check rust-check web-check
 
 # Which crates may use SQLite, the MCP library, the HTTP server and client, and the file watcher.
 deny:
@@ -47,27 +45,6 @@ types-check: schema
 	$(EXPORT_SCHEMA) --browser-modules $(TYPES_TEXT) target/schema/generated
 	diff -ru $(TYPES) target/schema/generated
 
-# Write the Claude plugin's tool modules into a scratch folder and check them; contracts then
-# replaces the checked-in modules, and contracts-check compares them.
-contracts contracts-check:
-	@set -eu; \
-		scratch=$$(mktemp -d); trap 'find "$$scratch" -depth -delete' EXIT; \
-		export_schema() { $(EXPORT_SCHEMA) "$$1"; }; \
-		mkdir "$$scratch/tool-schema"; \
-		export_schema --claude-tool-schema > "$$scratch/tool-schema.js"; \
-		for part in reads changes; do \
-			export_schema "--claude-manage-$$part" > "$$scratch/tool-schema/manage-$$part.js"; \
-		done; \
-		export_schema --claude-tool-fallback > "$$scratch/tool-fallback.json"; \
-		node tools/check-claude-tools.mjs "$$scratch"; \
-		if [ "$@" = contracts-check ]; then \
-			diff -u $(CLAUDE_TOOLS).js "$$scratch/tool-schema.js"; \
-			diff -ru $(CLAUDE_TOOLS) "$$scratch/tool-schema"; \
-		else \
-			cp "$$scratch/tool-schema.js" $(CLAUDE_TOOLS).js; \
-			cp "$$scratch"/tool-schema/manage-*.js $(CLAUDE_TOOLS)/; \
-		fi
-
 rust-check: fmt-check lint test doc-test
 
 fmt-check:
@@ -88,9 +65,45 @@ web-check:
 web-build:
 	cd web && pnpm run build
 
-package: web-build
-	cargo build --locked --release -p reviewq -j $(BUILD_JOBS)
-	node tools/package/assemble.mjs $(if $(PACKAGE_OUT),"$(PACKAGE_OUT)")
+# Check that the tree is clean, build the web files and the program, then let the program write
+# the release folder: the program, the web files, the files compiled into it at their installed
+# paths, and the file list. Git and the ELF loader belong to the build machine, so their checks
+# stay here.
+package:
+	@set -eu; \
+		[ -z "$$(git status --porcelain)" ] || { printf '%s\n' 'Package an exact committed source tree.' >&2; exit 1; }; \
+		source=$$(git rev-parse HEAD); \
+		$(MAKE) --no-print-directory web-build; \
+		cargo build --locked --release -p reviewq -j $(BUILD_JOBS); \
+		metadata=$$(cargo metadata --locked --format-version 1 --no-deps); \
+		target=$$(printf '%s\n' "$$metadata" | sed -n 's/.*"target_directory":"\([^"]*\)".*/\1/p'); \
+		[ -n "$$target" ] || { printf '%s\n' 'Cargo did not report its target folder.' >&2; exit 1; }; \
+		out="$(or $(PACKAGE_OUT),$$target/package)"; \
+		before=$$(ls -A "$$out" 2>/dev/null || :); \
+		elf=$$(readelf --wide --program-headers "$$target/release/reviewq"); \
+		loader=$$(printf '%s\n' "$$elf" | sed -n 's/.*Requesting program interpreter: \([^]][^]]*\)\].*/\1/p'); \
+		if [ -n "$$loader" ]; then platform="Platform loader $$loader"; \
+		else platform='Static executable (no ELF interpreter)'; fi; \
+		"$$target/release/reviewq" internal build-release --web web/dist --source "$$source" "$$out" | { \
+			held=; finished=; \
+			while IFS= read -r line; do \
+				case "$$line" in \
+				'Bundle SHA-256 '*) \
+					if [ -n "$$(git status --porcelain)" ] || [ "$$source" != "$$(git rev-parse HEAD)" ]; then \
+						parent=$$(realpath -- "$$out"); \
+						case "$$held" in "$$parent"/reviewq-?*) \
+							printf '%s\n' "$$before" | grep -qxF -- "$${held##*/}" || rm -rf -- "$$held" ;; \
+						esac; \
+						printf '%s\n' 'Source changed while packaging.' >&2; exit 1; \
+					fi; \
+					printf '%s\n' "$$platform" "$$held" "$$line"; held=; finished=1 ;; \
+				/*) [ -z "$$held" ] || printf '%s\n' "$$held"; held=$$line ;; \
+				*) [ -z "$$held" ] || printf '%s\n' "$$held"; held=; printf '%s\n' "$$line" ;; \
+				esac; \
+			done; \
+			[ -z "$$held" ] || printf '%s\n' "$$held"; \
+			[ -n "$$finished" ]; \
+		}
 
 # The files of one GitHub release: the bundle as an archive, install.sh and their checksums.
 # LICENSE and NOTICE travel beside the bundle folder, because the bundle check rejects any

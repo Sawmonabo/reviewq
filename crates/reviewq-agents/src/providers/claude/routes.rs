@@ -140,7 +140,7 @@ impl ClaudeRoutes<'_> {
             return Err(Error::InvalidRequest);
         }
         let context = command.context()?;
-        if !self.present()?.accepts_profile(&context.profile) {
+        if !self.present()?.accepts_home(&context.agent_home) {
             return Err(Error::Forbidden);
         }
         let registered = match self.verified_context(command).await {
@@ -176,7 +176,7 @@ impl ClaudeRoutes<'_> {
         let binding = AgentBinding::new(
             AgentIdentity::new(
                 HostProvider::Claude,
-                context.profile.clone(),
+                context.agent_home.clone(),
                 context.session_id.clone(),
             ),
             context.cwd.clone(),
@@ -230,7 +230,7 @@ impl ClaudeRoutes<'_> {
 struct ClaudeCommand {
     protocol_version: u16,
     session_id: String,
-    profile: PathBuf,
+    agent_home: PathBuf,
     cwd: PathBuf,
     transcript: Option<PathBuf>,
     target: Option<String>,
@@ -240,7 +240,7 @@ impl ClaudeCommand {
     fn context(&self) -> Result<ClaudeContext> {
         Ok(ClaudeContext {
             session_id: parse(&self.session_id)?,
-            profile: absolute(self.profile.clone())?,
+            agent_home: absolute(self.agent_home.clone())?,
             cwd: absolute(self.cwd.clone())?,
             transcript: self.transcript.clone().map(absolute).transpose()?,
         })

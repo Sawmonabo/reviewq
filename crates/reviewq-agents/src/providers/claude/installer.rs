@@ -1,6 +1,7 @@
 //! Claude Code's install steps: ReviewQ's marketplace and plugin, registered with Claude
 //! Code's own plugin commands from the active release's folder.
 
+use std::borrow::Cow;
 use std::io::Read;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -9,17 +10,38 @@ use futures_util::future::BoxFuture;
 use reviewq_core::providers::agents::installer::files::{REGULAR, conflict, refused_file};
 use reviewq_core::providers::agents::installer::{
     AgentInstaller, AgentRecord, InstallContext, InstallError, InstallFailure, InstallReport,
-    ReleaseEntry, Stream, UnitSetting,
+    ReleaseContext, ReleaseEntry, ReleaseFile, Stream, UnitSetting,
 };
 use reviewq_platform::process::run_command;
 use reviewq_utils::fs::open_regular;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde_json::Value;
 use tokio::process::Command;
 
 use crate::providers::claude::descriptor::DESCRIPTOR;
-use crate::providers::own;
+use crate::providers::claude::tool_modules;
+use crate::providers::{content_version, manage_skill, own, stamp};
+
+/// A file of the plugin's source folder, `plugin/` beside this file, at its path under
+/// `hosts/claude/` in a release.
+macro_rules! plugin_file {
+    ($path:literal) => {
+        ReleaseFile {
+            path: concat!("hosts/claude/", $path),
+            contents: Cow::Borrowed(include_bytes!(concat!("plugin/", $path))),
+        }
+    };
+}
 
 const NAME: &str = "reviewq@reviewq";
+/// Where a release keeps the marketplace, the plugin's manifest and the marketplace's list.
+const ROOT: &str = "hosts/claude/";
+const PLUGIN: &str = "hosts/claude/plugin/.claude-plugin/plugin.json";
+const MARKETPLACE: &str = "hosts/claude/.claude-plugin/marketplace.json";
+/// What selects the `claude` program that checks a release's plugin, or `skip`.
+const RELEASE_CLAUDE: &str = "REVIEWQ_PACKAGE_CLAUDE";
+/// The refusal of a release whose plugin or marketplace is not ReviewQ's.
+const IDENTITY: &str = "Invalid ReviewQ Claude plugin or marketplace identity";
 
 pub(crate) static INSTALLER: ClaudeInstaller = ClaudeInstaller;
 
@@ -132,6 +154,57 @@ impl AgentInstaller for ClaudeInstaller {
                 value,
             })
             .collect()
+    }
+
+    /// The marketplace and the plugin are ReviewQ's, then pass Claude Code's own strict check
+    /// when its program is there.
+    fn release_check<'a>(&'a self, staged: &'a Path) -> BoxFuture<'a, Result<(), InstallError>> {
+        Box::pin(async move {
+            check_identity(staged)?;
+            Ok(check_release(&staged.join("hosts/claude")).await?)
+        })
+    }
+
+    /// The marketplace and the plugin, with the plugin's tool modules and the management
+    /// skill, the plugin's version and the marketplace's stamped with what they hold.
+    fn release_files(&self, release: &ReleaseContext<'_>) -> Vec<ReleaseFile> {
+        let mut files = vec![
+            plugin_file!(".claude-plugin/marketplace.json"),
+            plugin_file!("plugin/.claude-plugin/plugin.json"),
+            plugin_file!("plugin/hooks/hooks.json"),
+            plugin_file!("plugin/hooks/bridge.js"),
+            plugin_file!("plugin/hooks/children.js"),
+            plugin_file!("plugin/hooks/presence.js"),
+            plugin_file!("plugin/hooks/delivery.js"),
+            plugin_file!("plugin/hooks/questions.js"),
+            plugin_file!("plugin/hooks/register.jsx"),
+            plugin_file!("plugin/hooks/settings.js"),
+            plugin_file!("plugin/hooks/tools.js"),
+            plugin_file!("plugin/hooks/workflow.js"),
+        ];
+        files.extend(tool_modules::files(release.tools));
+        files.push(manage_skill(
+            "hosts/claude/plugin/skills/reviewq-manage/SKILL.md",
+        ));
+        let version = Value::from(content_version(&files, ROOT, release.version));
+        stamp(&mut files, PLUGIN, |plugin| {
+            plugin.insert("version".into(), version.clone());
+        });
+        stamp(&mut files, MARKETPLACE, |market| {
+            if let Value::Object(metadata) = market
+                .entry("metadata")
+                .or_insert_with(|| Value::Object(Default::default()))
+            {
+                metadata.insert("version".into(), version.clone());
+            }
+            if let Some(Value::Array(plugins)) = market.get_mut("plugins")
+                && let Some(Value::Object(entry)) =
+                    plugins.iter_mut().find(|entry| entry["name"] == "reviewq")
+            {
+                entry.insert("version".into(), version);
+            }
+        });
+        files
     }
 }
 
@@ -500,6 +573,87 @@ fn release_marketplace(cx: &InstallContext, release: ReleaseEntry<'_>) -> PathBu
         .join("releases")
         .join(release.release)
         .join("hosts/claude")
+}
+
+/// The staged plugin and marketplace name ReviewQ, and the marketplace's ReviewQ entry finds
+/// the plugin in its `plugin` folder.
+fn check_identity(staged: &Path) -> Result<(), InstallFailure> {
+    let read = |path| -> Option<Value> {
+        serde_json::from_slice(&std::fs::read(staged.join(path)).ok()?).ok()
+    };
+    let (Some(plugin), Some(market)) = (read(PLUGIN), read(MARKETPLACE)) else {
+        return Err(IDENTITY.into());
+    };
+    let entry = market["plugins"]
+        .as_array()
+        .and_then(|plugins| plugins.iter().find(|entry| entry["name"] == "reviewq"));
+    if plugin["name"] != "reviewq"
+        || market["name"] != "reviewq"
+        || entry.is_none_or(|entry| entry["source"] != "./plugin")
+    {
+        return Err(IDENTITY.into());
+    }
+    Ok(())
+}
+
+/// Claude Code's strict check of the staged marketplace and of its plugin, run in a new folder
+/// that is the program's working folder, home and Claude Code home, with only `PATH` passed on.
+/// `REVIEWQ_PACKAGE_CLAUDE` names the program, or `skip`; without it, the user's
+/// `~/.local/bin/claude`, and no check when that is missing.
+async fn check_release(marketplace: &Path) -> Result<(), InstallFailure> {
+    let selected = std::env::var_os(RELEASE_CLAUDE).filter(|value| !value.is_empty());
+    if selected.as_deref() == Some("skip".as_ref()) {
+        println!("Claude validation skipped.");
+        return Ok(());
+    }
+    let executable = match &selected {
+        Some(selected) => PathBuf::from(selected),
+        None => {
+            PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".local/bin/claude")
+        }
+    };
+    if !executable.exists() {
+        if selected.is_some() {
+            return Err(format!("{RELEASE_CLAUDE} does not exist").into());
+        }
+        println!("Claude validation unavailable. Set {RELEASE_CLAUDE} to select the host.");
+        return Ok(());
+    }
+    let executable = std::path::absolute(executable)?;
+    let config = tempfile::Builder::new()
+        .prefix("reviewq-claude-validate.")
+        .tempdir()?;
+    let verify = async |args: &[&std::ffi::OsStr]| -> Result<String, InstallFailure> {
+        let mut command = Command::new(&executable);
+        command
+            .args(args)
+            .current_dir(config.path())
+            .env_clear()
+            .env("HOME", config.path())
+            .env(DESCRIPTOR.home.variable, config.path());
+        if let Some(path) = std::env::var_os("PATH") {
+            command.env("PATH", path);
+        }
+        Ok(run_command(command, true).await?.checked(false)?.1)
+    };
+    let version = verify(&["--version".as_ref()]).await?;
+    for directory in [marketplace, &marketplace.join("plugin")] {
+        let result: Value = serde_json::from_str(
+            &verify(&[
+                "plugin".as_ref(),
+                "validate".as_ref(),
+                "--strict".as_ref(),
+                "--json".as_ref(),
+                directory.as_os_str(),
+            ])
+            .await?,
+        )?;
+        if result["success"] != true {
+            return Err("Claude strict validation failed".into());
+        }
+    }
+    println!("Claude strict marketplace and plugin validation passed ({version})");
+    Ok(())
 }
 
 fn string(path: &Path) -> Result<&str, InstallFailure> {

@@ -15,6 +15,7 @@ use sha2::Digest;
 
 pub(crate) mod agents;
 pub(crate) mod bridge;
+pub(crate) mod build;
 mod bundle;
 pub(crate) mod data;
 mod files;

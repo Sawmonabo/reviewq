@@ -1,5 +1,5 @@
 import { invoke, waitForQuestion } from "./bridge.js";
-import { keepTurn } from "./companion.js";
+import { keepTurn } from "./presence.js";
 
 function signature(questions) {
   if (!Array.isArray(questions)) return undefined;
@@ -27,7 +27,7 @@ export async function observeQuestion($, state, event, next, { refresh, heartbea
   await keepTurn($, state, { question: callId });
   refresh();
   let status = "closed";
-  let nativeAnswers;
+  let answers;
   const stop = new AbortController();
   try {
     const turnId = state.turn.activeTurn;
@@ -41,26 +41,26 @@ export async function observeQuestion($, state, event, next, { refresh, heartbea
           question.address = { generation: state.generation, turnId, assistantId: openings[0], callId };
         }
       } catch {
-        // The native question still runs when its transcript is unavailable.
+        // The question still runs when its transcript is unavailable.
       }
     }
     const active = () => current() && !question.ambiguous && !next.signal.aborted && !stop.signal.aborted &&
       state.turn.activeTurn === question.address.turnId && state.questionCalls.get(callId) === question;
-    const native = next(event).then(result => ({ result }));
+    const asked = next(event).then(result => ({ result }));
     // A dialog closed by the dashboard's answer may still reject after the hook returned.
-    native.catch(() => {});
+    asked.catch(() => {});
     const answered = question.address ? remoteAnswer($, state, question, event.questions, active, heartbeat, stop.signal) : undefined;
-    const first = answered ? await Promise.race([native, answered]) : await native;
+    const first = answered ? await Promise.race([asked, answered]) : await asked;
     if (first.answers && active()) {
       status = "answered";
-      nativeAnswers = first.answers;
+      answers = first.answers;
       return { result: { questions: event.questions, answers: first.answers } };
     }
     stop.abort();
-    const { result } = first.result ? first : await native;
+    const { result } = first.result ? first : await asked;
     if (!result.deny && !result.isError) {
-      nativeAnswers = result.result?.answers;
-      status = Object.keys(nativeAnswers ?? {}).length || result.result?.response ? "answered" : "unavailable";
+      answers = result.result?.answers;
+      status = Object.keys(answers ?? {}).length || result.result?.response ? "answered" : "unavailable";
     }
     return result;
   } finally {
@@ -69,7 +69,7 @@ export async function observeQuestion($, state, event, next, { refresh, heartbea
     // Only the question this call opened: a reload's copy may have opened another since.
     const following = state.questionCalls.keys().next().value ?? null;
     await keepTurn($, state, kept => kept.question === callId ? { question: following } : {});
-    if (question.waiting) await invoke($, "question-finished", state, { address: question.address, status, nativeAnswers });
+    if (question.waiting) await invoke($, "question-finished", state, { address: question.address, status, answers });
     refresh();
   }
 }

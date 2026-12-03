@@ -32,4 +32,4 @@ jobs:
         run: cargo install --locked cargo-deny@0.21.0
 
       - name: Run the full check
-        run: sh tools/package/with-tools.sh "$RUNNER_TEMP/build-tools" make web-install check BUILD_JOBS="$(nproc)" TEST_THREADS="$(nproc)"
+        run: sh scripts/with-tools.sh "$RUNNER_TEMP/build-tools" make web-install check BUILD_JOBS="$(nproc)" TEST_THREADS="$(nproc)"

@@ -25,8 +25,14 @@ function randomHex(bytes) {
 
 // The session's companion as a reload left it, or a new generation with a new proof. The copy
 // that opens it last takes over the periodic reports and the offers; see `newest`.
-export async function openCompanion($, id) {
+export async function openPresence($, id) {
   try {
+    /**
+     * The copy of the module that opened the presence last.
+     * @typedef {object} ReviewqCopy
+     * @property {string} id
+     * @property {string} copy
+     */
     await $.state.set(owning, { id, copy: COPY });
   } catch {
     // Without the mark every copy counts as the newest, as before a reload.
@@ -51,6 +57,13 @@ export async function openCompanion($, id) {
   const generation = randomHex(16);
   const opened = { id, generation, proof: randomHex(32), sequence: 0, childSequence: 0, submitted: 0, turn: { id, generation } };
   try {
+    /**
+     * The presence's identity for one Claude Code session: written once per generation.
+     * @typedef {object} ReviewqPresence
+     * @property {string} id
+     * @property {string} generation
+     * @property {string} proof
+     */
     await $.state.set(identity, { id, generation, proof: opened.proof });
   } catch {
     // This copy still runs; a reload then starts a new generation.
@@ -76,6 +89,22 @@ export async function newest($) {
 // changed, so a reload's copy reports and acts on the turn the copy before it saw start.
 // `change` is the fields, or a function of the kept turn that answers them. `state.turn` holds
 // what this copy last read or wrote.
+/**
+ * The generation's turn as its copies left it; each handler writes only what its event changed.
+ * @typedef {object} ReviewqTurn
+ * @property {string} id
+ * @property {string} generation
+ * @property {string} [turnId]
+ * @property {string | null} [activeTurn]
+ * @property {number | null} [step]
+ * @property {string} [model]
+ * @property {string | null} [effort]
+ * @property {"working" | "idle" | "failed" | null} [phase]
+ * @property {string | null} [question]
+ * @property {string} [lastPrompt]
+ * @property {string | null} [lastPromptTurn]
+ * @property {boolean} [lastPromptManual]
+ */
 export async function keepTurn($, state, change) {
   const patch = base => ({ ...base, ...(typeof change === "function" ? change(base) : change) });
   try {
@@ -109,6 +138,16 @@ export function phaseOf(state) {
 // Stores the counters of `state` past any value another copy of this module stored for the same
 // generation, raising `name` by one first when given, and answers the counter `name` now holds.
 // The copy a reload replaces may still finish a report while the new one starts.
+/**
+ * The presence's counters for one generation, each only rising.
+ * @typedef {object} ReviewqProgress
+ * @property {string} id
+ * @property {string} generation
+ * @property {number} sequence
+ * @property {number} childSequence
+ * @property {number} submitted
+ * @property {number} [promptSubmitted]
+ */
 export async function keepCounters($, state, name) {
   if (name) state[name] = (state[name] ?? 0) + 1;
   try {
@@ -133,6 +172,13 @@ export async function keepCounters($, state, name) {
 // both did, the one ReviewQ refused to authorize would settle the offer as never sent while the
 // other sends it. A copy that dies holding an offer leaves it to ReviewQ, which settles it once
 // its claim expires. When Claude Code cannot hold the mark, this copy goes ahead.
+/**
+ * The delivery offer one copy of the module took, as `id:fence`.
+ * @typedef {object} ReviewqDelivery
+ * @property {string} id
+ * @property {string} offer
+ * @property {string} copy
+ */
 export async function claimDelivery($, state, offer) {
   const mark = `${offer.id}:${offer.fence}`;
   try {

@@ -47,7 +47,7 @@ make web-build
 make web-test
 ```
 
-`make check` runs crate boundary checks, compares the browser types (`make types-check`) and the Claude plugin's tool modules (`make contracts-check`) with the Rust types, and runs Rust formatting/lints/tests/doctests and web static checks. The next two commands build production assets and run Playwright. On a fresh development machine, `pnpm --dir web exec playwright install chromium` provisions the browser. `make check-low` uses one Rust build job and one test slot. Developers using mbx can run `make check-cached`. The [CI workflow](../.github/workflows/ci.yml) runs `make check` on every push to `main` and every pull request; the README's CI badge shows its result. [Make targets](../Makefile) · [Rust toolchain](../rust-toolchain.toml) · [Web tooling](../web/package.json)
+`make check` runs crate boundary checks, compares the browser types (`make types-check`) with the Rust types, and runs Rust formatting/lints/tests/doctests and web static checks. The next two commands build production assets and run Playwright. On a fresh development machine, `pnpm --dir web exec playwright install chromium` provisions the browser. `make check-low` uses one Rust build job and one test slot. Developers using mbx can run `make check-cached`. The [CI workflow](../.github/workflows/ci.yml) runs `make check` on every push to `main` and every pull request; the README's CI badge shows its result. [Make targets](../Makefile) · [Rust toolchain](../rust-toolchain.toml) · [Web tooling](../web/package.json)
 
 ## The installer and a release
 
@@ -56,7 +56,7 @@ make web-test
 | Piece | What it does |
 | --- | --- |
 | [`install.sh`](../install.sh) | Downloads a release archive and checks it against `checksums.txt`, or clones a branch and builds it. It never uses sudo, refuses root, and works in a folder under `~/.cache` that it deletes. `--dry-run` prints the steps. |
-| [`tools/package/with-tools.sh`](../tools/package/with-tools.sh) | Runs one command with the Rust, Node and pnpm versions this checkout pins. A missing tool is fetched into the folder you name. Both the installer's branch build and the release workflow call it, so a clean machine builds one way. |
+| [`scripts/with-tools.sh`](../scripts/with-tools.sh) | Runs one command with the Rust, Node and pnpm versions this checkout pins. A missing tool is fetched into the folder you name. Both the installer's branch build and the release workflow call it, so a clean machine builds one way. |
 | `make release-assets` | Packages the bundle and writes the files of one release into `target/release-assets`: the bundle as `reviewq-<version>-<target>.tar.gz` with `LICENSE` and `NOTICE` beside the bundle folder, `install.sh` and `checksums.txt`. |
 | [Release workflow](../.github/workflows/release.yml) | Runs on a pushed `v*` tag that names the workspace version. It builds in an old Linux base so the program starts on older distributions, then publishes the release. A tag with a suffix, such as `v0.2.0-rc.1`, becomes a pre-release. |
 

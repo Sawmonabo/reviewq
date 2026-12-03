@@ -1,11 +1,11 @@
 import { invoke } from "./bridge.js";
 import { deliver, finishTurn, observeFirstStep, observeInput, observeTurn, reviewqOrigin } from "./delivery.js";
 import { actionToolId, registerWorkflowTools, reportTurn, stageAction } from "./workflow.js";
-import { callLedger, callManage, ledgerToolIds, manageToolIds, refusal, registerServedTools } from "./tools.js";
+import { callManage, callReviewing, manageToolIds, refusal, registerServedTools, reviewingToolIds } from "./tools.js";
 import { reconcileChildren } from "./children.js";
 import { currentSettings } from "./settings.js";
 import { observeQuestion } from "./questions.js";
-import { keepCounters, keepTurn, newest, openCompanion, phaseOf, readTurn } from "./companion.js";
+import { keepCounters, keepTurn, newest, openPresence, phaseOf, readTurn } from "./presence.js";
 
 const HEARTBEAT_MS = 5000;
 const OFFLINE_MS = 30000;
@@ -29,7 +29,7 @@ async function current($) {
   const id = await $.session.id();
   if (session?.id !== id) {
     // One read of the kept companion per session, however many hooks ask at once.
-    if (opening?.id !== id) opening = { id, companion: openCompanion($, id) };
+    if (opening?.id !== id) opening = { id, companion: openPresence($, id) };
     const companion = await opening.companion;
     if (session?.id !== id) {
       reset();
@@ -238,14 +238,16 @@ export function register(on) {
     const effort = typeof event.effort === "string" ? event.effort : null;
     // One write before each model request; a step of another turn changes nothing.
     let ours = false;
-    const turn = state && await keepTurn($, state, base =>
-      (ours = base.turnId === event.turnId) ? { step: event.index, model: event.model, effort } : {});
+    const turn = state && await keepTurn($, state, base => {
+      ours = base.turnId === event.turnId;
+      return ours ? { step: event.index, model: event.model, effort } : {};
+    });
     if (ours) {
       const prompt = turn.lastPrompt;
       if (event.index === 0) {
-        const native = await $.session.messages({ last: 1 });
+        const latest = await $.session.messages({ last: 1 });
         if (session === state && prompt
-            && Array.isArray(native) && native.at(-1)?.uuid === prompt && native.at(-1)?.role === "user") {
+            && Array.isArray(latest) && latest.at(-1)?.uuid === prompt && latest.at(-1)?.role === "user") {
           await keepTurn($, state, kept => kept.lastPrompt === prompt ? { lastPromptTurn: event.turnId } : {});
         }
         if (state.delivery) await observeFirstStep($, state, event);
@@ -306,11 +308,11 @@ export function register(on) {
     return stageAction($, state, event);
   });
 
-  for (const tool of ledgerToolIds) {
+  for (const tool of reviewingToolIds) {
     on("tool.call", { tool }, async ($, event) => {
       const state = event.agentId ? session : await workflowLead($);
       if (state) await readTurn($, state);
-      return callLedger($, state, event);
+      return callReviewing($, state, event);
     });
   }
 

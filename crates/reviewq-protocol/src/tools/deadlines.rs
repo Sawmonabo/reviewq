@@ -53,11 +53,11 @@ static CHANGE_TIMED_OUT: LazyLock<String> = LazyLock::new(|| {
         Tool::GetReview.name()
     )
 });
-/// What the model reads when `track_posting` passes its deadline.
+/// What the model reads when `track_action` passes its deadline.
 static ACTION_TIMED_OUT: LazyLock<String> = LazyLock::new(|| {
     format!(
         "ReviewQ did not answer this action in time, but it may have recorded it. Call {} with operation reconcile before declaring the action again.",
-        Tool::TrackPosting.name()
+        Tool::TrackAction.name()
     )
 });
 /// What the model reads when a call's deadline passes before ReviewQ started it: it was still
@@ -83,10 +83,10 @@ impl ToolDeadline {
 }
 
 /// The deadline of a call of `tool`: a reviewing tool, a management tool of the MCP server, or
-/// the Claude plugin's `track_posting`. The MCP server answers a call within it from the call's
+/// the Claude plugin's `track_action`. The MCP server answers a call within it from the call's
 /// arrival, admission and the wait for a turn included, and so does the Claude bridge's
 /// management route. The Claude bridge waits that long for the status check and request of a
-/// reviewing call or `track_posting` together, and 5 seconds longer for a management call, so
+/// reviewing call or `track_action` together, and 5 seconds longer for a management call, so
 /// the service's own answer reaches it. `submit_review` publishes a version, so it gets the
 /// longer limit, and so does every call that reads GitLab or starts native work.
 pub(crate) fn tool_deadline(tool: Tool) -> ToolDeadline {
