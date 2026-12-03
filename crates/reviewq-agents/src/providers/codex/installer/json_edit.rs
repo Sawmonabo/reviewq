@@ -6,7 +6,7 @@ use serde::Deserialize;
 use serde_json::{Deserializer, value::RawValue};
 
 const WHITESPACE: [char; 4] = [' ', '\t', '\r', '\n'];
-const CONFIG: &str = "Could not parse the profile JSON.";
+const CONFIG: &str = "Could not parse Codex's JSON file.";
 
 type Failure = Box<dyn std::error::Error + Send + Sync>;
 
@@ -89,7 +89,7 @@ pub(crate) fn field(source: &str, object: usize, wanted: &str) -> Result<Field, 
         let has_next = bytes[separator] == b',';
         if name == wanted {
             if found.is_some() {
-                return Err("The profile JSON has more than one matching entry.".into());
+                return Err("Codex's JSON file has more than one matching entry.".into());
             }
             let remove = if has_next {
                 start..separator + 1

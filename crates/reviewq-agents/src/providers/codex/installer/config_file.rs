@@ -118,7 +118,7 @@ fn home_directory(config: &Path) -> Result<Option<&Path>, InstallFailure> {
         || metadata.uid() != rustix::process::getuid().as_raw()
         || parent.canonicalize()? != parent
     {
-        return Err("Expected an owned Codex profile directory.".into());
+        return Err("Expected an owned Codex home directory.".into());
     }
     Ok(Some(parent))
 }
@@ -218,7 +218,7 @@ fn restore_displaced(
 }
 
 fn changed() -> InstallFailure {
-    "Codex changed its profile config during setup.".into()
+    "Codex changed its config during setup.".into()
 }
 
 fn same(left: Option<&Existing>, right: Option<&Existing>) -> bool {
@@ -230,8 +230,7 @@ fn same(left: Option<&Existing>, right: Option<&Existing>) -> bool {
 }
 
 fn parent(path: &Path) -> Result<&Path, InstallFailure> {
-    path.parent()
-        .ok_or("Missing Codex profile directory.".into())
+    path.parent().ok_or("Missing Codex home directory.".into())
 }
 
 fn rename(from: &Path, to: &Path, flags: RenameFlags) -> Result<(), rustix::io::Errno> {

@@ -278,7 +278,7 @@ pub(crate) fn collect(
             review,
             (
                 NotificationKind::ApprovalWithdrawn,
-                format!("Your {git_hosting} approval was withdrawn"),
+                format!("{git_hosting} approval withdrawn"),
             ),
             "approval",
             None,

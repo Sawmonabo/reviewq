@@ -421,8 +421,7 @@ async fn preflight(
         && after.as_ref().is_none_or(|next| next.home != old.home)
     {
         return Err(
-            "Restore the installed Claude Code profile and executable before updating ReviewQ."
-                .into(),
+            "Restore the installed Claude Code home and executable before updating ReviewQ.".into(),
         );
     }
     if let Some(host) = after.as_ref().or(before.as_ref()) {
