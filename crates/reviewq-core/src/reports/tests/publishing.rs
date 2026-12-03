@@ -4,12 +4,15 @@ use std::os::unix::fs::PermissionsExt;
 
 use reviewq_protocol::api::notifications::{InboxView, NotificationKind};
 use reviewq_protocol::api::reports::{
-    Coverage, Descriptor, DispositionPatch, DispositionRequest, FailureKind, FindingConclusion,
-    NoteSection, PassKind, ReportDeliveryState, Severity, Verdict, VersionKind,
+    ClosingVerdict, Coverage, Descriptor, DispositionPatch, DispositionRequest, FailureKind,
+    FindingConclusion, NoteSection, PassKind, ReportDeliveryState, ReportRevision, Severity,
+    Verdict, VersionKind,
 };
 use reviewq_protocol::ids::numbers::{RecordRevision, Revision};
 use reviewq_protocol::ids::{FindingId, GitSha, ReportHash, RunId};
 use reviewq_protocol::tools::managing::FindingState;
+use reviewq_protocol::tools::reviewing::SubmitReview;
+use reviewq_protocol::tools::reviewing::results::SubmitReceipt as SubmitReply;
 use reviewq_utils::fs::AbsolutePath;
 use sha2::{Digest, Sha256};
 
@@ -28,8 +31,7 @@ use crate::reports::{
 use crate::reports::{
     CardSpan, ClosingCommit, ClosingRead, ClosingSnapshot, ClosingSummary, CommitKind, Composed,
     FailureRecord, FindingAssessment, FindingOutcome, FindingPatch, NewVersion, PublishCommit,
-    PublishOutcome, RecordWrite, ReportLinks, SectionSpan, Span, SubmitReceipt, SubmitReview,
-    VersionFacts,
+    PublishOutcome, RecordWrite, ReportLinks, SectionSpan, Span, VersionFacts,
 };
 use crate::reports::{settle_due, submit_review};
 use reviewq_protocol::api::followups::{NextAction, ResultKind};
@@ -44,7 +46,7 @@ fn publish_is_conditional() {
         let actor = Actor::local_operator();
         let run_id: RunId = "run".parse().unwrap();
         file(&store, "file", &fields().title, true).await;
-        let page = store.reports().draft_page(Claude, lead(), short());
+        let page = store.reports().draft_page(Claude, lead(), short(), None);
         let pass = page.await.unwrap().pass.unwrap();
         store
             .reports()
@@ -95,7 +97,7 @@ fn publish_is_conditional() {
             receipt.as_str()
         );
         assert_eq!(view.delivery.unwrap().state, ReportDeliveryState::Saved);
-        let page = store.reports().draft_page(Claude, lead(), short());
+        let page = store.reports().draft_page(Claude, lead(), short(), None);
         assert!(page.await.unwrap().pass.is_none());
         let history = history_page(&store, &run_id).await;
         assert_eq!(history.items.len(), 1);
@@ -136,7 +138,7 @@ fn publish_is_conditional() {
         };
         assert_eq!(
             (id.as_str(), details.consequence.as_str()),
-            ("F-01", fields().body.consequence.as_str())
+            ("F-01", fields().consequence.as_str())
         );
 
         // A disposition saved after the snapshot makes the commit stale.
@@ -294,7 +296,7 @@ fn publish_is_conditional() {
         assess(&store, "assess-1-equal", 2).await;
         let racing = closing(&store, "close-racing").await;
         let answered = restate(&store, "close-answered").await;
-        assert_eq!(answered.unwrap().receipt, closed.receipt);
+        assert_eq!(answered.unwrap().receipt_id, closed.receipt_id);
         let raced = store.reports().commit_publish(full_review(racing)).await;
         assert_eq!(raced.unwrap(), PublishOutcome::Stale);
         reseverity(&store, "reseverity-2-again", 3, Severity::P1).await;
@@ -483,7 +485,7 @@ async fn assess(store: &Core, id: &str, revision: i64) {
 async fn file(store: &Core, id: &str, title: &str, commented: bool) {
     let mut fields = fields();
     fields.title = title.into();
-    fields.body.proposed_comment = commented.then(|| "Reuse the stored key.".into());
+    fields.proposed_comment = commented.then(|| "Reuse the stored key.".into());
     let create = RecordWrite::CreateFinding(Box::new(fields));
     store
         .reports()
@@ -494,10 +496,13 @@ async fn file(store: &Core, id: &str, title: &str, commented: bool) {
 }
 
 /// The lead's `submit_review` with `fullReview`, through the app's closing checks.
-async fn finish_full_review(store: &Core, id: &str) -> Result<SubmitReceipt, Error> {
+async fn finish_full_review(store: &Core, id: &str) -> Result<SubmitReply, Error> {
     let input = SubmitReview {
-        verdict: Some(Verdict::RequestChanges),
-        revision: Some(RevisionEvidence::Exact(SHA.parse().unwrap())),
+        verdict: Some(ClosingVerdict::RequestChanges),
+        revision: Some(ReportRevision {
+            sha: Some(SHA.parse().unwrap()),
+            reason: None,
+        }),
         full_review: true,
         assessments: Vec::new(),
     };
@@ -505,7 +510,7 @@ async fn finish_full_review(store: &Core, id: &str) -> Result<SubmitReceipt, Err
 }
 
 /// The lead's `submit_review` with no input, which restates the current version.
-async fn restate(store: &Core, id: &str) -> Result<SubmitReceipt, Error> {
+async fn restate(store: &Core, id: &str) -> Result<SubmitReply, Error> {
     let input = SubmitReview {
         verdict: None,
         revision: None,

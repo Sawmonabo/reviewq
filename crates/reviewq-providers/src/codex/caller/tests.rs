@@ -2,11 +2,9 @@ use std::os::unix::fs::PermissionsExt;
 
 use reviewq_core::hosts::identity::HostProvider;
 use reviewq_core::providers::agents::provider::{AgentSessions, CallerClaim};
-use reviewq_core::reports::{
-    FindingBasis, FindingDetails, FindingFields, FindingInput, FindingLocation, save_finding,
-};
+use reviewq_core::reports::save_finding;
 use reviewq_core::{Core, Error, Options};
-use reviewq_protocol::api::reports::{FindingBasisKind, FindingKind, Severity};
+use reviewq_protocol::tools::reviewing::SaveFinding;
 use reviewq_utils::fs::AbsolutePath;
 use serde_json::json;
 
@@ -46,15 +44,7 @@ async fn a_codex_call_binds_by_its_thread() {
         };
         let caller = CodexSessions.read_caller(CallerClaim::Mcp(meta)).unwrap();
         let reports = core.reports();
-        async move {
-            save_finding(
-                &reports,
-                HostProvider::Codex,
-                caller,
-                FindingInput::New(fields()),
-            )
-            .await
-        }
+        async move { save_finding(&reports, HostProvider::Codex, caller, finding()).await }
     };
     register(
         "INSERT INTO settings_projects VALUES('https://git.example',1);
@@ -66,7 +56,16 @@ async fn a_codex_call_binds_by_its_thread() {
     .unwrap();
     register(lead("codex-run", "/codex")).await.unwrap();
     let filed = file("codex-file").await.unwrap();
-    assert_eq!(filed.run, "codex-run".parse().unwrap());
+    assert_eq!(filed.id.to_string(), "F-01");
+    let run: String = core
+        .store()
+        .read(|db| {
+            let sql = "SELECT run_id FROM report_tool_calls WHERE call_id='codex-file'";
+            Ok::<_, Error>(db.query_row(sql, [], |row| row.get(0))?)
+        })
+        .await
+        .unwrap();
+    assert_eq!(run, "codex-run");
     register(lead("other-run", "/other-codex")).await.unwrap();
     assert!(matches!(
         file("codex-again").await,
@@ -75,28 +74,16 @@ async fn a_codex_call_binds_by_its_thread() {
     core.close().await.unwrap();
 }
 
-fn fields() -> FindingFields {
-    FindingFields {
-        title: "Retry writes the same invoice twice".into(),
-        severity: Severity::P1,
-        blocking: true,
-        kind: FindingKind::Functional,
-        category: None,
-        body: FindingDetails {
-            locations: vec![FindingLocation {
-                path: "src/invoices.rs".into(),
-                line: Some(74),
-            }],
-            issue: "The retry builds a fresh idempotency key after the first insert commits."
-                .into(),
-            consequence: "A lost acknowledgement creates a duplicate invoice.".into(),
-            evidence: FindingBasis {
-                kind: FindingBasisKind::Observed,
-                text: "Replaying the request after a dropped reply inserted two rows.".into(),
-            },
-            proposed_comment: None,
-            reply_to_note: None,
-            details: None,
-        },
-    }
+fn finding() -> SaveFinding {
+    let input = json!({
+        "title": "Retry writes the same invoice twice",
+        "severity": "P1",
+        "blocking": true,
+        "kind": "functional",
+        "locations": [{"path": "src/invoices.rs", "line": 74}],
+        "issue": "The retry builds a fresh idempotency key after the first insert commits.",
+        "consequence": "A lost acknowledgement creates a duplicate invoice.",
+        "evidence": {"kind": "observed", "text": "Replaying the request after a dropped reply inserted two rows."},
+    });
+    serde_json::from_value(input).unwrap()
 }

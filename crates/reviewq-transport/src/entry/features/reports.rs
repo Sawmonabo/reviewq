@@ -424,17 +424,3 @@ fn encode_page<'a, T, K, D: Serialize>(
         length /= 2;
     }
 }
-
-pub(in crate::entry) fn project_location(value: app::FindingLocation) -> dto::FindingLocation {
-    dto::FindingLocation {
-        path: value.path,
-        line: value.line,
-    }
-}
-
-pub(in crate::entry) fn project_basis(value: app::FindingBasis) -> dto::FindingBasis {
-    dto::FindingBasis {
-        kind: value.kind,
-        text: value.text,
-    }
-}

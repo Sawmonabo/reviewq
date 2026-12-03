@@ -3,9 +3,6 @@
 //! `readback`, and the MCP server calls the same handler for Codex's tool calls, so a call is
 //! checked, bound and answered the same way on every path.
 
-mod inputs;
-mod results;
-
 use std::sync::Arc;
 
 use axum::body::Bytes;
@@ -13,6 +10,7 @@ use axum::extract::{DefaultBodyLimit, State};
 use axum::http::HeaderMap;
 use axum::routing::post;
 use axum::{Json, Router};
+use reviewq_agents::tools::draft_cursor;
 use reviewq_core::Error;
 use reviewq_core::hosts::identity::HostProvider;
 use reviewq_core::providers::agents::provider::{CallerClaim, CallerLookup};
@@ -79,7 +77,8 @@ pub(in crate::entry::features) fn routes() -> Router<Arc<Entry>> {
 }
 
 /// Runs one ledger tool call from `caller`, an agent of `provider`: checks `input` with the
-/// protocol's validator, maps it to the app's request, makes the app call and maps its result.
+/// protocol's validator and makes core's call. A `read_draft` cursor is opened before the call
+/// and the next page's position sealed after it.
 ///
 /// Fails with `InvalidFields` listing every refused field, from the validator or from the
 /// app, uncapped: the reply writer caps the list. A call core cannot tie to a run's lead or a
@@ -96,38 +95,30 @@ pub(in crate::entry) async fn call(
     let core = &entry.core;
     Ok(match input {
         ReviewingInput::SaveFinding(input) => {
-            let recorded =
-                reports::save_finding(&reports, provider, caller, inputs::finding(input)?).await?;
-            results::receipt(recorded.receipt)?
+            LedgerResult::Finding(reports::save_finding(&reports, provider, caller, input).await?)
         }
-        ReviewingInput::SetFindingOutcome(input) => {
-            let recorded = reports::set_finding_outcome(
-                &reports,
-                provider,
-                caller,
-                inputs::assessment(input)?,
-            )
-            .await?;
-            results::receipt(recorded.receipt)?
-        }
+        ReviewingInput::SetFindingOutcome(input) => LedgerResult::Finding(
+            reports::set_finding_outcome(&reports, provider, caller, input).await?,
+        ),
         ReviewingInput::SaveSection(input) => {
-            let recorded =
-                reports::save_section(&reports, provider, caller, inputs::note(input)?).await?;
-            results::receipt(recorded.receipt)?
+            LedgerResult::Note(reports::save_section(&reports, provider, caller, input).await?)
         }
         ReviewingInput::ReadDraft(input) => {
-            let read = inputs::read(core, input)?;
-            let page = reports::read_draft(&reports, provider, caller, read).await?;
-            LedgerResult::Page(results::page(core, page)?)
+            let after = input
+                .cursor
+                .as_ref()
+                .map(|cursor| draft_cursor::decode(core, cursor))
+                .transpose()?;
+            let seal = |next| draft_cursor::encode(core, next);
+            LedgerResult::Page(
+                reports::read_draft(&reports, provider, caller, input, after, seal).await?,
+            )
         }
-        ReviewingInput::SubmitReview(input) => {
-            let receipt =
-                reports::submit_review(&reports, provider, caller, inputs::submit(input)?).await?;
-            LedgerResult::Submitted(results::submit(receipt)?)
-        }
+        ReviewingInput::SubmitReview(input) => LedgerResult::Submitted(
+            reports::submit_review(&reports, provider, caller, input).await?,
+        ),
         ReviewingInput::WaitForUser(input) => {
-            let held = reports::wait_for_user(&reports, provider, caller, input.question).await?;
-            LedgerResult::Held(results::held(held))
+            LedgerResult::Held(reports::wait_for_user(&reports, provider, caller, input).await?)
         }
     })
 }

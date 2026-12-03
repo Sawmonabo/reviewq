@@ -22,7 +22,6 @@ use serde_json::{Value, json};
 
 use super::operations::{fit, select};
 use crate::entry::Entry;
-use crate::entry::features::reports::{project_basis, project_location};
 use crate::entry::pages::parse;
 
 /// Where the next page of findings starts: the version the first page read, so a newer
@@ -164,10 +163,10 @@ fn finding(item: PublishedFinding) -> Result<Value, Error> {
             "publication": decision.publication.map(|value| value.to_string()),
             "reason": decision.reason,
         })),
-        "locations": details.locations.into_iter().map(project_location).collect::<Vec<_>>(),
+        "locations": details.locations,
         "issue": details.issue,
         "consequence": details.consequence,
-        "evidence": project_basis(details.evidence),
+        "evidence": details.evidence,
         "proposedComment": details.proposed_comment,
         "replyToNote": details.reply_to_note,
         "card": source.map(|range| json!({"offset": range.offset, "length": range.length})),

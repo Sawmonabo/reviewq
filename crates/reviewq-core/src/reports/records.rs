@@ -1,32 +1,34 @@
-//! The four record tools: `save_finding`, `set_finding_outcome`, `save_section` and `read_draft`.
-//! Each checks its Markdown fields with `markdown::check_field`, returns every field error
-//! together, then makes one `Reports` call and words a `WriteRefusal`, or a caller the
-//! store cannot bind, as a field error. The protocol checked field shapes, sizes and titles;
-//! the transport caps the error list. Text of only whitespace counts as empty wherever empty
-//! text removes something.
+//! The record writes behind `save_finding`, `set_finding_outcome` and `save_section`: one
+//! immediate transaction that replays a known call, applies the duplicate rules, the expected
+//! revision and the per-run limits, then writes the record, its change row, the run's draft
+//! sequence, a pass when one opens, the lead's activity when its own call makes a stored idle
+//! state stale, and the call's result. A refusal is worded as the field error the agent
+//! corrects in its turn. Text of only whitespace counts as empty wherever empty text removes
+//! something.
 
-use reviewq_protocol::ids::FindingId;
-use reviewq_protocol::ids::numbers::RecordRevision;
+use reviewq_protocol::api::reports::CallerRole;
+use reviewq_protocol::events::ResourceKey;
+use reviewq_protocol::ids::numbers::{RecordRevision, Revision};
+use reviewq_protocol::ids::{AgentSessionId, FindingId, RunId, SessionKey};
 use reviewq_protocol::tools::Tool;
 use reviewq_protocol::tools::field_errors::FieldError;
+use reviewq_protocol::tools::reviewing::results::{FindingReceipt, NoteReceipt};
+use reviewq_store::WriteTransaction;
+use reviewq_utils::clock::unix_millis;
+use rusqlite::{Connection, OptionalExtension};
 
-use reviewq_protocol::api::reports::{NoteSection, Severity};
-use reviewq_protocol::ids::numbers::Revision;
-use reviewq_protocol::ids::{AgentSessionId, ReceiptId, RunId, SessionKey};
-
+use super::rules::record_opens_pass;
+use super::tool_calls::{self, NEW_FINDING, finding_target, note_target};
 use super::{
     FindingAssessment, FindingFields, FindingPatch, FindingRecord, MAX_ACTIVE_FINDINGS,
-    MAX_EXTRA_NOTES, NoteKey, NoteRecord, NoteWrite, OpenPass, RecordField, Reports, capitalized,
+    MAX_EXTRA_NOTES, NoteKey, NoteWrite, RecordField, Reports, capitalized, findings, refusals,
+    sections,
 };
 use crate::Error;
 use crate::hosts::identity::HostProvider;
 use crate::providers::agents::provider::{CallerLookup, ToolCaller};
-
-/// Budget of one `read_draft` page: the sum of the UTF-8 bytes of the text fields of the
-/// records on it. A page holds whole records within the budget, and always at least one: a
-/// record whose fields are all at their limits can exceed the budget alone, and then fills a
-/// page by itself.
-pub const MAX_DRAFT_PAGE_BYTES: usize = 64 * 1024;
+use crate::queue;
+use crate::sqlite::report_drafts::passes;
 
 /// The session a host hook names: the stop gate and the read-back after compaction. A hook
 /// always speaks for the session's own agent, never for a subagent, so only a run's lead
@@ -137,100 +139,6 @@ pub enum WriteRefusal {
     ReplyWithoutComment,
 }
 
-/// `read_draft`: one page of the run's draft.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct DraftRead {
-    pub selection: DraftSelection,
-    /// The `next` cursor of the previous page, sent with the same selection.
-    pub after: Option<DraftCursor>,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum DraftSelection {
-    /// One line per active finding in ID order, then one per note.
-    Short,
-    /// These findings in full, in ID order. The protocol allows at most 10.
-    Findings(Vec<FindingId>),
-    /// These sections' notes in full. `Extra` returns every extra note in the order first
-    /// saved.
-    Notes(Vec<NoteSection>),
-}
-
-/// Where the next page starts, bound to the run and the selection it was issued for: the
-/// index of its first entry in the selection's order. It continues only a read of the same run
-/// and selection, while the run's draft sequence stays at `sequence`.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct DraftCursor {
-    pub run: RunId,
-    pub selection: DraftSelection,
-    pub sequence: Revision,
-    pub position: u32,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct DraftPage {
-    /// The run's current version.
-    pub receipt: Option<ReceiptId>,
-    pub pass: Option<OpenPass>,
-    pub entries: DraftEntries,
-    pub next: Option<DraftCursor>,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum DraftEntries {
-    Short {
-        findings: Vec<FindingLine>,
-        notes: Vec<NoteLine>,
-    },
-    Full {
-        findings: Vec<FindingRecord>,
-        notes: Vec<NoteRecord>,
-    },
-}
-
-/// One active finding in a short list or the read-back.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct FindingLine {
-    pub id: FindingId,
-    pub revision: RecordRevision,
-    pub severity: Severity,
-    /// The lead's blocking value.
-    pub blocking: bool,
-    pub title: String,
-    pub author: Author,
-}
-
-/// One note in a short list.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct NoteLine {
-    pub key: NoteKey,
-    pub revision: RecordRevision,
-    /// The body's length in Unicode scalar values.
-    pub characters: u32,
-}
-
-/// Reads one page of the run's draft for the calling lead or child of `provider`. A read is
-/// not replayed, so only the caller's lead and role are used.
-///
-/// Fails with `InvalidFields` for a requested ID that names no finding of the run or a cursor
-/// issued for another read, with a field error at `/cursor` when the draft changed since the
-/// cursor was issued, and with a root field error for a caller tied to no review. Other
-/// store errors pass through.
-pub async fn read_draft(
-    reports: &Reports<'_>,
-    provider: HostProvider,
-    caller: CallerLookup,
-    read: DraftRead,
-) -> Result<DraftPage, Error> {
-    match reports.draft_page(provider, caller, read).await {
-        Err(Error::CursorExpired) => Err(Error::InvalidFields(vec![FieldError::new(
-            "/cursor",
-            "A finding or section was saved or changed after this cursor was issued. Read again without cursor to start from the first page.",
-        )])),
-        page => page,
-    }
-}
-
 /// The record a write names, for wording a refusal.
 pub(super) enum Subject {
     NewFinding,
@@ -245,28 +153,193 @@ impl Subject {
         match self {
             Self::NewFinding => "this finding".to_owned(),
             Self::Finding(id) => id.to_string(),
-            Self::Note(key) => match key.title() {
-                Some(title) => format!("the extra section \"{title}\""),
-                None => format!("the {} section", key.section()),
-            },
+            Self::Note(key) => key.spoken_name(),
         }
     }
 }
 
-/// Makes the store call and words its refusal as the one field error of the call. A caller
+/// A write that passed every rule: the record to store, or the stored one when the write
+/// equals it.
+pub(crate) enum Planned {
+    Finding {
+        record: Box<FindingRecord>,
+        /// The outcome is new with this write, so its sequence is this change's.
+        assessed: bool,
+        changed: bool,
+    },
+    Note {
+        key: NoteKey,
+        revision: RecordRevision,
+        body: String,
+        changed: bool,
+    },
+}
+
+impl Reports<'_> {
+    /// Makes one record write in one immediate transaction; `write` says what it checks and
+    /// stores.
+    pub(crate) async fn write_record(
+        self,
+        provider: HostProvider,
+        caller: CallerLookup,
+        request: RecordWrite,
+    ) -> Result<Result<Recorded, WriteRefusal>, Error> {
+        self.core
+            .store()
+            .write(move |tx| write(tx, provider, &caller, request))
+            .await
+    }
+}
+
+/// Makes one record write and words its refusal as the one field error of the call. A caller
 /// tied to no review is refused inside the write.
 pub(super) async fn write_record(
     reports: &Reports<'_>,
     provider: HostProvider,
     caller: CallerLookup,
     subject: Subject,
-    write: RecordWrite,
+    request: RecordWrite,
 ) -> Result<Recorded, Error> {
-    let sent = sent_revision(&write);
+    let sent = sent_revision(&request);
     reports
-        .write_record(provider, caller, write)
+        .write_record(provider, caller, request)
         .await?
         .map_err(|refusal| Error::InvalidFields(vec![refusal_error(&refusal, &subject, sent)]))
+}
+
+/// Applies one record write. A known call returns its stored result, or
+/// `IdempotencyConflict` when that call made another write. Checks the duplicate rules,
+/// the expected revision and the per-run limits, and returns a broken rule as a
+/// `WriteRefusal` with nothing written. Otherwise writes the record, appends its full
+/// state to the change history, advances the run's draft sequence, opens a full-review
+/// pass when `record_opens_pass` says so and stores the result for replay. A call from the
+/// lead itself proves its turn is running, so a stored idle or failed state of the lead
+/// becomes unknown until the host reports it again. Never reads or changes a user's
+/// disposition.
+fn write(
+    tx: &mut WriteTransaction<'_>,
+    provider: HostProvider,
+    lookup: &CallerLookup,
+    request: RecordWrite,
+) -> Result<Result<Recorded, WriteRefusal>, Error> {
+    let db = &**tx;
+    let tool = request.tool();
+    let caller = refusals::caller(db, provider, lookup, tool)?;
+    let run = caller.lead.run_id().clone();
+    let target = match &request {
+        RecordWrite::CreateFinding(_) => NEW_FINDING.to_owned(),
+        RecordWrite::ChangeFinding { id, .. } => finding_target(*id),
+        RecordWrite::SetFindingOutcome(assessment) => finding_target(assessment.id),
+        RecordWrite::WriteNote(note) => note_target(&note.key),
+    };
+    if let Some((stored, _)) = tool_calls::replay(db, &caller, tool, &target)? {
+        let receipt = tool_calls::receipt_from(&stored)?;
+        return Ok(Ok(Recorded { run, receipt }));
+    }
+    let planned = match request {
+        RecordWrite::CreateFinding(fields) => findings::create(db, &caller, *fields)?,
+        RecordWrite::ChangeFinding {
+            id,
+            expected_revision,
+            patch,
+        } => findings::change(db, run.as_str(), id, expected_revision, *patch)?,
+        RecordWrite::SetFindingOutcome(assessment) => {
+            findings::assess(db, run.as_str(), assessment)?
+        }
+        RecordWrite::WriteNote(note) => sections::write_note(db, run.as_str(), note)?,
+    };
+    let planned = match planned {
+        Ok(planned) => planned,
+        Err(refusal) => return Ok(Err(refusal)),
+    };
+    let time = unix_millis().ok_or(Error::Internal)?;
+    let mut activity_changed = false;
+    if caller.role() == CallerRole::Lead {
+        passes::lead_seen(db, run.as_str(), caller.turn.as_ref(), time)?;
+        activity_changed = passes::lead_calling(db, run.as_str())?;
+    }
+    let changed = match &planned {
+        Planned::Finding { changed, .. } | Planned::Note { changed, .. } => *changed,
+    };
+    let sequence = if changed {
+        let sequence = record_change(db, run.as_str())?;
+        match &planned {
+            Planned::Finding {
+                record, assessed, ..
+            } => findings::record_finding(db, &caller, sequence, record, *assessed)?,
+            Planned::Note {
+                key,
+                revision,
+                body,
+                ..
+            } => sections::put_note(db, &caller, sequence, key, *revision, body)?,
+        }
+        open_pass(db, &caller, sequence, time)?;
+        sequence
+    } else {
+        sequence(db, run.as_str())?
+    };
+    let unpublished = unpublished(db, run.as_str())?;
+    let receipt = match planned {
+        Planned::Finding { record, .. } => RecordReceipt::Finding {
+            id: record.id,
+            revision: record.revision,
+            unpublished,
+        },
+        Planned::Note { key, revision, .. } => RecordReceipt::Note {
+            key,
+            revision,
+            unpublished,
+        },
+    };
+    let result = tool_calls::receipt_json(&receipt);
+    tool_calls::store(db, &caller, tool, &target, sequence, &result)?;
+    if activity_changed {
+        queue::advance(tx)?;
+        crate::events::record(
+            tx,
+            &[ResourceKey::Queue, ResourceKey::Run(Some(run.clone()))],
+        )?;
+    }
+    Ok(Ok(Recorded { run, receipt }))
+}
+
+/// Advances the run's draft sequence and returns the new value.
+fn record_change(db: &Connection, run: &str) -> Result<Revision, Error> {
+    let value: i64 = db
+        .prepare_cached(
+            "INSERT INTO report_drafts(run_id, sequence) VALUES(?1, 1)
+             ON CONFLICT(run_id) DO UPDATE SET sequence=sequence+1 RETURNING sequence",
+        )?
+        .query_row([run], |row| row.get(0))?;
+    Revision::try_from(value).map_err(|_| Error::Internal)
+}
+
+/// The change row's call identity: provider, native session, turn, call and author.
+pub(crate) fn author(caller: &ToolCaller) -> Option<String> {
+    match Author::of(caller) {
+        Author::Lead => None,
+        Author::Subagent(agent) => Some(agent),
+    }
+}
+
+/// Opens a full-review pass for a record saved on a run with no version and no open pass.
+fn open_pass(
+    db: &Connection,
+    caller: &ToolCaller,
+    sequence: Revision,
+    time: i64,
+) -> Result<(), Error> {
+    let run = caller.lead.run_id().as_str();
+    let has_version: bool = db
+        .prepare_cached("SELECT EXISTS(SELECT 1 FROM report_heads WHERE run_id=?1)")?
+        .query_row([run], |row| row.get(0))?;
+    let pass_open = passes::current_id(db, run)?.is_some();
+    if record_opens_pass(has_version, pass_open) {
+        let before = sequence.get().saturating_sub(1);
+        passes::open_for_record(db, run, before, time)?;
+    }
+    Ok(())
 }
 
 /// The revision a write names as the one its caller last read.
@@ -377,4 +450,96 @@ fn changed_fields(changed: &[RecordField]) -> String {
         [one] => format!("{one} has changed"),
         [first @ .., last] => format!("{} and {last} have changed", first.join(", ")),
     }
+}
+
+/// The run's draft sequence: 0 before its first accepted change.
+pub(crate) fn sequence(db: &Connection, run: &str) -> Result<Revision, Error> {
+    let value: Option<i64> = db
+        .prepare_cached("SELECT sequence FROM report_drafts WHERE run_id=?1")?
+        .query_row([run], |row| row.get(0))
+        .optional()?;
+    Revision::try_from(value.unwrap_or(0)).map_err(|_| Error::Internal)
+}
+
+/// The one count `sql` selects for `run`.
+pub(crate) fn count(db: &Connection, sql: &str, run: &str) -> Result<u32, Error> {
+    let value: i64 = db.prepare_cached(sql)?.query_row([run], |row| row.get(0))?;
+    u32::try_from(value).map_err(|_| Error::Internal)
+}
+
+/// Records of the run with a change no published version shows yet.
+pub(crate) fn unpublished(db: &Connection, run: &str) -> Result<u32, Error> {
+    count(
+        db,
+        "SELECT (SELECT count(*) FROM report_draft_findings f WHERE f.run_id=l.run_id AND f.sequence>l.published_sequence)
+              + (SELECT count(*) FROM report_draft_sections n WHERE n.run_id=l.run_id AND n.sequence>l.published_sequence)
+         FROM (SELECT ?1 AS run_id) x LEFT JOIN report_drafts l USING(run_id)",
+        run,
+    )
+}
+
+/// The run's active findings.
+pub(crate) fn active_findings(db: &Connection, run: &str) -> Result<u32, Error> {
+    count(
+        db,
+        "SELECT count(*) FROM report_draft_findings WHERE run_id=?1 AND state='active'",
+        run,
+    )
+}
+
+/// `lead`, or the subagent's ID, as the tools name a record's author.
+pub(super) fn author_name(author: Author) -> String {
+    match author {
+        Author::Lead => "lead".to_owned(),
+        Author::Subagent(agent) => agent,
+    }
+}
+
+/// A finding write's receipt as the tool returns it.
+pub(super) fn finding_receipt(receipt: RecordReceipt) -> Result<FindingReceipt, Error> {
+    match receipt {
+        RecordReceipt::Finding {
+            id,
+            revision,
+            unpublished,
+        } => Ok(FindingReceipt {
+            id,
+            revision: revision.get(),
+            unpublished: u64::from(unpublished),
+        }),
+        RecordReceipt::Note { .. } => Err(Error::Internal),
+    }
+}
+
+/// A section write's receipt as the tool returns it.
+pub(super) fn note_receipt(receipt: RecordReceipt) -> Result<NoteReceipt, Error> {
+    match receipt {
+        RecordReceipt::Note {
+            key,
+            revision,
+            unpublished,
+        } => Ok(NoteReceipt {
+            section: key.section(),
+            title: key.title().map(str::to_owned),
+            revision: revision.get(),
+            unpublished: u64::from(unpublished),
+        }),
+        RecordReceipt::Finding { .. } => Err(Error::Internal),
+    }
+}
+
+/// A field the protocol's validator requires in this input. The two never disagree, so a
+/// missing one is `InvalidRequest`.
+pub(super) fn given<T>(value: Option<T>) -> Result<T, Error> {
+    value.ok_or(Error::InvalidRequest)
+}
+
+/// Optional Markdown: empty text is no text.
+pub(super) fn written(text: String) -> Option<String> {
+    (!text.is_empty()).then_some(text)
+}
+
+/// A revision a tool input names.
+pub(super) fn input_revision(value: u64) -> Result<RecordRevision, Error> {
+    RecordRevision::try_from(value).map_err(|_| Error::InvalidRequest)
 }

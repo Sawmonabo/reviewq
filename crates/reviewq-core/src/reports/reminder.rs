@@ -10,7 +10,9 @@ use reviewq_protocol::tools::Tool;
 
 use super::passes::owed;
 use super::push_quoted;
-use super::{FindingLine, HookSession, OpenPass, ReadBack, Reports};
+use reviewq_protocol::tools::reviewing::results::FindingLine;
+
+use super::{HookSession, OpenPass, ReadBack, Reports};
 use crate::Error;
 
 /// The standing rule. The launch input and the selected-thread prompt end with it, the
@@ -157,9 +159,7 @@ fn finding_line(text: &mut String, finding: &FindingLine) {
     let _ = write!(
         text,
         "\n- {}, revision {}, {}, {blocking}: ",
-        finding.id,
-        finding.revision.get(),
-        finding.severity,
+        finding.id, finding.revision, finding.severity,
     );
     push_quoted(text, &finding.title, MAX_TITLE_CHARS);
 }

@@ -7,13 +7,11 @@
 
 use std::sync::Arc;
 
-use reviewq_protocol::api::reports::{
-    Coverage, FindingBasisKind, FindingConclusion, Publication, Verdict,
-};
+use reviewq_protocol::api::reports::{Coverage, FindingConclusion, Publication, Verdict};
 use reviewq_protocol::ids::{GitSha, ReceiptId, ReportHash, RunId, SubmissionId};
 use reviewq_store::{Cache, CacheSpec, Schema};
 
-pub use closing::{ClosingSummary, SubmitReceipt, SubmitReview, submit_review};
+pub use closing::{ClosingSummary, SubmitReceipt, submit_review};
 pub use compose::links::{MAX_TICKET_LINKS, ReportLinks, web_link};
 pub use compose::{CardSpan, Composed, SectionSpan, Span};
 pub(crate) use delivery_failures::unresolved_alerts;
@@ -22,11 +20,11 @@ pub use display_index::{
     DISPLAY_INDEX_FORMAT, DisplayWindow, DisplayWindowPosition, DisplayWindowState,
     build_report_display_index,
 };
+pub use draft_pages::{DraftPosition, DraftSelection, MAX_DRAFT_PAGE_BYTES, read_draft};
 pub use drawings::{DrawingOutput, MAX_DRAWING_BYTES};
 pub use findings::{
-    DraftFindingState, FindingAssessment, FindingFields, FindingInput, FindingOutcome,
-    FindingPatch, FindingRecord, MAX_ACTIVE_FINDINGS, default_category, save_finding,
-    set_finding_outcome,
+    DraftFindingState, FindingAssessment, FindingFields, FindingOutcome, FindingPatch,
+    FindingRecord, MAX_ACTIVE_FINDINGS, default_category, save_finding, set_finding_outcome,
 };
 pub use passes::{
     FrozenBatch, GateAnswer, GateRequest, HoldReceipt, OpenPass, PassId, ReadBack, gate,
@@ -36,11 +34,7 @@ pub use publishing::{
     ClosingCommit, CommitKind, NewVersion, PublishCommit, PublishOutcome, VersionFacts,
 };
 pub use record_rows::RecordField;
-pub use records::{
-    Author, DraftCursor, DraftEntries, DraftPage, DraftRead, DraftSelection, FindingLine,
-    HookSession, MAX_DRAFT_PAGE_BYTES, NoteLine, RecordReceipt, RecordWrite, Recorded,
-    WriteRefusal, read_draft,
-};
+pub use records::{Author, HookSession, RecordReceipt, RecordWrite, Recorded, WriteRefusal};
 pub use revision::{FindingEdit, ReportEdits};
 pub use sections::{MAX_EXTRA_NOTES, NoteKey, NoteRecord, NoteWrite, save_section};
 pub use settling::{SettleCandidate, settle_due};
@@ -68,6 +62,7 @@ mod compose;
 pub(crate) mod delivery_failures;
 mod display_index;
 mod dispositions;
+mod draft_pages;
 mod drawings;
 mod field_checks;
 pub(crate) mod findings;
@@ -75,10 +70,9 @@ pub mod passes;
 pub(crate) mod publishing;
 mod quotes;
 pub(crate) mod record_rows;
-mod records;
+pub(crate) mod records;
 pub(crate) mod refusals;
 pub mod reminder;
-mod required;
 mod revision;
 pub mod rules;
 pub(crate) mod sections;
@@ -231,34 +225,6 @@ pub struct ReportSummary {
     pub change_count: u64,
     pub published_at_ms: i64,
     pub stats: ArtifactStats,
-}
-
-/// A file a finding points at, with an optional 1-based line.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct FindingLocation {
-    pub path: String,
-    pub line: Option<u32>,
-}
-
-/// What the agent confirmed (`Observed`) or could not verify (`Gap`).
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct FindingBasis {
-    pub kind: FindingBasisKind,
-    pub text: String,
-}
-
-/// A finding record's fields as a card shows them.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct FindingDetails {
-    pub locations: Vec<FindingLocation>,
-    pub issue: String,
-    pub consequence: String,
-    pub evidence: FindingBasis,
-    pub proposed_comment: Option<String>,
-    /// The GitLab note, as its ID's digits, that the proposed comment replies to. It exists
-    /// only with a proposed comment and links the finding to no discussion.
-    pub reply_to_note: Option<String>,
-    pub details: Option<String>,
 }
 
 #[derive(Clone)]

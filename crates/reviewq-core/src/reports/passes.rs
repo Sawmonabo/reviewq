@@ -6,10 +6,14 @@ use std::fmt::Write as _;
 use reviewq_protocol::api::reports::{PassKind, PassState};
 use reviewq_protocol::ids::{GitSha, InvalidId, TurnId};
 use reviewq_protocol::tools::Tool;
+use reviewq_protocol::tools::reviewing::WaitForUser;
+use reviewq_protocol::tools::reviewing::results::HeldReceipt;
 
 use super::refusals::root;
 use super::rules::GateDecision;
-use super::{FindingLine, HookSession, Reports, capitalized, push_quoted, sections};
+use reviewq_protocol::tools::reviewing::results::FindingLine;
+
+use super::{HookSession, Reports, capitalized, push_quoted, sections};
 use crate::Error;
 use crate::hosts::identity::HostProvider;
 use crate::providers::agents::provider::CallerLookup;
@@ -89,7 +93,7 @@ pub struct GateAnswer {
 }
 
 /// What the read-back after compaction shows the lead.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug)]
 pub struct ReadBack {
     pub pass: Option<OpenPass>,
     /// Every active finding, newest change first.
@@ -106,16 +110,20 @@ pub async fn wait_for_user(
     reports: &Reports<'_>,
     provider: HostProvider,
     caller: CallerLookup,
-    question: String,
-) -> Result<HoldReceipt, Error> {
-    reports
-        .hold_pass(provider, caller, question)
+    input: WaitForUser,
+) -> Result<HeldReceipt, Error> {
+    let held = reports
+        .hold_pass(provider, caller, input.question)
         .await?
         .ok_or_else(|| {
             root(
                 "No review is open, so there is nothing to pause. Ask your question in your reply instead.",
             )
-        })
+        })?;
+    Ok(HeldReceipt {
+        pass: held.pass,
+        unpublished: u64::from(held.unpublished),
+    })
 }
 
 /// Answers a host's stop hook. The store applies `rules::gate` to its stored facts and records

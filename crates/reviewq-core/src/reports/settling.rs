@@ -13,13 +13,13 @@ use reviewq_store::WriteTransaction;
 use reviewq_utils::clock::unix_millis;
 use rusqlite::Connection;
 
-use super::closing::{MAX_RECOMPOSES, new_version, update_facts};
+use super::closing::{MAX_RECOMPOSES, new_version, uncommented, update_facts};
 use super::delivery_failures::{self, Noted};
 use super::passes::findings_saved;
 use super::rules::{SettleFacts, Settlement, settle as settlement};
 use super::{
     CommitKind, FailureRecord, PassId, PublishCommit, PublishOutcome, Reports, capitalized,
-    required, sections,
+    sections,
 };
 use crate::Error;
 use crate::followups::hold_executing_batch;
@@ -116,9 +116,7 @@ async fn settle_run(reports: &Reports<'_>, candidate: SettleCandidate) -> Result
             let uncommented = reports
                 .update_snapshot(candidate.run.clone())
                 .await
-                .map_or(0, |snapshot| {
-                    required::uncommented(&snapshot.findings).len()
-                });
+                .map_or(0, |snapshot| uncommented(&snapshot.findings).len());
             reports
                 .record_failure(FailureRecord {
                     reason: unfinished_reason(

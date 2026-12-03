@@ -29,14 +29,15 @@ use super::{
     default_category,
 };
 use crate::markdown::shift_headings;
+use crate::reports::RevisionEvidence;
 use crate::reports::rules::version_state;
-use crate::reports::{FindingLocation, RevisionEvidence};
 use layout::{
     COVER_LABELS, CardLabel, CountsLine, DISCUSSIONS_LABEL, FixedSection, GAP_OPENING,
     NEW_COMMENT_AT, NEW_COMMENT_ON_MR, NO_THREAD_OR_EVIDENCE, PROPOSED_COMMENT_OPENING,
     PUBLICATION_LABEL, REPLY_IN, REPLY_THREAD, SEPARATOR, SHORT_SHA_CHARS, THREAD_LINK,
     THREADS_HEADER, UNKNOWN_REVISION, blocking_word, outcome_label, scope, verdict_line,
 };
+use reviewq_protocol::api::reports::FindingLocation;
 
 /// Bytes reserved per card or note beyond its record's own text: labels, the card line and
 /// the blank lines between blocks.
@@ -175,13 +176,11 @@ impl Report<'_> {
             .map(|finding| {
                 let fields = &finding.record.fields;
                 let locations: usize = fields
-                    .body
                     .locations
                     .iter()
                     .map(|location| 4 * location.path.len() + link)
                     .sum();
                 let comment = fields
-                    .body
                     .proposed_comment
                     .as_ref()
                     .map_or(0, |comment| 2 * comment.lines().count() + link);
@@ -477,7 +476,7 @@ impl Report<'_> {
     fn card(&self, out: &mut Output, finding: &SnapshotFinding) -> fmt::Result {
         let record = &finding.record;
         let fields = &record.fields;
-        let body = &fields.body;
+        let body = fields;
         out.block()?;
         let start = out.mark();
         write!(out, "### {}{SEPARATOR}", record.id)?;
@@ -548,7 +547,7 @@ impl Report<'_> {
     ) -> fmt::Result {
         out.block()?;
         write!(out, "**{PROPOSED_COMMENT_OPENING}")?;
-        let body = &finding.record.fields.body;
+        let body = &finding.record.fields;
         let thread = body
             .reply_to_note
             .as_deref()

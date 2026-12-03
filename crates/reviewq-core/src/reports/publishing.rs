@@ -13,6 +13,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
+use super::records::sequence;
 use super::snapshot::for_project;
 use super::tool_calls::{self, submit_json};
 use super::{Composed, ReportEdits};
@@ -30,7 +31,6 @@ use crate::rows::parse;
 use crate::sqlite::followups::work::FrozenManifest;
 use crate::sqlite::hosts::recovery::complete_turn;
 use crate::sqlite::report_drafts::passes::{self, RUN_TARGET};
-use crate::sqlite::report_drafts::sequence;
 use reviewq_protocol::api::reports::{Coverage, Verdict, VersionKind};
 use reviewq_protocol::ids::GitSha;
 use reviewq_protocol::tools::field_errors::FieldError;
@@ -312,9 +312,10 @@ fn store_version(
         Some(parent) if !facts.new_attention => parent,
         _ => receipt.as_str().to_owned(),
     };
-    let (reviewed_sha, revision_reason) = match &facts.reviewed {
-        RevisionEvidence::Exact(sha) => (Some(sha.as_str()), None),
-        RevisionEvidence::Unknown(reason) => (None, Some(reason.as_str())),
+    let reviewed_sha = facts.reviewed.exact().map(|sha| sha.as_str());
+    let revision_reason = match &facts.reviewed {
+        RevisionEvidence::Unknown(reason) => Some(reason.as_str()),
+        RevisionEvidence::Exact(_) => None,
     };
     let disposition = guard.disposition_revision.as_sqlite_integer();
     db.prepare_cached(

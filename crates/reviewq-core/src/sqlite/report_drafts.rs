@@ -3,63 +3,20 @@
 //! lead-only tool, is refused there with the sentence for the calling agent.
 
 pub(crate) mod caller;
-mod pages;
 pub(crate) mod passes;
-pub(crate) mod records;
 
 use crate::Error;
 use crate::hosts::identity::HostProvider;
 use crate::providers::agents::provider::CallerLookup;
 use crate::reports::{
-    ClosingRead, DraftPage, DraftRead, DraftSnapshot, GateAnswer, GateRequest, HoldReceipt,
-    HookSession, PublishCommit, PublishOutcome, ReadBack, RecordWrite, Recorded, Reports,
-    WriteRefusal,
+    ClosingRead, DraftSnapshot, GateAnswer, GateRequest, HoldReceipt, HookSession, PublishCommit,
+    PublishOutcome, ReadBack, Reports,
 };
-use reviewq_protocol::ids::numbers::Revision;
 use reviewq_protocol::ids::{ReceiptId, RunId};
-use rusqlite::{Connection, OptionalExtension};
 
 use crate::reports::{publishing, snapshot};
 
 impl Reports<'_> {
-    /// Applies one record write. A known call returns its stored result, or
-    /// `IdempotencyConflict` when that call made another write. Checks the duplicate rules,
-    /// the expected revision and the per-run limits, and returns a broken rule as a
-    /// `WriteRefusal` with nothing written. Otherwise writes the record, appends its full
-    /// state to the change history, advances the run's draft sequence, opens a full-review
-    /// pass when `record_opens_pass` says so and stores the result for replay. A call from the
-    /// lead itself proves its turn is running, so a stored idle or failed state of the lead
-    /// becomes unknown until the host reports it again. Never reads or changes a user's
-    /// disposition.
-    pub(crate) async fn write_record(
-        self,
-        provider: HostProvider,
-        caller: CallerLookup,
-        write: RecordWrite,
-    ) -> Result<Result<Recorded, WriteRefusal>, Error> {
-        self.core
-            .store()
-            .write(move |tx| records::write(tx, provider, &caller, write))
-            .await
-    }
-
-    /// Reads one page of the run's draft, holding whole records up to
-    /// `MAX_DRAFT_PAGE_BYTES` and at least one. A requested ID that names no finding of the
-    /// run is `InvalidFields` with one error at `/ids/N` for each, N being its index in the
-    /// input; a cursor issued for another run or selection is `InvalidFields` at `/cursor`.
-    /// `CursorExpired` when the draft sequence moved since `after` was issued.
-    pub(crate) async fn draft_page(
-        self,
-        provider: HostProvider,
-        caller: CallerLookup,
-        read: DraftRead,
-    ) -> Result<DraftPage, Error> {
-        self.core
-            .store()
-            .read(move |db| pages::read(db, provider, &caller, read))
-            .await
-    }
-
     /// Holds the run's open pass for `wait_for_user` until the lead's next turn starts, and
     /// returns `None` with no pass open. A child is refused. A known call returns its
     /// stored result. Completes no assessment.
@@ -171,39 +128,4 @@ impl Reports<'_> {
             .read(|db| passes::stop_hook_reported(db))
             .await
     }
-}
-
-/// The run's draft sequence: 0 before its first accepted change.
-pub(crate) fn sequence(db: &Connection, run: &str) -> Result<Revision, Error> {
-    let value: Option<i64> = db
-        .prepare_cached("SELECT sequence FROM report_drafts WHERE run_id=?1")?
-        .query_row([run], |row| row.get(0))
-        .optional()?;
-    Revision::try_from(value.unwrap_or(0)).map_err(|_| Error::Internal)
-}
-
-/// The one count `sql` selects for `run`.
-pub(crate) fn count(db: &Connection, sql: &str, run: &str) -> Result<u32, Error> {
-    let value: i64 = db.prepare_cached(sql)?.query_row([run], |row| row.get(0))?;
-    u32::try_from(value).map_err(|_| Error::Internal)
-}
-
-/// Records of the run with a change no published version shows yet.
-pub(crate) fn unpublished(db: &Connection, run: &str) -> Result<u32, Error> {
-    count(
-        db,
-        "SELECT (SELECT count(*) FROM report_draft_findings f WHERE f.run_id=l.run_id AND f.sequence>l.published_sequence)
-              + (SELECT count(*) FROM report_draft_sections n WHERE n.run_id=l.run_id AND n.sequence>l.published_sequence)
-         FROM (SELECT ?1 AS run_id) x LEFT JOIN report_drafts l USING(run_id)",
-        run,
-    )
-}
-
-/// The run's active findings.
-pub(crate) fn active_findings(db: &Connection, run: &str) -> Result<u32, Error> {
-    count(
-        db,
-        "SELECT count(*) FROM report_draft_findings WHERE run_id=?1 AND state='active'",
-        run,
-    )
 }

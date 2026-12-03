@@ -1,25 +1,28 @@
 //! `save_finding` and `set_finding_outcome`: a finding's fields, its changes and outcomes, the
 //! per-run limit of active findings, and the Markdown checks of the fields a call gives.
 
-use reviewq_protocol::api::reports::{FindingConclusion, FindingKind, Severity};
+use reviewq_protocol::api::reports::{
+    FindingBasis, FindingConclusion, FindingKind, FindingLocation, Severity,
+};
 use reviewq_protocol::ids::numbers::{RecordRevision, Revision};
+use reviewq_protocol::ids::provider::NoteId;
 use reviewq_protocol::ids::{FindingId, GitSha};
 use reviewq_protocol::labelled;
 use reviewq_protocol::tools::field_errors::FieldError;
+use reviewq_protocol::tools::reviewing::results::FindingReceipt;
+use reviewq_protocol::tools::reviewing::{SaveFinding, SetFindingOutcome};
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::field_checks::{FieldProblem, MarkdownField, check_field};
 use super::record_rows::{self, FINDING_COLUMNS, finding_changes, locations_json};
-use super::records::{Subject, blank, checked, write_record};
-use super::{
-    Author, FindingBasis, FindingDetails, FindingLocation, RecordWrite, Recorded, Reports,
-    WriteRefusal,
+use super::records::{Planned, active_findings, author};
+use super::records::{
+    Subject, blank, checked, finding_receipt, given, input_revision, write_record, written,
 };
+use super::{Author, RecordWrite, Reports, WriteRefusal};
 use crate::Error;
 use crate::hosts::identity::HostProvider;
 use crate::providers::agents::provider::{CallerLookup, ToolCaller};
-use crate::sqlite::report_drafts::active_findings;
-use crate::sqlite::report_drafts::records::{Planned, author};
 
 labelled!(
     /// Whether a saved finding is in the run's active set, as its draft row stores it.
@@ -41,8 +44,15 @@ pub struct FindingFields {
     pub kind: FindingKind,
     /// `None` shows [`default_category`].
     pub category: Option<String>,
-    /// Locations, issue, consequence, evidence, proposed comment and details.
-    pub body: FindingDetails,
+    pub locations: Vec<FindingLocation>,
+    pub issue: String,
+    pub consequence: String,
+    pub evidence: FindingBasis,
+    pub proposed_comment: Option<String>,
+    /// The GitLab note, as its ID's digits, that the proposed comment replies to. It exists
+    /// only with a proposed comment and links the finding to no discussion.
+    pub reply_to_note: Option<String>,
+    pub details: Option<String>,
 }
 
 /// The fields a change gives. Each field is `None` when the input left it out, which keeps
@@ -73,7 +83,7 @@ pub struct FindingPatch {
 
 /// `save_finding`'s input: a new finding, or a change to one already saved.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub enum FindingInput {
+enum FindingInput {
     /// Saved without `id`. ReviewQ assigns the next unused ID.
     New(FindingFields),
     /// Changes the fields `patch` gives on the finding `id`.
@@ -88,20 +98,19 @@ impl FindingFields {
     /// The UTF-8 bytes of the authored text: title, category, location paths, issue,
     /// consequence, evidence, proposed comment, reply target and details.
     pub fn text_bytes(&self) -> usize {
-        let body = &self.body;
         self.title.len()
             + self.category.as_ref().map_or(0, String::len)
-            + body
+            + self
                 .locations
                 .iter()
                 .map(|location| location.path.len())
                 .sum::<usize>()
-            + body.issue.len()
-            + body.consequence.len()
-            + body.evidence.text.len()
-            + body.proposed_comment.as_ref().map_or(0, String::len)
-            + body.reply_to_note.as_ref().map_or(0, String::len)
-            + body.details.as_ref().map_or(0, String::len)
+            + self.issue.len()
+            + self.consequence.len()
+            + self.evidence.text.len()
+            + self.proposed_comment.as_ref().map_or(0, String::len)
+            + self.reply_to_note.as_ref().map_or(0, String::len)
+            + self.details.as_ref().map_or(0, String::len)
     }
 }
 
@@ -178,13 +187,12 @@ pub async fn save_finding(
     reports: &Reports<'_>,
     provider: HostProvider,
     caller: CallerLookup,
-    input: FindingInput,
-) -> Result<Recorded, Error> {
-    let (subject, write) = match input {
+    input: SaveFinding,
+) -> Result<FindingReceipt, Error> {
+    let (subject, write) = match finding_input(input)? {
         FindingInput::New(mut fields) => {
-            let body = &mut fields.body;
-            body.proposed_comment = body.proposed_comment.take().filter(|text| !blank(text));
-            body.details = body.details.take().filter(|text| !blank(text));
+            fields.proposed_comment = fields.proposed_comment.take().filter(|text| !blank(text));
+            fields.details = fields.details.take().filter(|text| !blank(text));
             checked(new_finding_errors(&fields))?;
             (
                 Subject::NewFinding,
@@ -212,7 +220,11 @@ pub async fn save_finding(
             (Subject::Finding(id), write)
         }
     };
-    write_record(reports, provider, caller, subject, write).await
+    finding_receipt(
+        write_record(reports, provider, caller, subject, write)
+            .await?
+            .receipt,
+    )
 }
 
 /// Records what became of a finding already on the run. A retiring outcome removes it from
@@ -225,17 +237,80 @@ pub async fn set_finding_outcome(
     reports: &Reports<'_>,
     provider: HostProvider,
     caller: CallerLookup,
-    assessment: FindingAssessment,
-) -> Result<Recorded, Error> {
+    input: SetFindingOutcome,
+) -> Result<FindingReceipt, Error> {
+    let assessment = FindingAssessment {
+        id: input.id,
+        expected_revision: input_revision(input.expected_revision)?,
+        outcome: FindingOutcome {
+            conclusion: input.outcome,
+            reason: input.reason,
+            discussion_ids: input
+                .discussion_ids
+                .into_iter()
+                .map(|id| id.as_str().to_owned())
+                .collect(),
+            checked_sha: input.checked_sha,
+        },
+    };
     let subject = Subject::Finding(assessment.id);
-    write_record(
-        reports,
-        provider,
-        caller,
-        subject,
-        RecordWrite::SetFindingOutcome(assessment),
+    let write = RecordWrite::SetFindingOutcome(assessment);
+    finding_receipt(
+        write_record(reports, provider, caller, subject, write)
+            .await?
+            .receipt,
     )
-    .await
+}
+
+/// `save_finding`'s input: a new finding without `id`, otherwise a patch of the fields given.
+/// An empty `proposedComment`, `replyToNote` or `details` removes the field and
+/// `locations: []` clears the locations; a new finding stores no empty text.
+fn finding_input(input: SaveFinding) -> Result<FindingInput, Error> {
+    let Some(id) = input.id else {
+        return Ok(FindingInput::New(FindingFields {
+            title: given(input.title)?,
+            severity: given(input.severity)?,
+            blocking: given(input.blocking)?,
+            kind: given(input.kind)?,
+            category: input.category,
+            locations: input.locations.unwrap_or_default(),
+            issue: given(input.issue)?,
+            consequence: given(input.consequence)?,
+            evidence: given(input.evidence)?,
+            proposed_comment: input.proposed_comment.and_then(written),
+            reply_to_note: input.reply_to_note.map(reply_target).transpose()?.flatten(),
+            details: input.details.and_then(written),
+        }));
+    };
+    Ok(FindingInput::Change {
+        id,
+        expected_revision: input_revision(given(input.expected_revision)?)?,
+        patch: FindingPatch {
+            title: input.title,
+            severity: input.severity,
+            blocking: input.blocking,
+            kind: input.kind,
+            category: input.category,
+            locations: input.locations,
+            issue: input.issue,
+            consequence: input.consequence,
+            evidence: input.evidence,
+            proposed_comment: input.proposed_comment.map(written),
+            reply_to_note: input.reply_to_note.map(reply_target).transpose()?,
+            details: input.details.map(written),
+        },
+    })
+}
+
+/// `replyToNote`: `None` for the empty string that removes it, otherwise the note ID's
+/// digits, which the schema already checked.
+fn reply_target(text: String) -> Result<Option<String>, Error> {
+    match written(text) {
+        None => Ok(None),
+        Some(text) => NoteId::new(&text)
+            .map(|note| Some(note.as_str().to_owned()))
+            .map_err(|_| Error::InvalidRequest),
+    }
 }
 
 pub(crate) fn create(
@@ -247,7 +322,7 @@ pub(crate) fn create(
         return Ok(Err(WriteRefusal::ReplyWithoutComment));
     }
     let run = caller.lead.run_id().as_str();
-    let first = fields.body.locations.first();
+    let first = fields.locations.first();
     let matched: Option<i64> = db
         .prepare_cached(
             "SELECT finding FROM report_draft_findings
@@ -380,7 +455,6 @@ pub(crate) fn record_finding(
 ) -> Result<(), Error> {
     let run = caller.lead.run_id().as_str();
     let fields = &record.fields;
-    let body = &fields.body;
     let outcome = record.outcome.as_ref();
     let discussions = outcome
         .map(|outcome| serde_json::to_string(&outcome.discussion_ids))
@@ -404,20 +478,20 @@ pub(crate) fn record_finding(
         fields.kind.to_string(),
         fields.title,
         fields.category,
-        body.evidence.kind.to_string(),
+        fields.evidence.kind.to_string(),
         outcome.map(|outcome| outcome.conclusion.to_string()),
         outcome.and_then(|outcome| outcome.checked_sha.as_ref().map(|sha| sha.as_str())),
         outcome.map(|outcome| outcome.reason.as_str()),
         discussions,
-        locations_json(&body.locations),
-        body.issue,
-        body.consequence,
-        body.evidence.text,
-        body.proposed_comment,
-        body.reply_to_note,
-        body.details,
+        locations_json(&fields.locations),
+        fields.issue,
+        fields.consequence,
+        fields.evidence.text,
+        fields.proposed_comment,
+        fields.reply_to_note,
+        fields.details,
     ])?;
-    let first = body.locations.first();
+    let first = fields.locations.first();
     db.prepare_cached(
         "INSERT INTO report_draft_findings(run_id, finding, sequence, outcome_sequence, state,
            title, first_path, first_line)
@@ -443,25 +517,24 @@ pub(crate) fn record_finding(
 
 /// The Markdown errors of a new finding's fields.
 fn new_finding_errors(fields: &FindingFields) -> Vec<FieldError> {
-    let body = &fields.body;
     [
-        ("/issue", MarkdownField::Issue, Some(&body.issue)),
+        ("/issue", MarkdownField::Issue, Some(&fields.issue)),
         (
             "/consequence",
             MarkdownField::Consequence,
-            Some(&body.consequence),
+            Some(&fields.consequence),
         ),
         (
             "/evidence/text",
             MarkdownField::Evidence,
-            Some(&body.evidence.text),
+            Some(&fields.evidence.text),
         ),
         (
             "/proposedComment",
             MarkdownField::ProposedComment,
-            body.proposed_comment.as_ref(),
+            fields.proposed_comment.as_ref(),
         ),
-        ("/details", MarkdownField::Details, body.details.as_ref()),
+        ("/details", MarkdownField::Details, fields.details.as_ref()),
     ]
     .into_iter()
     .filter_map(|(path, field, text)| field_error(path, field, text?))
@@ -567,7 +640,6 @@ fn patch_changes(fields: &FindingFields, patch: &FindingPatch) -> bool {
     fn differs<T: PartialEq>(given: Option<&T>, stored: &T) -> bool {
         given.is_some_and(|given| given != stored)
     }
-    let body = &fields.body;
     differs(patch.title.as_ref(), &fields.title)
         || differs(patch.severity.as_ref(), &fields.severity)
         || differs(patch.blocking.as_ref(), &fields.blocking)
@@ -576,26 +648,25 @@ fn patch_changes(fields: &FindingFields, patch: &FindingPatch) -> bool {
             .category
             .as_ref()
             .is_some_and(|category| fields.category.as_ref() != Some(category))
-        || differs(patch.locations.as_ref(), &body.locations)
-        || differs(patch.issue.as_ref(), &body.issue)
-        || differs(patch.consequence.as_ref(), &body.consequence)
-        || differs(patch.evidence.as_ref(), &body.evidence)
-        || differs(patch.proposed_comment.as_ref(), &body.proposed_comment)
-        || differs(patch.reply_to_note.as_ref(), &body.reply_to_note)
-        || differs(patch.details.as_ref(), &body.details)
+        || differs(patch.locations.as_ref(), &fields.locations)
+        || differs(patch.issue.as_ref(), &fields.issue)
+        || differs(patch.consequence.as_ref(), &fields.consequence)
+        || differs(patch.evidence.as_ref(), &fields.evidence)
+        || differs(patch.proposed_comment.as_ref(), &fields.proposed_comment)
+        || differs(patch.reply_to_note.as_ref(), &fields.reply_to_note)
+        || differs(patch.details.as_ref(), &fields.details)
 }
 
 /// Whether `fields` name a note for the proposed comment to reply to without a proposed
 /// comment. The one rule of the reply target: it exists only with a comment, so a write that
 /// would leave one alone is refused, and `apply` removes it with the comment.
 fn replies_without_comment(fields: &FindingFields) -> bool {
-    fields.body.reply_to_note.is_some() && fields.body.proposed_comment.is_none()
+    fields.reply_to_note.is_some() && fields.proposed_comment.is_none()
 }
 
 /// Stores each field `patch` gives. Removing the proposed comment also removes the reply
 /// target unless the patch names one, which `replies_without_comment` then refuses.
 fn apply(fields: &mut FindingFields, patch: FindingPatch) {
-    let body = &mut fields.body;
     let FindingPatch {
         title,
         severity,
@@ -626,28 +697,28 @@ fn apply(fields: &mut FindingFields, patch: FindingPatch) {
         fields.category = Some(value);
     }
     if let Some(value) = locations {
-        body.locations = value;
+        fields.locations = value;
     }
     if let Some(value) = issue {
-        body.issue = value;
+        fields.issue = value;
     }
     if let Some(value) = consequence {
-        body.consequence = value;
+        fields.consequence = value;
     }
     if let Some(value) = evidence {
-        body.evidence = value;
+        fields.evidence = value;
     }
     if let Some(value) = proposed_comment {
         if value.is_none() && reply_to_note.is_none() {
-            body.reply_to_note = None;
+            fields.reply_to_note = None;
         }
-        body.proposed_comment = value;
+        fields.proposed_comment = value;
     }
     if let Some(value) = reply_to_note {
-        body.reply_to_note = value;
+        fields.reply_to_note = value;
     }
     if let Some(value) = details {
-        body.details = value;
+        fields.details = value;
     }
 }
 

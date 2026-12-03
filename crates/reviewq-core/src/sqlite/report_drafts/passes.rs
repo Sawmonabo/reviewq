@@ -8,11 +8,12 @@ use reviewq_protocol::api::reports::{CallerRole, PassKind, PassState};
 use reviewq_protocol::events::ResourceKey;
 use reviewq_protocol::ids::{ReviewId, RunId, TurnId};
 use reviewq_protocol::tools::Tool;
+use reviewq_protocol::tools::reviewing::results::FindingLine;
 use reviewq_store::WriteTransaction;
 use reviewq_utils::clock::unix_millis;
 use rusqlite::{Connection, OptionalExtension, params};
 
-use super::{active_findings, caller, sequence, unpublished};
+use super::caller;
 use crate::Error;
 use crate::followups::{frozen, hold_executing_batch};
 use crate::hosts::identity::HostProvider;
@@ -21,10 +22,11 @@ use crate::notifications::{publish, record_notification};
 use crate::providers::agents::provider::CallerLookup;
 use crate::queue;
 use crate::reports::record_rows::LINE_COLUMNS;
+use crate::reports::records::{active_findings, sequence, unpublished};
 use crate::reports::rules::{GateDecision, GateFacts, gate};
 use crate::reports::{
-    FindingLine, FrozenBatch, GateAnswer, GateRequest, HoldReceipt, HookSession, OpenPass, PassId,
-    ReadBack, ReportNotice,
+    FrozenBatch, GateAnswer, GateRequest, HoldReceipt, HookSession, OpenPass, PassId, ReadBack,
+    ReportNotice,
 };
 use crate::reports::{record_rows, refusals, tool_calls};
 use crate::rows::{parse, text};

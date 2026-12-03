@@ -195,7 +195,7 @@ labelled!(
 );
 
 /// A file a finding points at, with an optional 1-based line.
-#[derive(Debug, serde::Deserialize, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 #[derive(schemars::JsonSchema)]
 pub struct FindingLocation {
@@ -207,7 +207,7 @@ pub struct FindingLocation {
 }
 
 /// What the agent confirmed (`observed`) or could not verify (`gap`).
-#[derive(Debug, serde::Deserialize, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 #[derive(schemars::JsonSchema)]
 pub struct FindingBasis {

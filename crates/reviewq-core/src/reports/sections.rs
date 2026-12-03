@@ -7,19 +7,22 @@ use reviewq_protocol::api::reports::NoteSection;
 use reviewq_protocol::ids::numbers::{RecordRevision, Revision};
 use reviewq_protocol::tools::Tool;
 use reviewq_protocol::tools::field_errors::FieldError;
+use reviewq_protocol::tools::reviewing::SaveSection;
+use reviewq_protocol::tools::reviewing::results::NoteReceipt;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::compose::layout::{FixedSection, repeated_fixed_section};
 use super::field_checks::MarkdownField;
 use super::findings::field_error;
 use super::record_rows::{self, NOTE_COLUMNS, note_title};
-use super::records::{Subject, blank, checked, write_record};
-use super::{RecordField, RecordWrite, Recorded, Reports, WriteRefusal, capitalized};
+use super::records::{
+    Planned, Subject, author, blank, checked, count, given, input_revision, note_receipt,
+    write_record,
+};
+use super::{RecordField, RecordWrite, Reports, WriteRefusal, capitalized};
 use crate::Error;
 use crate::hosts::identity::HostProvider;
 use crate::providers::agents::provider::{CallerLookup, ToolCaller};
-use crate::sqlite::report_drafts::count;
-use crate::sqlite::report_drafts::records::{Planned, author};
 
 /// `extra` notes one run may hold. The store refuses a write that would exceed it.
 pub const MAX_EXTRA_NOTES: u32 = 12;
@@ -65,6 +68,15 @@ impl NoteKey {
     /// The title of an `extra` note; `None` for a fixed section.
     pub fn title(&self) -> Option<&str> {
         self.title.as_deref()
+    }
+
+    /// How a message names the section: `the summary section` or
+    /// `the extra section "Rollout"`.
+    pub fn spoken_name(&self) -> String {
+        match &self.title {
+            Some(title) => format!("the extra section \"{title}\""),
+            None => format!("the {} section", self.section),
+        }
     }
 }
 
@@ -126,8 +138,17 @@ pub async fn save_section(
     reports: &Reports<'_>,
     provider: HostProvider,
     caller: CallerLookup,
-    mut note: NoteWrite,
-) -> Result<Recorded, Error> {
+    input: SaveSection,
+) -> Result<NoteReceipt, Error> {
+    let key = match input.section {
+        NoteSection::Extra => NoteKey::extra(given(input.title)?),
+        section => NoteKey::fixed(section).ok_or(Error::InvalidRequest)?,
+    };
+    let mut note = NoteWrite {
+        key,
+        body: input.body,
+        expected_revision: input.expected_revision.map(input_revision).transpose()?,
+    };
     if blank(&note.body) {
         note.body.clear();
     }
@@ -160,14 +181,12 @@ pub async fn save_section(
         errors.extend(field_error("/body", field, &note.body));
     }
     checked(errors)?;
-    write_record(
-        reports,
-        provider,
-        caller,
-        subject,
-        RecordWrite::WriteNote(note),
+    let write = RecordWrite::WriteNote(note);
+    note_receipt(
+        write_record(reports, provider, caller, subject, write)
+            .await?
+            .receipt,
     )
-    .await
 }
 
 pub(crate) fn write_note(

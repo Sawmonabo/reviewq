@@ -12,9 +12,8 @@ use crate::markdown::DisplayIndex;
 use crate::reports::{
     Author, FindingFields, FindingRecord, NoteKey, ParentFinding, ReportLinks, Span,
 };
-use crate::reports::{
-    FindingBasis, FindingDetails, FindingDisposition, FindingLocation, build_report_display_index,
-};
+use crate::reports::{FindingDisposition, build_report_display_index};
+use reviewq_protocol::api::reports::{FindingBasis, FindingLocation};
 
 /// The expected text, written by hand from the spec's composed layout.
 const WORKED: &str = include_str!("../../../tests/fixtures/worked.md");
@@ -114,24 +113,22 @@ fn worked_findings() -> Vec<SnapshotFinding> {
             blocking: true,
             kind: FindingKind::Functional,
             category: None,
-            body: FindingDetails {
-                locations: vec![location("src/invoices.rs", Some(74))],
-                issue: "The retry builds a fresh idempotency key after the first insert commits.".to_owned(),
-                consequence: "A lost acknowledgement creates a duplicate invoice.".to_owned(),
-                evidence: evidence(
-                    FindingBasisKind::Observed,
-                    "Replaying the request after a dropped reply inserted two rows.",
-                ),
-                proposed_comment: Some(
-                    "Reuse the key stored with the first attempt instead of building a new one.\n"
-                        .to_owned(),
-                ),
-                reply_to_note: None,
-                details: Some(
-                    "\nThe timeline below shows the race.\n\n## Timeline\n\n1. The first insert commits.\n2. The reply is lost and the client retries.\n\nEach <runner> keeps the body as a Vec<u8> until the write commits.\n\n"
-                        .to_owned(),
-                ),
-            },
+            locations: vec![location("src/invoices.rs", Some(74))],
+            issue: "The retry builds a fresh idempotency key after the first insert commits.".to_owned(),
+            consequence: "A lost acknowledgement creates a duplicate invoice.".to_owned(),
+            evidence: evidence(
+                FindingBasisKind::Observed,
+                "Replaying the request after a dropped reply inserted two rows.",
+            ),
+            proposed_comment: Some(
+                "Reuse the key stored with the first attempt instead of building a new one.\n"
+                    .to_owned(),
+            ),
+            reply_to_note: None,
+            details: Some(
+                "\nThe timeline below shows the race.\n\n## Timeline\n\n1. The first insert commits.\n2. The reply is lost and the client retries.\n\nEach <runner> keeps the body as a Vec<u8> until the write commits.\n\n"
+                    .to_owned(),
+            ),
         },
         Some((1, true)),
     );
@@ -155,22 +152,20 @@ fn worked_findings() -> Vec<SnapshotFinding> {
             blocking: true,
             kind: FindingKind::Quality,
             category: Some("Reliability".to_owned()),
-            body: FindingDetails {
-                locations: vec![
-                    location("src/retry.rs", Some(12)),
-                    location("docs/retry`notes.md", None),
-                ],
-                issue: "`retry_key` is called inside the loop, so each attempt gets a new key."
-                    .to_owned(),
-                consequence: "The server cannot tell a retry from a new request.".to_owned(),
-                evidence: evidence(
-                    FindingBasisKind::Observed,
-                    "The unit test `retries_reuse_key` fails at the reviewed commit.",
-                ),
-                proposed_comment: Some("Build the key once, before the loop.".to_owned()),
-                reply_to_note: None,
-                details: None,
-            },
+            locations: vec![
+                location("src/retry.rs", Some(12)),
+                location("docs/retry`notes.md", None),
+            ],
+            issue: "`retry_key` is called inside the loop, so each attempt gets a new key."
+                .to_owned(),
+            consequence: "The server cannot tell a retry from a new request.".to_owned(),
+            evidence: evidence(
+                FindingBasisKind::Observed,
+                "The unit test `retries_reuse_key` fails at the reviewed commit.",
+            ),
+            proposed_comment: Some("Build the key once, before the loop.".to_owned()),
+            reply_to_note: None,
+            details: None,
         },
         Some((1, true)),
     );
@@ -200,15 +195,13 @@ fn worked_findings() -> Vec<SnapshotFinding> {
             blocking: true,
             kind: FindingKind::Functional,
             category: None,
-            body: FindingDetails {
-                locations: vec![location("src/retry.rs", Some(30))],
-                issue: "The sync and async paths each build their own key.".to_owned(),
-                consequence: "A retry on the other path writes a second invoice.".to_owned(),
-                evidence: evidence(FindingBasisKind::Observed, "Both paths call `new_key`."),
-                proposed_comment: None,
-                reply_to_note: None,
-                details: None,
-            },
+            locations: vec![location("src/retry.rs", Some(30))],
+            issue: "The sync and async paths each build their own key.".to_owned(),
+            consequence: "A retry on the other path writes a second invoice.".to_owned(),
+            evidence: evidence(FindingBasisKind::Observed, "Both paths call `new_key`."),
+            proposed_comment: None,
+            reply_to_note: None,
+            details: None,
         },
         Some((1, true)),
     );
@@ -231,21 +224,19 @@ fn worked_findings() -> Vec<SnapshotFinding> {
             blocking: true,
             kind: FindingKind::Quality,
             category: None,
-            body: FindingDetails {
-                locations: Vec::new(),
-                issue: "The delay between attempts is a constant.".to_owned(),
-                consequence: "Operators cannot slow retries during an outage.".to_owned(),
-                evidence: evidence(
-                    FindingBasisKind::Gap,
-                    "The production retry settings were not available to check.",
-                ),
-                proposed_comment: Some(
-                    "Make the delay a setting.\n\n- Read it from `RETRY_DELAY_MS`.\n- Keep 200 ms as the default.\n"
-                        .to_owned(),
-                ),
-                reply_to_note: None,
-                details: None,
-            },
+            locations: Vec::new(),
+            issue: "The delay between attempts is a constant.".to_owned(),
+            consequence: "Operators cannot slow retries during an outage.".to_owned(),
+            evidence: evidence(
+                FindingBasisKind::Gap,
+                "The production retry settings were not available to check.",
+            ),
+            proposed_comment: Some(
+                "Make the delay a setting.\n\n- Read it from `RETRY_DELAY_MS`.\n- Keep 200 ms as the default.\n"
+                    .to_owned(),
+            ),
+            reply_to_note: None,
+            details: None,
         },
         None,
     );
@@ -370,7 +361,7 @@ fn composed_worked_set_matches() {
     // 9001, and changes only that lead line: the threads table still links 9001 and the
     // publication line still lists D9.
     let mut named = worked_findings();
-    named[0].record.fields.body.reply_to_note = Some("9002".to_owned());
+    named[0].record.fields.reply_to_note = Some("9002".to_owned());
     let mr = "https://git.example.com/acme/billing/-/merge_requests/42";
     let monitored = format!("**Proposed comment — reply in [thread]({mr}#note_9001):**");
     let expected = WORKED.replacen(

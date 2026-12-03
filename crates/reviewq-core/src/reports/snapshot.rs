@@ -15,6 +15,7 @@ use sha2::{Digest, Sha256};
 use super::record_rows::{
     self, FINDING_COLUMNS, FINDING_WIDTH, NOTE_COLUMNS, finding_id, section_order,
 };
+use super::records::sequence;
 use super::refusals;
 use super::tool_calls::{self, submit_from};
 use super::{
@@ -28,7 +29,6 @@ use crate::providers::git_hosting::MrIdentity;
 use crate::queue;
 use crate::rows::{parse, parsed_optional, stored, text};
 use crate::sqlite::report_drafts::passes::{self, PassRow, RUN_TARGET};
-use crate::sqlite::report_drafts::sequence;
 
 /// What `submit_review` reads before composing.
 pub enum ClosingRead {

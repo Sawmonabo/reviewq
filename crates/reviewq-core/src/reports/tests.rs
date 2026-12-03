@@ -13,13 +13,14 @@ use reviewq_utils::fs::AbsolutePath;
 use crate::hosts::identity::HostProvider::Claude;
 use crate::hosts::run_lead;
 use crate::providers::agents::provider::CallerLookup;
+use crate::reports::draft_pages::DraftEntries;
 use crate::reports::rules::{Settlement, settle};
 use crate::reports::{
-    DraftEntries, DraftRead, DraftSelection, FindingBasis, FindingDetails, FindingFields,
-    FindingLocation, FindingPatch, NoteKey, NoteWrite, RecordField, RecordReceipt, RecordWrite,
-    WriteRefusal,
+    DraftSelection, FindingFields, FindingPatch, NoteKey, NoteWrite, RecordField, RecordReceipt,
+    RecordWrite, WriteRefusal,
 };
 use crate::{Core, Error};
+use reviewq_protocol::api::reports::{FindingBasis, FindingLocation};
 
 mod companion;
 mod publishing;
@@ -74,11 +75,8 @@ fn call(id: &str) -> CallerLookup {
     }
 }
 
-fn short() -> DraftRead {
-    DraftRead {
-        selection: DraftSelection::Short,
-        after: None,
-    }
+fn short() -> DraftSelection {
+    DraftSelection::Short
 }
 
 fn fields() -> FindingFields {
@@ -88,22 +86,19 @@ fn fields() -> FindingFields {
         blocking: true,
         kind: FindingKind::Functional,
         category: None,
-        body: FindingDetails {
-            locations: vec![FindingLocation {
-                path: "src/invoices.rs".into(),
-                line: Some(74),
-            }],
-            issue: "The retry builds a fresh idempotency key after the first insert commits."
-                .into(),
-            consequence: "A lost acknowledgement creates a duplicate invoice.".into(),
-            evidence: FindingBasis {
-                kind: FindingBasisKind::Observed,
-                text: "Replaying the request after a dropped reply inserted two rows.".into(),
-            },
-            proposed_comment: None,
-            reply_to_note: None,
-            details: None,
+        locations: vec![FindingLocation {
+            path: "src/invoices.rs".into(),
+            line: Some(74),
+        }],
+        issue: "The retry builds a fresh idempotency key after the first insert commits.".into(),
+        consequence: "A lost acknowledgement creates a duplicate invoice.".into(),
+        evidence: FindingBasis {
+            kind: FindingBasisKind::Observed,
+            text: "Replaying the request after a dropped reply inserted two rows.".into(),
         },
+        proposed_comment: None,
+        reply_to_note: None,
+        details: None,
     }
 }
 
@@ -194,7 +189,7 @@ fn pass_hold_and_start_follow_lead_activity() {
         let state = async || {
             let page = store
                 .reports()
-                .draft_page(Claude, lead(), short())
+                .draft_page(Claude, lead(), short(), None)
                 .await
                 .unwrap();
             page.pass.map(|pass| (pass.state, pass.question))
@@ -332,7 +327,7 @@ fn draft_writes_are_idempotent() {
         // the schema's check, and saves nothing: the short read below lists F-01 alone.
         let mut orphan = fields();
         orphan.title = "Refund skips the account lock".into();
-        orphan.body.reply_to_note = Some("9001".into());
+        orphan.reply_to_note = Some("9001".into());
         let create = RecordWrite::CreateFinding(Box::new(orphan));
         let orphan = store
             .reports()
@@ -340,20 +335,17 @@ fn draft_writes_are_idempotent() {
             .await
             .unwrap();
         assert_eq!(orphan, Err(WriteRefusal::ReplyWithoutComment));
-        let full = DraftRead {
-            selection: DraftSelection::Findings(vec![id]),
-            after: None,
-        };
+        let full = DraftSelection::Findings(vec![id]);
         let DraftEntries::Full { findings, .. } = store
             .reports()
-            .draft_page(Claude, lead(), full)
+            .draft_page(Claude, lead(), full, None)
             .await
             .unwrap()
             .entries
         else {
             panic!("a read by ID returns records");
         };
-        let body = &findings[0].fields.body;
+        let body = &findings[0].fields;
         assert_eq!(
             (&body.proposed_comment, &body.reply_to_note),
             (&None, &None)
@@ -364,7 +356,7 @@ fn draft_writes_are_idempotent() {
         let store = open(path).await;
         let page = store
             .reports()
-            .draft_page(Claude, lead(), short())
+            .draft_page(Claude, lead(), short(), None)
             .await
             .unwrap();
         let DraftEntries::Short { findings, notes } = page.entries else {
@@ -375,7 +367,7 @@ fn draft_writes_are_idempotent() {
                 .iter()
                 .map(|line| (line.id, line.revision))
                 .collect::<Vec<_>>(),
-            [(id, fourth)]
+            [(id, fourth.get())]
         );
         assert_eq!(notes.len(), 1);
         assert_eq!(page.pass.map(|pass| pass.kind), Some(PassKind::FullReview));

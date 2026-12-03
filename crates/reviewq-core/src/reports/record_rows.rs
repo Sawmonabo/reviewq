@@ -1,17 +1,18 @@
 //! One finding or note revision as `report_draft_changes` stores it: the column lists, the decoders
 //! that read them back and the field comparison a stale write reports.
 
-use reviewq_protocol::api::reports::NoteSection;
+use reviewq_protocol::api::reports::{FindingBasis, FindingLocation, NoteSection};
 use reviewq_protocol::ids::FindingId;
 use reviewq_protocol::labelled;
 use rusqlite::Row;
 use serde_json::{Value, json};
 
 use crate::Error;
-use crate::reports::{
-    Author, FindingFields, FindingLine, FindingOutcome, FindingRecord, NoteKey, NoteRecord,
-};
-use crate::reports::{FindingBasis, FindingDetails, FindingLocation};
+use reviewq_protocol::ids::numbers::RecordRevision;
+use reviewq_protocol::tools::reviewing::results::FindingLine;
+
+use super::records::author_name;
+use crate::reports::{Author, FindingFields, FindingOutcome, FindingRecord, NoteKey, NoteRecord};
 use crate::rows::{parse, parsed_optional, stored, text};
 
 labelled!(RecordField {
@@ -55,11 +56,11 @@ pub(crate) fn line(row: &Row<'_>) -> Result<FindingLine, Error> {
     let author: Option<String> = row.get(5)?;
     Ok(FindingLine {
         id: finding_id(row.get(0)?)?,
-        revision: stored(row.get::<_, i64>(1)?)?,
+        revision: stored::<RecordRevision, i64>(row.get::<_, i64>(1)?)?.get(),
         severity: parse(text(row, 2)?)?,
         blocking: row.get(3)?,
         title: row.get(4)?,
-        author: author.map_or(Author::Lead, Author::Subagent),
+        author: author_name(author.map_or(Author::Lead, Author::Subagent)),
     })
 }
 
@@ -86,26 +87,18 @@ pub(crate) fn finding(row: &Row<'_>, at: usize) -> Result<FindingRecord, Error> 
             blocking: row.get(at + 5)?,
             kind: parse(text(row, at + 6)?)?,
             category: row.get(at + 7)?,
-            body: details(row, at + 8)?,
+            locations: locations(text(row, at + 8)?)?,
+            issue: row.get(at + 9)?,
+            consequence: row.get(at + 10)?,
+            evidence: FindingBasis {
+                kind: parse(text(row, at + 11)?)?,
+                text: row.get(at + 12)?,
+            },
+            proposed_comment: row.get(at + 13)?,
+            reply_to_note: row.get(at + 14)?,
+            details: row.get(at + 15)?,
         },
         outcome,
-    })
-}
-
-/// Decodes the eight detail columns, `locations` through `details` in `FINDING_COLUMNS`
-/// order, starting at column `at`.
-fn details(row: &Row<'_>, at: usize) -> Result<FindingDetails, Error> {
-    Ok(FindingDetails {
-        locations: locations(text(row, at)?)?,
-        issue: row.get(at + 1)?,
-        consequence: row.get(at + 2)?,
-        evidence: FindingBasis {
-            kind: parse(text(row, at + 3)?)?,
-            text: row.get(at + 4)?,
-        },
-        proposed_comment: row.get(at + 5)?,
-        reply_to_note: row.get(at + 6)?,
-        details: row.get(at + 7)?,
     })
 }
 
@@ -193,7 +186,6 @@ pub(crate) fn finding_id(number: i64) -> Result<FindingId, Error> {
 /// The fields that differ between two revisions of one finding.
 pub(crate) fn finding_changes(before: &FindingRecord, after: &FindingRecord) -> Vec<RecordField> {
     let (old, new) = (&before.fields, &after.fields);
-    let (old_body, new_body) = (&old.body, &new.body);
     let old_outcome = before.outcome.as_ref();
     let new_outcome = after.outcome.as_ref();
     let pairs = [
@@ -202,28 +194,19 @@ pub(crate) fn finding_changes(before: &FindingRecord, after: &FindingRecord) -> 
         (RecordField::Blocking, old.blocking != new.blocking),
         (RecordField::Kind, old.kind != new.kind),
         (RecordField::Category, old.category != new.category),
-        (
-            RecordField::Locations,
-            old_body.locations != new_body.locations,
-        ),
-        (RecordField::Issue, old_body.issue != new_body.issue),
-        (
-            RecordField::Consequence,
-            old_body.consequence != new_body.consequence,
-        ),
-        (
-            RecordField::Evidence,
-            old_body.evidence != new_body.evidence,
-        ),
+        (RecordField::Locations, old.locations != new.locations),
+        (RecordField::Issue, old.issue != new.issue),
+        (RecordField::Consequence, old.consequence != new.consequence),
+        (RecordField::Evidence, old.evidence != new.evidence),
         (
             RecordField::ProposedComment,
-            old_body.proposed_comment != new_body.proposed_comment,
+            old.proposed_comment != new.proposed_comment,
         ),
         (
             RecordField::ReplyToNote,
-            old_body.reply_to_note != new_body.reply_to_note,
+            old.reply_to_note != new.reply_to_note,
         ),
-        (RecordField::Details, old_body.details != new_body.details),
+        (RecordField::Details, old.details != new.details),
         (
             RecordField::Outcome,
             old_outcome.map(|o| o.conclusion) != new_outcome.map(|o| o.conclusion),

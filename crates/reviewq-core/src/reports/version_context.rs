@@ -11,10 +11,9 @@ use rusqlite::{Connection, Row, params};
 use super::record_rows::{finding_id, locations};
 use super::versions::{count, current_receipt, read_count, reference, version};
 use crate::Error;
-use crate::reports::{
-    FindingBasis, FindingDisposition, FindingLocation, PageLimit, ReportReference,
-};
+use crate::reports::{FindingDisposition, PageLimit, ReportReference};
 use crate::rows::{parse, parsed_optional, text};
+use reviewq_protocol::api::reports::{FindingBasis, FindingLocation};
 
 /// Which of a version's lists a page reads.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]

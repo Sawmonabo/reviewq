@@ -1,25 +1,33 @@
 //! Publishing: `submit_review`'s closing checks, composing outside any transaction, the
 //! conditional commit with at most three recomposes on a stale snapshot and the display index
-//! after it.
+//! after it. Every finding still open holds a proposed comment, which `submit_review` checks
+//! and the reason an unfinished review gives names when one is missing. A full review touches
+//! every finding active on the current version.
 
 use std::cmp::Reverse;
 use std::fmt::{self, Display, Formatter};
 
-use reviewq_protocol::api::reports::{Coverage, FailureKind, Verdict, VersionKind, VersionState};
-use reviewq_protocol::ids::{FindingId, GitSha, ReceiptId, ReportHash, RunId};
+use reviewq_protocol::api::reports::{
+    ClosingVerdict, Coverage, FailureKind, Publication, Verdict, VersionKind, VersionState,
+};
+use reviewq_protocol::ids::{FindingId, ReceiptId, ReportHash, ResourceId, RunId};
 use reviewq_protocol::tools::Tool;
 use reviewq_protocol::tools::field_errors::FieldError;
+use reviewq_protocol::tools::reviewing::{self, results};
 
 use super::compose::{self, checked_revision, recorded_outcome, state};
+use super::records::given;
 use super::refusals::root;
+use super::sections::{missing, named};
 use super::{
     ClosingCommit, ClosingRead, ClosingSnapshot, CommitKind, DraftSnapshot, FailureRecord,
-    NewVersion, PublishCommit, PublishOutcome, Reports, SnapshotGuard, VersionFacts, required,
+    NewVersion, PublishCommit, PublishOutcome, Reports, SnapshotFinding, SnapshotGuard,
+    VersionFacts,
 };
 use crate::Error;
 use crate::hosts::identity::HostProvider;
 use crate::providers::agents::provider::{CallerLookup, ToolCaller};
-use crate::reports::rules::{ClosingError, ClosingFacts, closing_kind};
+use crate::reports::rules::{ClosingError, ClosingFacts, closing_kind, untouched_findings};
 use crate::reports::{Assessment, FindingEdit, ReportEdits, ReportSummary, RevisionEvidence};
 use reviewq_protocol::api::followups::ResultKind;
 
@@ -30,9 +38,9 @@ const MAX_COMPOSED_BYTES: usize = 4 * 1024 * 1024;
 /// Records a refusal for size names, largest first.
 const NAMED_RECORDS: usize = 3;
 
-/// `submit_review`'s input.
+/// `submit_review`'s input as the closing checks read it.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct SubmitReview {
+struct ClosingCall {
     pub verdict: Option<Verdict>,
     pub revision: Option<RevisionEvidence>,
     pub full_review: bool,
@@ -109,9 +117,30 @@ pub async fn submit_review(
     reports: &Reports<'_>,
     provider: HostProvider,
     caller: CallerLookup,
-    input: SubmitReview,
+    input: reviewing::SubmitReview,
+) -> Result<results::SubmitReceipt, Error> {
+    let input = closing_call(input)?;
+    let ack = close(reports, provider, caller, &input).await?;
+    let summary = ack.summary;
+    Ok(results::SubmitReceipt {
+        receipt_id: ResourceId::new(ack.receipt.as_str()).map_err(|_| Error::Internal)?,
+        sha256: ack.sha256,
+        result: summary.result,
+        new: summary.new,
+        updated: summary.updated,
+        retired: summary.retired,
+        carried: u64::from(summary.carried),
+        by_subagents: summary.by_subagents,
+    })
+}
+
+/// `submit_review`'s closing call, without the tool's input and reply shapes.
+async fn close(
+    reports: &Reports<'_>,
+    provider: HostProvider,
+    caller: CallerLookup,
+    input: &ClosingCall,
 ) -> Result<SubmitReceipt, Error> {
-    let input = &input;
     for _ in 0..=MAX_RECOMPOSES {
         let closing = match reports.closing_snapshot(provider, caller.clone()).await? {
             ClosingRead::Replayed(ack) => return Ok(ack),
@@ -133,7 +162,7 @@ pub async fn submit_review(
         // The comment check runs before the two answers without a version: settling may have
         // published a finding with no comment, and the user may have stopped withholding one
         // since the last closing call, and neither moves what those answers compare.
-        let uncommented = required::uncommented_error(&closing.snapshot.findings);
+        let uncommented = uncommented_error(&closing.snapshot.findings);
         let answer = match uncommented {
             Some(_) => None,
             None => repeated(&closing, input).or_else(|| restates_current(&closing, input)),
@@ -188,7 +217,7 @@ struct PreparedClosing {
 /// no record changed since, no pass opened, its version is still current, and the call
 /// states nothing other than the current version's verdict, revision and kind or the
 /// assessments that call closed with.
-fn repeated(closing: &ClosingSnapshot, input: &SubmitReview) -> Option<Answer> {
+fn repeated(closing: &ClosingSnapshot, input: &ClosingCall) -> Option<Answer> {
     let last = closing.last_closing.as_ref()?;
     let snapshot = &closing.snapshot;
     let parent = snapshot.parent.as_ref()?;
@@ -209,7 +238,7 @@ fn repeated(closing: &ClosingSnapshot, input: &SubmitReview) -> Option<Answer> {
 /// version, and the call asks for no full review and states no verdict or revision other than
 /// the current version's. No version is written. A first version, a full review and a pass's
 /// close always compose.
-fn restates_current(closing: &ClosingSnapshot, input: &SubmitReview) -> Option<Answer> {
+fn restates_current(closing: &ClosingSnapshot, input: &ClosingCall) -> Option<Answer> {
     let snapshot = &closing.snapshot;
     let parent = snapshot.parent.as_ref()?;
     let receipt = snapshot.guard.head.clone()?;
@@ -225,6 +254,42 @@ fn restates_current(closing: &ClosingSnapshot, input: &SubmitReview) -> Option<A
             summary: closing_summary(snapshot, ResultKind::Unchanged),
         },
         assessments: Vec::new(),
+    })
+}
+
+/// `submit_review`'s input: `{sha}` is the exact commit and `{sha: null, reason}` an unknown
+/// one. The protocol's validator already refused every other shape, so a missing reason is
+/// `InvalidRequest`.
+fn closing_call(input: reviewing::SubmitReview) -> Result<ClosingCall, Error> {
+    Ok(ClosingCall {
+        verdict: input.verdict.map(|verdict| match verdict {
+            ClosingVerdict::Approve => Verdict::Approve,
+            ClosingVerdict::RequestChanges => Verdict::RequestChanges,
+            ClosingVerdict::Blocked => Verdict::Blocked,
+        }),
+        revision: input
+            .revision
+            .map(|revision| match revision.sha {
+                Some(sha) => Ok(RevisionEvidence::Exact(sha)),
+                None => given(revision.reason).map(RevisionEvidence::Unknown),
+            })
+            .transpose()?,
+        full_review: input.full_review,
+        assessments: input
+            .assessments
+            .into_iter()
+            .map(|assessment| Assessment {
+                discussion_id: assessment.discussion_id.as_str().to_owned(),
+                conclusion: assessment.conclusion,
+                reason: assessment.reason,
+                finding_ids: assessment
+                    .finding_ids
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect(),
+                next_action: assessment.next_action,
+            })
+            .collect(),
     })
 }
 
@@ -251,7 +316,7 @@ fn answered(closing: ClosingSnapshot, answer: Answer) -> PreparedClosing {
 }
 
 /// Whether the call's verdict and revision, when given, equal the version's.
-fn restates_version(summary: &ReportSummary, input: &SubmitReview) -> bool {
+fn restates_version(summary: &ReportSummary, input: &ClosingCall) -> bool {
     input
         .verdict
         .is_none_or(|verdict| verdict == summary.verdict)
@@ -266,7 +331,7 @@ fn restates_version(summary: &ReportSummary, input: &SubmitReview) -> bool {
 /// `unchanged` without one.
 fn prepare_closing(
     closing: ClosingSnapshot,
-    input: &SubmitReview,
+    input: &ClosingCall,
     uncommented: Option<FieldError>,
 ) -> Result<PreparedClosing, Error> {
     let ClosingSnapshot {
@@ -293,10 +358,10 @@ fn prepare_closing(
     // the notes error (`A full review…`) and the comment error (`Each finding…`) sort before
     // every untouched-finding error (`F-…`), so the cap never drops either.
     let errors: Vec<_> = match kind {
-        VersionKind::FullReview => required::missing_notes_error(&snapshot)
+        VersionKind::FullReview => missing_notes_error(&snapshot)
             .into_iter()
             .chain(uncommented)
-            .chain(required::untouched_errors(&snapshot))
+            .chain(untouched_errors(&snapshot))
             .collect(),
         VersionKind::SelectedThreads => uncommented
             .into_iter()
@@ -400,7 +465,7 @@ fn closing_error(error: ClosingError) -> FieldError {
 
 /// A selected-thread pass reviews the frozen batch's checked SHA, so a stated revision must
 /// be that SHA.
-fn revision_errors(snapshot: &DraftSnapshot, input: &SubmitReview) -> Vec<FieldError> {
+fn revision_errors(snapshot: &DraftSnapshot, input: &ClosingCall) -> Vec<FieldError> {
     let Some(batch) = snapshot.pass.as_ref().and_then(|pass| pass.batch.as_ref()) else {
         return Vec::new();
     };
@@ -417,12 +482,9 @@ fn revision_errors(snapshot: &DraftSnapshot, input: &SubmitReview) -> Vec<FieldE
     }
 }
 
-fn full_review_facts(
-    snapshot: &DraftSnapshot,
-    input: &SubmitReview,
-) -> Result<VersionFacts, Error> {
+fn full_review_facts(snapshot: &DraftSnapshot, input: &ClosingCall) -> Result<VersionFacts, Error> {
     let reviewed = input.revision.clone().ok_or(Error::Internal)?;
-    let exact = exact_sha(&reviewed);
+    let exact = reviewed.exact().cloned();
     Ok(VersionFacts {
         kind: VersionKind::FullReview,
         verdict: input.verdict.ok_or(Error::Internal)?,
@@ -438,7 +500,7 @@ fn full_review_facts(
 
 fn selected_threads_facts(
     snapshot: &DraftSnapshot,
-    input: &SubmitReview,
+    input: &ClosingCall,
 ) -> Result<VersionFacts, Error> {
     let parent = snapshot.parent.as_ref().ok_or(Error::Internal)?;
     let batch = snapshot
@@ -499,13 +561,6 @@ fn parent_reviewed(summary: &ReportSummary) -> RevisionEvidence {
     match (&summary.reviewed_sha, &summary.revision_reason) {
         (Some(sha), _) => RevisionEvidence::Exact(sha.clone()),
         (None, reason) => RevisionEvidence::Unknown(reason.clone().unwrap_or_default()),
-    }
-}
-
-fn exact_sha(revision: &RevisionEvidence) -> Option<GitSha> {
-    match revision {
-        RevisionEvidence::Exact(sha) => Some(sha.clone()),
-        RevisionEvidence::Unknown(_) => None,
     }
 }
 
@@ -588,13 +643,10 @@ impl TooLarge {
                     finding.record.fields.text_bytes(),
                 )
             });
-        let notes = snapshot.notes.iter().map(|note| {
-            let name = match note.key.title() {
-                Some(title) => format!("the extra section \"{title}\""),
-                None => format!("the {} section", note.key.section()),
-            };
-            (name, note.body.len())
-        });
+        let notes = snapshot
+            .notes
+            .iter()
+            .map(|note| (note.key.spoken_name(), note.body.len()));
         let mut largest: Vec<_> = findings.chain(notes).collect();
         largest.sort_by_key(|(_, bytes)| Reverse(*bytes));
         largest.truncate(NAMED_RECORDS);
@@ -620,4 +672,107 @@ impl Display for TooLarge {
         }
         output.write_str(".")
     }
+}
+
+/// The findings the version would show as open with no proposed comment, in ID order. The
+/// user reads a submitted report to decide what to post, so each open finding carries the
+/// comment it would post: a new one, or a reply in its thread. Saving a finding without one
+/// stays allowed until then. A finding the user withheld from GitLab needs none.
+pub(super) fn uncommented(findings: &[SnapshotFinding]) -> Vec<FindingId> {
+    findings
+        .iter()
+        .filter(|finding| {
+            let withheld = finding
+                .disposition
+                .as_ref()
+                .is_some_and(|user| user.publication == Some(Publication::Withheld));
+            finding.record.is_active()
+                && finding.record.fields.proposed_comment.is_none()
+                && !withheld
+        })
+        .map(|finding| finding.record.id)
+        .collect()
+}
+
+/// One error for `uncommented`: what to do first, then the IDs alone, so a long list never
+/// pushes the instruction out of view, and no authored title enters the sentence. The
+/// transport sorts root errors by message before its cap, so the fixed opening sorts after
+/// the missing-notes error (`A full review…`) and before every untouched-finding error
+/// (`F-…`), and the cap never hides it.
+pub(super) fn uncommented_error(findings: &[SnapshotFinding]) -> Option<FieldError> {
+    let ids = uncommented(findings);
+    let which = match ids.len() {
+        0 => return None,
+        1 => "the finding",
+        _ => "each finding",
+    };
+    let ids: Vec<_> = ids.iter().map(ToString::to_string).collect();
+    Some(FieldError::new(
+        "",
+        format!(
+            "Each finding still open needs a proposed comment before the review is submitted. Please draft one for {which} listed at the end with {}: give id, expectedRevision and proposedComment, and replyToNote when the comment answers an existing GitLab comment. A comment must be concise and brief. Then call {} again. Everything already saved is kept. Still without one: {}.",
+            Tool::SaveFinding.as_str(),
+            Tool::SubmitReview.as_str(),
+            ids.join(", "),
+        ),
+    ))
+}
+
+/// One error naming every required note a first version or a full review lacks. Only the
+/// lead's closing call checks this. A required note cannot be removed once saved, so every
+/// later version, an update or a selected-thread result, holds them as well.
+pub(super) fn missing_notes_error(snapshot: &DraftSnapshot) -> Option<FieldError> {
+    let missing = missing(snapshot.notes.iter().map(|note| note.key.section()));
+    let names = named(&missing)?;
+    let (verb, each) = if missing.len() == 1 {
+        ("is", "it")
+    } else {
+        ("are", "each")
+    };
+    Some(FieldError::new(
+        "",
+        format!(
+            "A full review, which includes the first version of a review, needs {names}, which {verb} not saved yet. Save {each} with {}, then call {} again. Everything already saved is kept.",
+            Tool::SaveSection.as_str(),
+            Tool::SubmitReview.as_str(),
+        ),
+    ))
+}
+
+/// One error per active finding of the current version that a full review neither changed
+/// nor assessed, naming its ID and title.
+pub(super) fn untouched_errors(snapshot: &DraftSnapshot) -> Vec<FieldError> {
+    let parent_active: Vec<_> = snapshot
+        .findings
+        .iter()
+        .filter(|finding| finding.parent.is_some())
+        .map(|finding| finding.record.id)
+        .collect();
+    let touched: Vec<_> = snapshot
+        .findings
+        .iter()
+        .filter(|finding| finding.touched)
+        .map(|finding| finding.record.id)
+        .collect();
+    untouched_findings(&parent_active, &touched)
+        .into_iter()
+        .filter_map(|id| {
+            snapshot
+                .findings
+                .iter()
+                .find(|finding| finding.record.id == id)
+        })
+        .map(|finding| {
+            FieldError::new(
+                "",
+                format!(
+                    "{} \"{}\" is on the current version but this review neither changed it nor set its outcome. Set what became of it with {}, or change it with {}.",
+                    finding.record.id,
+                    finding.record.fields.title,
+                    Tool::SetFindingOutcome.as_str(),
+                    Tool::SaveFinding.as_str()
+                ),
+            )
+        })
+        .collect()
 }

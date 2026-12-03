@@ -1,8 +1,8 @@
-//! The `read_draft` cursor: core's `DraftCursor` signed with the service's cursor key, so an
+//! The `read_draft` cursor: core's `DraftPosition` signed with the service's cursor key, so an
 //! agent passes back only a cursor ReviewQ issued. Core checks that it belongs to the run and
 //! selection it continues.
 
-use reviewq_core::reports::{DraftCursor, DraftSelection};
+use reviewq_core::reports::{DraftPosition, DraftSelection};
 use reviewq_core::{Core, Error};
 use reviewq_protocol::ids::PageCursor;
 use reviewq_protocol::ids::numbers::Revision;
@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 /// Separates draft cursors from every other cursor the service signs.
 const SCOPE: &[u8] = b"reviewq-draft-cursor";
 
-/// A `DraftCursor` as signed text: finding IDs and note sections by their labels.
+/// A `DraftPosition` as signed text: finding IDs and sections by their labels.
 #[derive(Deserialize, Serialize)]
 struct Position {
     run: String,
@@ -31,7 +31,7 @@ enum Selection {
 }
 
 /// The cursor a page returns for the rest of its read.
-pub fn encode(core: &Core, cursor: DraftCursor) -> Result<PageCursor, Error> {
+pub fn encode(core: &Core, cursor: DraftPosition) -> Result<PageCursor, Error> {
     let position = Position {
         run: cursor.run.as_str().to_owned(),
         selection: match cursor.selection {
@@ -39,7 +39,7 @@ pub fn encode(core: &Core, cursor: DraftCursor) -> Result<PageCursor, Error> {
             DraftSelection::Findings(ids) => {
                 Selection::Findings(ids.iter().map(ToString::to_string).collect())
             }
-            DraftSelection::Notes(sections) => {
+            DraftSelection::Sections(sections) => {
                 Selection::Notes(sections.iter().map(ToString::to_string).collect())
             }
         },
@@ -51,7 +51,7 @@ pub fn encode(core: &Core, cursor: DraftCursor) -> Result<PageCursor, Error> {
 
 /// The cursor an agent passed back. A cursor ReviewQ did not issue is a field error at
 /// `/cursor`, so the agent reads again from the first page.
-pub fn decode(core: &Core, value: &PageCursor) -> Result<DraftCursor, Error> {
+pub fn decode(core: &Core, value: &PageCursor) -> Result<DraftPosition, Error> {
     let refused = || {
         Error::InvalidFields(vec![FieldError::new(
             "/cursor",
@@ -72,7 +72,7 @@ pub fn decode(core: &Core, value: &PageCursor) -> Result<DraftCursor, Error> {
                 .collect::<Result<_, _>>()
                 .map_err(|_| refused())?,
         ),
-        Selection::Notes(sections) => DraftSelection::Notes(
+        Selection::Notes(sections) => DraftSelection::Sections(
             sections
                 .iter()
                 .map(|section| section.parse())
@@ -80,7 +80,7 @@ pub fn decode(core: &Core, value: &PageCursor) -> Result<DraftCursor, Error> {
                 .map_err(|_| refused())?,
         ),
     };
-    Ok(DraftCursor {
+    Ok(DraftPosition {
         run: position.run.parse().map_err(|_| refused())?,
         selection,
         sequence: Revision::try_from(position.sequence).map_err(|_| refused())?,
