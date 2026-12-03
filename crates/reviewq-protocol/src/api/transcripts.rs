@@ -318,7 +318,7 @@ pub enum TranscriptPart {
     UserPrompt {
         #[serde(skip_serializing_if = "Option::is_none")]
         #[schemars(with = "SafeCount")]
-        native_index: Option<SafeCount>,
+        index: Option<SafeCount>,
         text: TranscriptText,
         #[serde(skip_serializing_if = "Option::is_none")]
         content_ref: Option<TranscriptCursor>,
@@ -330,7 +330,7 @@ pub enum TranscriptPart {
     AssistantText {
         #[serde(skip_serializing_if = "Option::is_none")]
         #[schemars(with = "SafeCount")]
-        native_index: Option<SafeCount>,
+        index: Option<SafeCount>,
         text: TranscriptText,
         #[serde(skip_serializing_if = "Option::is_none")]
         content_ref: Option<TranscriptCursor>,
@@ -342,7 +342,7 @@ pub enum TranscriptPart {
     ToolCall {
         #[serde(skip_serializing_if = "Option::is_none")]
         #[schemars(with = "SafeCount")]
-        native_index: Option<SafeCount>,
+        index: Option<SafeCount>,
         call_id: TranscriptItemId,
         name: String,
         label: &'static str,
@@ -358,7 +358,7 @@ pub enum TranscriptPart {
     ToolResult {
         #[serde(skip_serializing_if = "Option::is_none")]
         #[schemars(with = "SafeCount")]
-        native_index: Option<SafeCount>,
+        index: Option<SafeCount>,
         call_id: TranscriptItemId,
         state: TranscriptToolState,
         text: TranscriptText,
@@ -367,7 +367,7 @@ pub enum TranscriptPart {
     Plan {
         #[serde(skip_serializing_if = "Option::is_none")]
         #[schemars(with = "SafeCount")]
-        native_index: Option<SafeCount>,
+        index: Option<SafeCount>,
         text: TranscriptText,
         content_ref: Option<TranscriptCursor>,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -378,7 +378,7 @@ pub enum TranscriptPart {
     Assignment {
         #[serde(skip_serializing_if = "Option::is_none")]
         #[schemars(with = "SafeCount")]
-        native_index: Option<SafeCount>,
+        index: Option<SafeCount>,
         text: TranscriptText,
         content_ref: Option<TranscriptCursor>,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -389,7 +389,7 @@ pub enum TranscriptPart {
     UserQuestion {
         #[serde(skip_serializing_if = "Option::is_none")]
         #[schemars(with = "SafeCount")]
-        native_index: Option<SafeCount>,
+        index: Option<SafeCount>,
         request_id: ResourceId,
         questions: Vec<Question>,
         #[serde(skip_serializing_if = "Option::is_none")]

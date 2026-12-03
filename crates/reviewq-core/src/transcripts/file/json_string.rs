@@ -129,7 +129,7 @@ impl JsonString {
 }
 
 /// Decode a bounded segment of an already verified JSON string with the JSON library.
-/// The native span and complete escape/scalar boundaries allow independent re-seeks.
+/// The file span and complete escape/scalar boundaries allow independent re-seeks.
 fn decode(
     file: &File,
     source: u64,

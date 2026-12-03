@@ -1,6 +1,6 @@
 import type { VisibleRow } from "./timeline-rows";
 
-export type MessageRow = Extract<VisibleRow, { kind: "native" | "live" | "delivery" }>;
+export type MessageRow = Extract<VisibleRow, { kind: "item" | "live" | "delivery" }>;
 export type Author = { readonly label: string; readonly symbol: "RQ" | "Y" };
 
 export function messageAuthor(row: MessageRow, child: boolean): Author | undefined {

@@ -199,7 +199,7 @@ export function indexedDocument(
     current: (preparing?: number) => boolean,
     pinned: readonly number[],
   ) {
-    // Native selection and keyboard focus retain only trees that are already on
+    // The browser's selection and keyboard focus retain only trees that are already on
     // screen. A long selection may retain more of this single 1 MiB rich report.
     const held = new Set(pinned.filter((index) => prepared.has(index)));
     for (const index of previousPins)

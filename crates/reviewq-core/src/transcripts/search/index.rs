@@ -128,7 +128,7 @@ impl Acceleration {
                 tokio::task::spawn_blocking(move || {
                     if let Ok(generation) = position::generation(&copied) {
                         let source = IndexedSource {
-                            native: &copied,
+                            source: &copied,
                             owner: &owner,
                             observation: &observation,
                             generation: &generation,
@@ -220,7 +220,7 @@ impl<R: Read> Read for Guarded<'_, R> {
 }
 
 struct IndexedSource<'a> {
-    native: &'a FileSource,
+    source: &'a FileSource,
     owner: &'a SessionTarget,
     observation: &'a SourceObservation,
     generation: &'a str,
@@ -234,7 +234,7 @@ fn build(
     store: &SearchIndex,
     stop: &AtomicBool,
 ) -> Result<(), Error> {
-    let source = indexed.native;
+    let source = indexed.source;
     let observation = indexed.observation;
     // Leave room for visibility proof lookbacks and overlapping escape-safe reads.
     let mut work = Budget {
@@ -320,7 +320,7 @@ fn index_record(
     index: &mut IndexWriter,
     prefix: &mut Sha256,
 ) -> Result<(), Error> {
-    let source = indexed.native;
+    let source = indexed.source;
     let bytes = span.end - span.start;
     work.charge(bytes)?;
     let mut input = Hashing {
@@ -358,7 +358,7 @@ fn index_record(
         let mut certified = record.next_part.is_none();
         if let Ok(bodies) = bodies(source, &record) {
             for body in bodies {
-                let native = body.source_range(span.clone())?;
+                let string_span = body.source_range(span.clone())?;
                 let cost = if body.document() {
                     if body.bytes > MAX_INDEX_BYTES as u64 {
                         certified = false;
@@ -368,7 +368,7 @@ fn index_record(
                     // followed by one sparse pass over the selected value(s).
                     3 * bytes
                 } else {
-                    native
+                    string_span
                         .as_ref()
                         .map_or(bytes, |field| field.span.end - field.span.start)
                 };
@@ -397,7 +397,7 @@ fn index_record(
                     record: &record.id,
                     span: span.clone(),
                     body,
-                    native,
+                    string_span,
                 };
                 certified &= projection.cover(index, work)?;
             }
@@ -439,7 +439,7 @@ impl<R: Read> Read for Hashing<'_, R> {
 }
 
 fn cover_document(
-    source: &IndexedSource<'_>,
+    indexed: &IndexedSource<'_>,
     reference: &FileContentRef,
     index: &mut IndexWriter,
     work: &mut Budget<'_>,
@@ -455,9 +455,9 @@ fn cover_document(
         work.charge(window_cost)?;
         *left = remaining;
         let projection = match document::read(
-            source.documents,
-            source.owner,
-            source.native,
+            indexed.documents,
+            indexed.owner,
+            indexed.source,
             reference,
             offset,
             work.cancel,
@@ -496,7 +496,7 @@ struct BodyProjection<'a> {
     record: &'a InputId,
     span: Range<u64>,
     body: Body,
-    native: Option<StringSpan>,
+    string_span: Option<StringSpan>,
 }
 
 impl BodyProjection<'_> {
@@ -510,7 +510,7 @@ impl BodyProjection<'_> {
             total: 0,
             eligible: true,
         };
-        let projected = match self.native {
+        let projected = match self.string_span {
             Some(field) if field.string => {
                 json_string::visit(&self.source.file, field.span, |text| {
                     work.check()?;

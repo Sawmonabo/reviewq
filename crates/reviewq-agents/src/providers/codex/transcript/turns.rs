@@ -73,7 +73,7 @@ pub(crate) async fn codex_turn_started(
     .await
 }
 
-/// Resolves the native turn boundary immediately preceding an opening item.
+/// Resolves the agent's turn boundary immediately preceding an opening item.
 pub(super) fn turn_before(
     source: &FileSource,
     mut end: u64,

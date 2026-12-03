@@ -32,7 +32,7 @@ pub(in crate::providers::codex::transcript) fn inline_questions<R: Read>(
     let body = tools::body(reader, window(INLINE_QUESTION_BYTES as usize), None)?;
     if body.bytes > INLINE_QUESTION_BYTES {
         // The detailed question endpoint can return an independently verified
-        // body. Keep the native row usable within the history page budget.
+        // body. Keep the transcript row usable within the history page budget.
         return Ok(Some(Vec::new()));
     }
     Ok(serde_json::from_slice::<AsyncQuestions>(&body.picked)
@@ -109,7 +109,7 @@ pub(in crate::providers::codex::transcript) fn question_opening(
     }
     Some(Message {
         id: event.call.take(),
-        native_question: true,
+        question_opening: true,
         ..Message::default()
     })
 }
@@ -121,7 +121,7 @@ pub(in crate::providers::codex::transcript) fn bind_question_turn(
     budget: &mut u64,
     cancel: &AtomicBool,
 ) -> bool {
-    if !record.native_question {
+    if !record.question_opening {
         return true;
     }
     let Ok(Some(turn)) = turns::turn_before(source, offset, budget, cancel) else {

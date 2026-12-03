@@ -27,7 +27,7 @@ pub(super) fn question_part(
     outcome: Option<&QuestionOutcome>,
 ) -> Result<TranscriptPart, Error> {
     Ok(TranscriptPart::UserQuestion {
-        native_index: SafeCount::new(u64::from(index)),
+        index: SafeCount::new(u64::from(index)),
         request_id: ResourceId::new(request).map_err(|_| Error::Internal)?,
         questions: questions
             .iter()

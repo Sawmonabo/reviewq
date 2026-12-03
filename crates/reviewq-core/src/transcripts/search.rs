@@ -496,7 +496,7 @@ impl Transcripts<'_> {
                 content_ref,
                 content_cursor,
                 parts_cursor,
-                native_index: hit.part.map(|index| count(u64::from(index))).transpose()?,
+                index: hit.part.map(|index| count(u64::from(index))).transpose()?,
                 tool_call_id: hit
                     .tool
                     .map(|tool| TranscriptItemId::new(&tool).map_err(|_| Error::Internal))

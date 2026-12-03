@@ -14,7 +14,7 @@ pub const MAX_RECORDS: usize = 100_000;
 /// The most bytes one read scans.
 pub const READ_BUDGET: u64 = 512 * 1024 * 1024;
 
-/// Reuse a native byte buffer between adjacent short records without retaining decoded bodies.
+/// Reuse a file byte buffer between adjacent short records without retaining decoded bodies.
 pub struct Lines<'a> {
     file: &'a File,
     cancel: &'a AtomicBool,
@@ -187,7 +187,7 @@ struct FileInput<'a> {
 impl<'a> FileInput<'a> {
     fn new(file: &'a File, start: u64, end: u64, cancel: &'a AtomicBool) -> Self {
         // Struson does not buffer its underlying reader. Amortize its small reads
-        // without buffering the whole native record or passing its signed end.
+        // without buffering the whole file record or passing its signed end.
         let capacity = (end - start).min(8 * 1024) as usize;
         Self {
             bytes: BufReader::with_capacity(

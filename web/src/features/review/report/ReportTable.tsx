@@ -70,13 +70,13 @@ export function ReportTable({
       const table = range.content.kind === "table" ? range.content.page : undefined;
       const markdown =
         range.content.kind === "table" ? range.content.page.markdown : range.content.markdown;
-      const native = table
+      const parsed = table
         ? tablePageTree(table, base, reportMarkdown)
         : parseMarkdown(markdown, base, reportMarkdown);
-      if (!native) return { data: NO_TABLE, cursor };
+      if (!parsed) return { data: NO_TABLE, cursor };
       await finishReading(content.current, signal);
       signal.throwIfAborted();
-      const tree = { ...native, children: annotate(native.children) };
+      const tree = { ...parsed, children: annotate(parsed.children) };
       return {
         data: { kind: "shown", range, tableStart, tableEnd, table, markdown, tree },
         cursor,

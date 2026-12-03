@@ -47,7 +47,7 @@ export function QuestionRow({
   readonly observe: Observe;
 }) {
   // Some agents' transcript rows identify the assistant message and tool invocation.
-  // Only a live, scoped form supplies its native turn for answering.
+  // Only a live, scoped form supplies its turn for answering.
   const address: QuestionAddress | null = turnId === null ? null : { requestId, itemId, turnId };
   const key = address ? questionKey(address) : requestId;
   const known = address

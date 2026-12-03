@@ -144,7 +144,7 @@ pub fn capture<R: Read>(
     }
     drop(stream);
     if let (Some(start), Some(end)) = (quoted_start, reader.current_position(false).data_pos) {
-        result.native_value = Some(StringSpan {
+        result.string_span = Some(StringSpan {
             span: start..end,
             string: true,
         });

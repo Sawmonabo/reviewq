@@ -60,7 +60,7 @@ export async function prepareDestination(
   const destination = await transcriptSearchDestination(target, hit.hit, signal);
   if (destination.entryId !== hit.entryId || destination.matched !== hit.matched)
     throw new Error(changed);
-  const { entryId, generation, locator, contentRef, contentCursor, nativeIndex, partsCursor } =
+  const { entryId, generation, locator, contentRef, contentCursor, index, partsCursor } =
     destination;
   async function readBody(): Promise<FoundOutput> {
     if (destination.document) {
@@ -128,10 +128,10 @@ export async function prepareDestination(
   if (!entry || matching.length !== 1 || page.data.generation !== generation || page.data.reset)
     throw new Error(changed);
   let extra;
-  if (nativeIndex !== null && !entry.parts.some((part) => part.nativeIndex === nativeIndex)) {
+  if (index !== null && !entry.parts.some((part) => part.index === index)) {
     if (!partsCursor) throw new Error(changed);
     const result = await transcriptParts(target, entryId, partsCursor, signal);
-    if (!result.parts.some((part) => part.nativeIndex === nativeIndex)) throw new Error(changed);
+    if (!result.parts.some((part) => part.index === index)) throw new Error(changed);
     extra = { items: result.parts, next: result.nextCursor };
   }
   signal.throwIfAborted();

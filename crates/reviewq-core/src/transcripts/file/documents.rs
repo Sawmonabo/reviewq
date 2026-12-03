@@ -1,4 +1,4 @@
-//! Short-lived layouts and sparse decoded-to-native offsets. The native file stays authoritative.
+//! Short-lived layouts and sparse decoded-to-file offsets. The transcript file stays authoritative.
 
 use std::collections::HashMap;
 use std::ops::Range;
@@ -254,7 +254,7 @@ fn prepare(
     let mut fields = Vec::with_capacity(values.len());
     let mut start = 0;
     for (length, span) in values {
-        let range = native_span(base, end, span)?;
+        let range = file_span(base, end, span)?;
         let string = JsonString::prepare_with(&source.file, range, 0, length, cancel, |text| {
             hash.update(text.as_bytes());
             pages.push(text);
@@ -287,11 +287,7 @@ fn prepare(
     })
 }
 
-fn native_span(
-    base: u64,
-    record_end: u64,
-    value: records::StringSpan,
-) -> Result<Range<u64>, Error> {
+fn file_span(base: u64, record_end: u64, value: records::StringSpan) -> Result<Range<u64>, Error> {
     let start = base
         .checked_add(value.span.start)
         .ok_or(Error::CursorExpired)?;

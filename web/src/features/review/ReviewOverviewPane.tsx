@@ -165,7 +165,7 @@ export function ReviewOverviewPane({
               <InterruptSession
                 key={run.leadSessionKey}
                 runId={run.runId}
-                nativeId={run.leadAgentSessionId}
+                agentSessionId={run.leadAgentSessionId}
                 sessionKey={run.leadSessionKey}
               />
             )}

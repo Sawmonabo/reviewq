@@ -77,8 +77,8 @@ fn fixture(path: &std::path::Path, prose: &str) -> (TranscriptSession, String) {
 
 #[tokio::test]
 async fn answered_details_and_jump_survive_copy_to_new_generation() {
-    let profile = tempfile::tempdir().unwrap();
-    let (session, bytes) = fixture(profile.path(), "Preserve this message.");
+    let home = tempfile::tempdir().unwrap();
+    let (session, bytes) = fixture(home.path(), "Preserve this message.");
     let bytes = bytes + &reply("thread");
     let rollout = session.source.as_ref().unwrap().as_path();
     fs::write(rollout, &bytes).unwrap();
@@ -121,7 +121,7 @@ async fn answered_details_and_jump_survive_copy_to_new_generation() {
         request, questions, ..
     } = &question.kind
     else {
-        panic!("question in its native position")
+        panic!("question in its recorded position")
     };
     assert_eq!(request, &known[0].key.request);
     // The format hands every question on with its flag; core leaves a secret one off the wire.
@@ -148,8 +148,8 @@ async fn answered_details_and_jump_survive_copy_to_new_generation() {
 
 #[tokio::test]
 async fn pending_send_proof_requires_current_generation_and_complete_unanswered_source() {
-    let profile = tempfile::tempdir().unwrap();
-    let (session, bytes) = fixture(profile.path(), "");
+    let home = tempfile::tempdir().unwrap();
+    let (session, bytes) = fixture(home.path(), "");
     let rollout = session.source.as_ref().unwrap().as_path();
     fs::write(rollout, bytes).unwrap();
     let known = observe_async_questions(session.clone(), 0, Vec::new())
@@ -195,18 +195,18 @@ async fn pending_send_proof_requires_current_generation_and_complete_unanswered_
 
 #[tokio::test]
 async fn question_opening_is_located_without_showing_tool_payloads() {
-    let profile = tempfile::tempdir().unwrap();
-    let (session, mut bytes) = fixture(profile.path(), "");
-    let turn = "native-turn";
-    let id = "native-call";
+    let home = tempfile::tempdir().unwrap();
+    let (session, mut bytes) = fixture(home.path(), "");
+    let turn = "agent-turn";
+    let id = "agent-call";
     for record in [
         json!({"type":"turn_context","payload":{"turn_id":turn}}),
         json!({"type":"response_item","timestamp":"2026-11-21T22:50:05Z","payload":{
             "type":"function_call","call_id":id,"name":"request_user_input",
-            "arguments":"private native tool argument"
+            "arguments":"private tool argument"
         }}),
         json!({"type":"response_item","payload":{
-            "type":"function_call_output","call_id":id,"output":"private native result"
+            "type":"function_call_output","call_id":id,"output":"private tool result"
         }}),
     ] {
         bytes.push_str(&format!("{record}\n"));
@@ -227,7 +227,7 @@ async fn question_opening_is_located_without_showing_tool_payloads() {
         .unwrap()
         .unwrap();
     let [row] = page.entries.as_slice() else {
-        panic!("one exact native opening")
+        panic!("one exact question opening")
     };
     assert_eq!(row.turn.as_ref(), Some(&target.0));
     assert!(row.text.is_empty());
@@ -239,7 +239,7 @@ async fn question_opening_is_located_without_showing_tool_payloads() {
         request, questions, ..
     } = &part.kind
     else {
-        panic!("proven native question")
+        panic!("proven agent question")
     };
     assert_eq!(request, &request_id("thread", turn, id));
     assert!(questions.is_empty());

@@ -101,7 +101,7 @@ pub fn body<R: Read>(
             reader.transfer_to(&mut writer).map_err(invalid)?;
             let mut text = writer.finish_document().map_err(invalid)?.text;
             if let (Some(start), Some(end)) = (start, reader.current_position(false).data_pos) {
-                text.native_value = Some(StringSpan {
+                text.string_span = Some(StringSpan {
                     span: start..end,
                     string: false,
                 });
@@ -111,7 +111,7 @@ pub fn body<R: Read>(
     }
 }
 
-/// Project the exact value selected by the verified native record, with the same
+/// Project the exact value selected by the verified transcript record, with the same
 /// JSON writer used to render and count its visible body.
 pub fn stream_value(input: impl Read, output: &mut dyn Write) -> Result<u64, Error> {
     let mut reader = JsonStreamReader::new(NameBudget::new(input));

@@ -16,7 +16,7 @@ export function splitPatchText(source: string) {
   let parts: TextPart[] | undefined;
   let start = 0;
   let target = TARGET_PART_UNITS;
-  // Adjacent Text nodes keep native Find and selection in the same inline flow.
+  // Adjacent Text nodes keep the browser's Find and selection in the same inline flow.
   while (target < source.length) {
     const piece = word.containing(target);
     if (!piece || source.length - piece.index < MIN_PART_UNITS) break;

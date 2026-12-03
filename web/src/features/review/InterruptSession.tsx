@@ -8,12 +8,12 @@ import { useBusyAction } from "./useBusyAction";
 export function InterruptSession({
   runId,
   sessionKey,
-  nativeId,
+  agentSessionId,
   className,
 }: {
   readonly runId: string;
   readonly sessionKey: string;
-  readonly nativeId: string;
+  readonly agentSessionId: string;
   readonly className?: string;
 }) {
   const current = useResource(
@@ -33,7 +33,7 @@ export function InterruptSession({
     if (
       !turn ||
       sending.current ||
-      !window.confirm(`Interrupt turn ${turn} in session ${nativeId}?`)
+      !window.confirm(`Interrupt turn ${turn} in session ${agentSessionId}?`)
     )
       return;
     sending.current = true;

@@ -264,7 +264,7 @@ fn answer(
                 && reader.peek().map_err(invalid)? == ValueType::String =>
         {
             // Keep only a bounded decoded field. Skipping the rest still verifies
-            // the frame's exact native call/turn ownership.
+            // the frame's exact call/turn ownership.
             small_output(reader).map(|value| output = value)
         }
         _ => reader.skip_value().map_err(invalid),

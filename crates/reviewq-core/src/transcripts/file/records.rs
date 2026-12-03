@@ -32,7 +32,7 @@ pub struct Record {
     pub final_response: bool,
     pub text: Vec<u8>,
     pub bytes: u64,
-    pub native_value: Option<StringSpan>,
+    pub string_span: Option<StringSpan>,
     pub parts: Vec<Part>,
     pub tool_parent: Option<InputId>,
     pub tool_calls: Vec<(InputId, String)>,
@@ -40,7 +40,7 @@ pub struct Record {
     pub result_field: Option<String>,
     pub text_blocks: Vec<u16>,
     pub next_part: Option<u16>,
-    pub native_question: bool,
+    pub question_opening: bool,
     pub agent_wait: bool,
 }
 
@@ -101,7 +101,7 @@ impl BodySink<'_> {
 pub struct Text {
     pub bytes: u64,
     pub picked: Vec<u8>,
-    pub native_value: Option<StringSpan>,
+    pub string_span: Option<StringSpan>,
 }
 
 #[derive(Clone)]
@@ -135,7 +135,7 @@ pub struct Message {
     pub result_field: Option<String>,
     pub text_blocks: Vec<u16>,
     pub next_part: Option<u16>,
-    pub native_question: bool,
+    pub question_opening: bool,
     pub sender_thread: Option<String>,
     pub agent_wait: bool,
 }
@@ -165,7 +165,7 @@ pub enum ReadMode<'a> {
 pub fn read_record(
     format: &dyn TranscriptFormat,
     input: impl Read,
-    native: &AgentSessionId,
+    session: &AgentSessionId,
     root_session: Option<&AgentSessionId>,
     mode: ReadMode<'_>,
 ) -> Result<Option<Record>, Error> {
@@ -176,7 +176,7 @@ pub fn read_record(
     };
     let (window, mut sink, lenient) = match mode {
         ReadMode::Stream { field, out } => {
-            return Ok(read_body(format, input, native, root_session, field, out));
+            return Ok(read_body(format, input, session, root_session, field, out));
         }
         ReadMode::Window(window) => (window, text_sink(0, MAX_PARTS, false), true),
         ReadMode::Parts { first } => (
@@ -191,7 +191,7 @@ pub fn read_record(
         ReadMode::Search => (whole(None), text_sink(0, 16_384, false), false),
         ReadMode::Document { part } => (whole(part), text_sink(0, 16_384, true), false),
     };
-    let record = read_into(format, input, native, root_session, window, &mut sink);
+    let record = read_into(format, input, session, root_session, window, &mut sink);
     if lenient {
         return Ok(record.ok().flatten());
     }
@@ -201,7 +201,7 @@ pub fn read_record(
 fn read_into(
     format: &dyn TranscriptFormat,
     input: impl Read,
-    native: &AgentSessionId,
+    session: &AgentSessionId,
     root_session: Option<&AgentSessionId>,
     window: Window,
     output: &mut BodySink<'_>,
@@ -210,7 +210,7 @@ fn read_into(
     let mut reader: RowReader<'_> = JsonStreamReader::new(NameBudget::new(
         BufReader::with_capacity(ROW_BLOCK, &mut input as &mut dyn Read),
     ));
-    let result = format.project(&mut reader, native, root_session, window, output);
+    let result = format.project(&mut reader, session, root_session, window, output);
     let Some((mut item, kind, at_ms, turn)) = result? else {
         return Ok(None);
     };
@@ -223,7 +223,7 @@ fn read_into(
     if item.text.bytes == 0
         && item.parts.is_empty()
         && item.next_part.is_none()
-        && !item.native_question
+        && !item.question_opening
     {
         return Ok(None);
     }
@@ -255,7 +255,7 @@ fn read_into(
         final_response: item.final_response,
         text: item.text.picked,
         bytes: item.text.bytes,
-        native_value: item.text.native_value,
+        string_span: item.text.string_span,
         parts: item.parts,
         tool_parent: item.tool_parent,
         tool_calls: item.tool_calls,
@@ -263,7 +263,7 @@ fn read_into(
         result_field: item.result_field,
         text_blocks: item.text_blocks,
         next_part: item.next_part,
-        native_question: item.native_question,
+        question_opening: item.question_opening,
         agent_wait: item.agent_wait,
     }))
 }
@@ -373,8 +373,8 @@ fn block<R: Read>(
         Some("Text" | "text" | "input_text" | "output_text") => {
             if plain.bytes > 0 {
                 item.text_blocks.push(index);
-                item.text.native_value = if item.text.bytes == 0 {
-                    plain.native_value.clone()
+                item.text.string_span = if item.text.bytes == 0 {
+                    plain.string_span.clone()
                 } else {
                     None
                 };
@@ -445,7 +445,7 @@ fn block<R: Read>(
 fn read_body(
     format: &dyn TranscriptFormat,
     input: impl Read,
-    native: &AgentSessionId,
+    session: &AgentSessionId,
     root_session: Option<&AgentSessionId>,
     field: BodyField,
     output: &mut dyn Write,
@@ -460,7 +460,7 @@ fn read_body(
     let record = read_into(
         format,
         input,
-        native,
+        session,
         root_session,
         Window {
             start: 0,

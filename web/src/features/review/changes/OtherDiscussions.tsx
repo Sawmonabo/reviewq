@@ -111,7 +111,7 @@ export function OtherDiscussions({ threads }: { readonly threads: readonly Patch
           }
         }
       }
-      // Native Find can hold a browser-owned match without exposing a DOM selection.
+      // The browser's Find can hold its own match without exposing a DOM selection.
       if (!pageFocused) return;
       const next = nearby
         ? new Set(

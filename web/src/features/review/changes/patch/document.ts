@@ -87,7 +87,7 @@ export function mountPatchDocument(
       ? duplicateHeaders(rows, source, file)
       : -1;
   const longRows = fragments && splitLongRows(source, fragments, headers);
-  // A patch with many tiny hunks still needs compact text blocks for native Find.
+  // A patch with many tiny hunks still needs compact text blocks for the browser's Find.
   let hunkBudget = Math.ceil(rows.length / ROWS_PER_BLOCK) + EXTRA_HUNK_BLOCKS;
   for (const row of rows) {
     if (row.kind !== "hunk") continue;
@@ -439,7 +439,7 @@ export function mountPatchDocument(
     if (typeof positions === "number") return index * positions;
     const cached = positions[index]!;
     if (!Number.isNaN(cached)) return cached;
-    // Wrapped text still uses its native geometry. Seek the viewport by row
+    // Wrapped text still uses the browser's geometry. Seek the viewport by row
     // and measure only its boundary probes and visible/nearby rows.
     const top = rowRange(segment, segment.first + index, 0).getBoundingClientRect().top;
     const relative = Math.max(0, top - bounds.top - layout.textInset);

@@ -134,15 +134,15 @@ export function ItemBody({
           observe={observeQuestion}
         />
       );
-    if (found && found.destination.nativeIndex === (part.nativeIndex ?? null)) {
-      const { contentRef, markdown, nativeIndex } = found.destination;
+    if (found && found.destination.index === (part.index ?? null)) {
+      const { contentRef, markdown, index } = found.destination;
       return (
         <div className="stack" key={key}>
           {disclosure(
             current.entryId,
             contentRef,
             markdown ? "markdown" : "text",
-            nativeIndex === null,
+            index === null,
             found,
           )}
         </div>
@@ -181,7 +181,7 @@ export function ItemBody({
           (part) =>
             part.contentRef ||
             /\S/u.test(part.text) ||
-            (found && found.destination.nativeIndex === (part.nativeIndex ?? null)),
+            (found && found.destination.index === (part.index ?? null)),
         );
         const heading = (
           <ToolHeading call={group.call} state={group.state} timestamp={entry.timestamp} />
@@ -259,7 +259,7 @@ function Prose({
   readonly waiting?: boolean;
 }) {
   const [lastPreview, setLastPreview] = useState<string>();
-  // Native pages can expose a clipped prefix before the same item's complete part arrives.
+  // Transcript pages can expose a clipped prefix before the same item's complete part arrives.
   const held = waiting && lastPreview?.startsWith(preview) ? lastPreview : undefined;
   const snapshot = provisional ? preview : held;
   if (lastPreview !== snapshot) setLastPreview(snapshot);

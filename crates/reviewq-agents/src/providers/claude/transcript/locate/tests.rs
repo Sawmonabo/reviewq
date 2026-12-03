@@ -12,8 +12,8 @@ use crate::providers::claude::descriptor::DESCRIPTOR;
 /// proving file is found, and no place once the named file holds another conversation.
 #[test]
 fn claude_lead_file_is_named_found_or_refused() {
-    let profile = tempfile::tempdir().unwrap();
-    let root = profile.path().canonicalize().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let root = home.path().canonicalize().unwrap();
     let absolute = |path| AbsolutePath::from_canonical(path).unwrap();
     let id = "5f69903e-32ab-4713-81c1-8b67c73ed553";
     let binding = AgentBinding::new(

@@ -219,14 +219,14 @@ pub(super) fn encode_item(
     let text = TranscriptText::new(&entry.text[..end]).ok_or(Error::Internal)?;
     let mut part = match entry.kind {
         VisibleKind::User => TranscriptPart::UserPrompt {
-            native_index: None,
+            index: None,
             text,
             content_ref: None,
             display: None,
             text_bytes: None,
         },
         VisibleKind::Assistant => TranscriptPart::AssistantText {
-            native_index: None,
+            index: None,
             text,
             content_ref: None,
             display: None,
@@ -311,7 +311,7 @@ pub(super) fn visible_part(
             outcome,
         } => questions::question_part(part.index, request, questions, outcome.as_ref())?,
         VisiblePartKind::Text(VisibleKind::User) => TranscriptPart::UserPrompt {
-            native_index: SafeCount::new(u64::from(part.index)),
+            index: SafeCount::new(u64::from(part.index)),
             text,
             content_ref,
             display: None,
@@ -321,7 +321,7 @@ pub(super) fn visible_part(
                 .and_then(|_| SafeCount::new(part.text_bytes)),
         },
         VisiblePartKind::Text(VisibleKind::Assistant) => TranscriptPart::AssistantText {
-            native_index: SafeCount::new(u64::from(part.index)),
+            index: SafeCount::new(u64::from(part.index)),
             text,
             content_ref,
             display: None,
@@ -336,7 +336,7 @@ pub(super) fn visible_part(
             label,
             state,
         } => TranscriptPart::ToolCall {
-            native_index: SafeCount::new(u64::from(part.index)),
+            index: SafeCount::new(u64::from(part.index)),
             call_id: TranscriptItemId::new(call.as_str()).map_err(|_| Error::Internal)?,
             name: name.clone(),
             label,
@@ -347,14 +347,14 @@ pub(super) fn visible_part(
             content_ref,
         },
         VisiblePartKind::ToolResult { call, state } => TranscriptPart::ToolResult {
-            native_index: SafeCount::new(u64::from(part.index)),
+            index: SafeCount::new(u64::from(part.index)),
             call_id: TranscriptItemId::new(call.as_str()).map_err(|_| Error::Internal)?,
             state: *state,
             text,
             content_ref,
         },
         VisiblePartKind::Plan => TranscriptPart::Plan {
-            native_index: SafeCount::new(u64::from(part.index)),
+            index: SafeCount::new(u64::from(part.index)),
             text,
             content_ref,
             display: None,

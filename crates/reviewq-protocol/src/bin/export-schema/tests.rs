@@ -163,7 +163,7 @@ fn transcript_page() -> TranscriptPage {
         message_id: Some(ResourceId::new("message-1").unwrap()),
         timestamp: None,
         parts: vec![TranscriptPart::UserPrompt {
-            native_index: Some(SafeCount::new(3).unwrap()),
+            index: Some(SafeCount::new(3).unwrap()),
             text: TranscriptText::new("Review this change.").unwrap(),
             content_ref: None,
             display: None,
@@ -186,7 +186,7 @@ fn transcript_page() -> TranscriptPage {
 
 fn question_part() -> TranscriptPart {
     TranscriptPart::UserQuestion {
-        native_index: Some(SafeCount::new(4).unwrap()),
+        index: Some(SafeCount::new(4).unwrap()),
         request_id: ResourceId::new("request-1").unwrap(),
         questions: vec![question()],
         status: Some(TranscriptQuestionStatus::Answered),

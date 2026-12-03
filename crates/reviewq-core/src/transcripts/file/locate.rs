@@ -1,4 +1,4 @@
-//! Finding the file that holds a session's transcript under the agent's profile, and proving
+//! Finding the file that holds a session's transcript under the agent's home, and proving
 //! from its opening rows that it is the session's.
 
 use std::fs::{self, File};
@@ -81,14 +81,14 @@ pub fn discover(
         return Ok(None);
     }
     let identity = binding.identity();
-    let profile = identity.agent_home().as_path();
-    let native = identity.agent_session_id().as_str();
+    let home = identity.agent_home().as_path();
+    let session = identity.agent_session_id().as_str();
     let layout = format.layout();
     let mut budget = MAX_DISCOVERY_ENTRIES;
     let mut match_source = None;
     for folder in layout.folders {
         visit(
-            &profile.join(folder),
+            &home.join(folder),
             layout.depth,
             &mut budget,
             cancelled,
@@ -97,7 +97,7 @@ pub fn discover(
                     .file_name()
                     .and_then(|part| part.to_str())
                     .unwrap_or_default();
-                if format.names_session(name, native)
+                if format.names_session(name, session)
                     && let Some(source) = verify(format, binding, child, path, cancelled)?
                 {
                     if match_source.is_some() {

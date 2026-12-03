@@ -56,7 +56,7 @@ pub struct TranscriptSearchDestination {
     pub content_ref: TranscriptCursor,
     pub content_cursor: Option<TranscriptCursor>,
     pub parts_cursor: Option<TranscriptCursor>,
-    pub native_index: Option<SafeCount>,
+    pub index: Option<SafeCount>,
     pub tool_call_id: Option<TranscriptItemId>,
     pub offset: SafeCount,
     #[serde(skip_serializing_if = "Option::is_none")]

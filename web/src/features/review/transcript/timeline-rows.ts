@@ -8,7 +8,7 @@ import type { ReadPack, ToolCatalog, ToolRun } from "./tool-activity";
 export type ProvisionalReply = { readonly turnId: string; readonly text: string };
 
 type MessageRow = {
-  readonly kind: "native" | "live" | "delivery";
+  readonly kind: "item" | "live" | "delivery";
   readonly id: string;
   readonly deliveryKey?: string;
   readonly entry?: TranscriptItem;
@@ -87,7 +87,7 @@ export function timelineRows(
       (newer || streaming) && end === entries.length,
       groupKeys,
     )) {
-      const link = row.kind === "native" ? links.get(row.entry) : undefined;
+      const link = row.kind === "item" ? links.get(row.entry) : undefined;
       rows.push(link ? { ...row, ...link } : row);
     }
     start = end;
@@ -112,7 +112,7 @@ export function promptRanks(rows: readonly VisibleRow[]) {
   let count = 0;
   const offsets = new Map<string, number>();
   const ranks = rows.map((row) => {
-    if (row.kind === "native" && row.entry?.parts.some((part) => part.kind === "user_prompt")) {
+    if (row.kind === "item" && row.entry?.parts.some((part) => part.kind === "user_prompt")) {
       count++;
       offsets.set(historyId(row), count);
     }

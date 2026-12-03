@@ -15,7 +15,7 @@ use super::CLAUDE;
 use crate::providers::claude::descriptor::DESCRIPTOR;
 
 const OBSERVATION_BYTES: u64 = 4 * 1024 * 1024;
-const MAX_NATIVE_PROMPT_BYTES: usize = 48_000;
+const MAX_PROMPT_BYTES: usize = 48_000;
 
 /// The end of the lead's file before a prompt is sent, which the prompt's readback starts
 /// from.
@@ -79,7 +79,7 @@ pub(crate) fn claude_confirm_prompt(
             None,
             ReadMode::Window(Window {
                 start: 0,
-                limit: MAX_NATIVE_PROMPT_BYTES + 1,
+                limit: MAX_PROMPT_BYTES + 1,
                 part: None,
             }),
         ) && item.kind == VisibleKind::User

@@ -30,8 +30,8 @@ export type TranscriptPart =
   | {
       contentRef?: TranscriptCursor | null;
       display?: DocumentDisplay | null;
+      index?: SafeCount;
       kind: "user_prompt";
-      nativeIndex?: SafeCount;
       text: TranscriptText;
       textBytes?: SafeCount | null;
       [k: string]: unknown;
@@ -39,8 +39,8 @@ export type TranscriptPart =
   | {
       contentRef?: TranscriptCursor | null;
       display?: DocumentDisplay | null;
+      index?: SafeCount;
       kind: "assistant_text";
-      nativeIndex?: SafeCount;
       text: TranscriptText;
       textBytes?: SafeCount | null;
       [k: string]: unknown;
@@ -52,10 +52,10 @@ export type TranscriptPart =
        * The call's main argument, such as its command, path or query, cut short.
        */
       detail?: string;
+      index?: SafeCount;
       kind: "tool_call";
       label: string;
       name: string;
-      nativeIndex?: SafeCount;
       state: TranscriptToolState;
       text: TranscriptText;
       toolKind: ToolKind;
@@ -64,8 +64,8 @@ export type TranscriptPart =
   | {
       callId: TranscriptItemId;
       contentRef: TranscriptCursor | null;
+      index?: SafeCount;
       kind: "tool_result";
-      nativeIndex?: SafeCount;
       state: TranscriptToolState;
       text: TranscriptText;
       [k: string]: unknown;
@@ -73,8 +73,8 @@ export type TranscriptPart =
   | {
       contentRef: TranscriptCursor | null;
       display?: DocumentDisplay | null;
+      index?: SafeCount;
       kind: "plan";
-      nativeIndex?: SafeCount;
       text: TranscriptText;
       textBytes?: SafeCount | null;
       [k: string]: unknown;
@@ -82,8 +82,8 @@ export type TranscriptPart =
   | {
       contentRef: TranscriptCursor | null;
       display?: DocumentDisplay | null;
+      index?: SafeCount;
       kind: "assignment";
-      nativeIndex?: SafeCount;
       text: TranscriptText;
       textBytes?: SafeCount | null;
       [k: string]: unknown;
@@ -95,8 +95,8 @@ export type TranscriptPart =
       answers?: {
         [k: string]: RecordedAnswer;
       };
+      index?: SafeCount;
       kind: "user_question";
-      nativeIndex?: SafeCount;
       questions: Question[];
       requestId: ResourceId;
       status?: TranscriptQuestionStatus;
@@ -478,10 +478,10 @@ export interface TranscriptSearchDestination {
   endUtf16: SafeCount;
   entryId: TranscriptItemId;
   generation: TranscriptGeneration;
+  index: SafeCount | null;
   locator: TranscriptCursor;
   markdown: boolean;
   matched: TranscriptText;
-  nativeIndex: SafeCount | null;
   offset: SafeCount;
   ordinal: SafeCount;
   outputBytes?: SafeCount | null;

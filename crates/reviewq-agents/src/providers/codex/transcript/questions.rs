@@ -31,7 +31,7 @@ const MAX_FORMS: usize = 8;
 const ANSWER_BYTES: u64 = 384 * 1024;
 const DISCOVERY_BYTES: u64 = 256 * 1024;
 const DISCOVERY_RECORDS: usize = 256;
-const NATIVE_LOCATOR_BYTES: u64 = 2 * 1024 * 1024;
+const LOCATOR_BYTES: u64 = 2 * 1024 * 1024;
 const PROOF_BYTES: u64 = 64 * 1024 * 1024;
 const PROOF_RECORDS: usize = 16_384;
 const ANSWER_PREFIX: &str = "Answer to Codex question (";
@@ -309,7 +309,7 @@ fn question_locations(
 ) -> Result<HashMap<(TurnId, InputId), SourceAnchor>, Error> {
     let generation = position::generation(source)?;
     let mut found = HashMap::new();
-    let mut budget = NATIVE_LOCATOR_BYTES;
+    let mut budget = LOCATOR_BYTES;
     let mut offset = reader::end_of_line(&source.file, length(source)?, &mut budget, cancel)?;
     let mut turn_budget = QUESTION_TURN_BYTES;
     let mut lines = reader::Lines::new(&source.file, cancel);
@@ -330,7 +330,7 @@ fn question_locations(
                 limit: 0,
                 part: None,
             }),
-        ) && row.native_question
+        ) && row.question_opening
             && wanted.iter().any(|(_, item)| *item == row.id)
             && bind_question_turn(&mut row, source, start, &mut turn_budget, cancel)
             && let Some(turn) = row.turn
@@ -412,7 +412,7 @@ fn exact(
     let Some(found) = observe_question(&bytes, source, generation, start) else {
         return Ok(None);
     };
-    // The native opening survives a filesystem move. Compare every persisted
+    // The question's opening survives a filesystem move. Compare every persisted
     // property of that opening except the physical generation.
     Ok((found.evidence.key.request == evidence.key.request
         && found.evidence.key.turn == evidence.key.turn

@@ -131,7 +131,7 @@ pub fn read(
                         record,
                         position,
                         staged: None,
-                        native: None,
+                        string: None,
                         stage_unavailable: false,
                     })
                 }
@@ -247,7 +247,7 @@ pub(super) struct Body {
     pub(super) tool_call: Option<InputId>,
     pub(super) markdown: bool,
     pub(super) bytes: u64,
-    pub(super) native_value: Option<StringSpan>,
+    pub(super) string_span: Option<StringSpan>,
 }
 
 impl Body {
@@ -260,7 +260,7 @@ impl Body {
     }
 
     pub(super) fn source_range(&self, record: Range<u64>) -> Result<Option<StringSpan>, Error> {
-        self.native_value
+        self.string_span
             .as_ref()
             .map(|value| {
                 let start = record
@@ -291,7 +291,7 @@ pub(super) fn bodies(source: &FileSource, record: &Record) -> Result<Vec<Body>, 
             tool_call: None,
             markdown: record.bytes <= CONTENT_BYTES,
             bytes: record.bytes,
-            native_value: record.native_value.clone(),
+            string_span: record.string_span.clone(),
         }]);
     }
     record
@@ -310,7 +310,7 @@ pub(super) fn bodies(source: &FileSource, record: &Record) -> Result<Vec<Body>, 
                 markdown: tool_call.is_none() && part.body.bytes <= CONTENT_BYTES,
                 tool_call,
                 bytes: part.body.bytes,
-                native_value: part.body.native_value.clone(),
+                string_span: part.body.string_span.clone(),
             })
         })
         .collect()
@@ -321,7 +321,7 @@ pub(super) struct RecordWindow {
     pub(super) record: Record,
     pub(super) position: FilePosition,
     pub(super) staged: Option<large::StagedBody>,
-    pub(super) native: Option<json_string::JsonString>,
+    pub(super) string: Option<json_string::JsonString>,
     pub(super) stage_unavailable: bool,
 }
 
@@ -452,11 +452,11 @@ fn scan_body(
     if body.bytes > CONTENT_BYTES
         && field.as_ref().is_some_and(|field| field.string)
         && window
-            .native
+            .string
             .as_ref()
-            .is_none_or(|native| native.key != key)
+            .is_none_or(|string| string.key != key)
     {
-        window.native = field.as_ref().and_then(|field| {
+        window.string = field.as_ref().and_then(|field| {
             json_string::JsonString::prepare(
                 &source.file,
                 field.span.clone(),
@@ -468,8 +468,8 @@ fn scan_body(
         });
         Cancel::check(cancel)?;
     }
-    let native = window.native.as_ref().filter(|native| native.key == key);
-    if native.is_none()
+    let string = window.string.as_ref().filter(|string| string.key == key);
+    if string.is_none()
         && body.bytes > CONTENT_BYTES
         && !window.stage_unavailable
         && window
@@ -484,8 +484,8 @@ fn scan_body(
         window.stage_unavailable = window.staged.is_none();
         Cancel::check(cancel)?;
     }
-    if let Some(native) = native {
-        matches.scan_native(&source.file, native, cancel)?;
+    if let Some(string) = string {
+        matches.scan_string(&source.file, string, cancel)?;
     } else if let Some(staged) = window.staged.as_ref().filter(|staged| staged.key == key) {
         matches.scan_body(&staged.file, cancel)?;
     } else if let Some(decoded) = field
@@ -509,7 +509,7 @@ fn scan_body(
             span
         };
         *repeated_bytes += input.end - input.start;
-        let projected = if body.native_value.is_some() {
+        let projected = if body.string_span.is_some() {
             stream_value(lines.input(input.start, input.end), matches)
                 .is_ok_and(|bytes| bytes == body.bytes)
         } else {

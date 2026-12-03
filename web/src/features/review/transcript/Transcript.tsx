@@ -284,7 +284,7 @@ export function Transcript({ target, provider, child, messages, working, questio
         .filter((item) => item.end > windowTop - 120 && item.start < windowTop + windowHeight + 120)
         .flatMap((item) => {
           const row = entries[item.index];
-          return row?.kind === "native" && row.entry ? [row.entry] : [];
+          return row?.kind === "item" && row.entry ? [row.entry] : [];
         })
     : [];
   const prose = useInlineProse(

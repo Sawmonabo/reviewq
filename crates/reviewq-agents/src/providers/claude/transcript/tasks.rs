@@ -18,7 +18,7 @@ const MAX_FILE: u64 = 16 * 1024;
 const MAX_TASKS: usize = 100;
 
 #[derive(Deserialize)]
-struct Native {
+struct Task {
     id: String,
     subject: String,
     status: Status,
@@ -108,7 +108,7 @@ pub(super) fn read(
         if bytes.len() as u64 != first.len() || changed(&first, &last) {
             return Err(Error::Unavailable);
         }
-        let task: Native = serde_json::from_slice(&bytes).map_err(|_| Error::Unavailable)?;
+        let task: Task = serde_json::from_slice(&bytes).map_err(|_| Error::Unavailable)?;
         if task.id != id.to_string()
             || task.subject.is_empty()
             || task.subject.len() > 256

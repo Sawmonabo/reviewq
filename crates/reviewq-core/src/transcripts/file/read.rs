@@ -372,12 +372,12 @@ pub fn document_source(
     .filter(|record| record.id == reference.entry)
     .ok_or(Error::CursorExpired)?;
     let original = |part: records::Part| {
-        let native = part
+        let span = part
             .body
-            .native_value
+            .string_span
             .filter(|value| value.string)
             .ok_or(Error::NotFound)?;
-        Ok::<_, Error>((part.body.bytes, native))
+        Ok::<_, Error>((part.body.bytes, span))
     };
     let (bytes, fields) = if let Some(index) = reference.part {
         let part = record
@@ -390,7 +390,7 @@ pub fn document_source(
             .ok_or(Error::NotFound)?;
         let field = original(part)?;
         (field.0, vec![field])
-    } else if let Some(field) = record.native_value.filter(|value| value.string) {
+    } else if let Some(field) = record.string_span.filter(|value| value.string) {
         (record.bytes, vec![(record.bytes, field)])
     } else {
         let parts = record

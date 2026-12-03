@@ -19,7 +19,7 @@ use super::{CLAUDE, read_identity};
 use crate::providers::claude::descriptor::DESCRIPTOR;
 
 /// The canonical path of the file that proves the Claude lead `binding` names: `path` when
-/// its rows prove it, or, with no `path`, the file found under the profile's project folders.
+/// its rows prove it, or, with no `path`, the file found under the home's project folders.
 pub(crate) fn verified_claude_source(
     binding: &AgentBinding,
     path: Option<&AbsolutePath>,
@@ -36,7 +36,7 @@ pub(crate) fn verified_claude_source(
 
 /// The file of the Claude lead conversation `binding` names, for a link or a report of it.
 /// It is `path` when rows there prove the binding, the file found for the conversation under
-/// the profile's project folders when `path` holds no conversation, and `path` itself when
+/// the home's project folders when `path` holds no conversation, and `path` itself when
 /// none is found or the folders cannot be searched: Claude Code writes a conversation's file
 /// only with its first row. `None` when `path` holds another conversation, or no path is
 /// given and no file is found. A path kept unwritten proves nothing, and every read of the
@@ -61,16 +61,16 @@ pub(crate) fn claude_lead_source(
     )
 }
 
-/// Reads the exact user's requested lead UUID in this profile. The cwd comes from
-/// the native row, since the configured review checkout is a separate choice.
+/// Reads the exact user's requested lead UUID in this home. The cwd comes from
+/// the agent's row, since the configured review checkout is a separate choice.
 pub(crate) fn inspect_claude_lead(
-    profile: AbsolutePath,
-    native: AgentSessionId,
+    home: AbsolutePath,
+    session: AgentSessionId,
     cancelled: &AtomicBool,
 ) -> Result<SessionProof, Error> {
-    let identity = AgentIdentity::new(DESCRIPTOR.provider_id()?, profile, native);
-    let profile_root = identity.agent_home().as_path();
-    let projects = profile_root.join("projects");
+    let identity = AgentIdentity::new(DESCRIPTOR.provider_id()?, home, session);
+    let home = identity.agent_home().as_path();
+    let projects = home.join("projects");
     let directory = match fs::symlink_metadata(&projects) {
         Ok(metadata) if metadata.is_dir() => fs::read_dir(&projects).map_err(fs_error)?,
         Ok(_) => return Err(Error::Forbidden),
@@ -90,10 +90,8 @@ pub(crate) fn inspect_claude_lead(
             continue;
         }
         let candidate = directory.path().join(&filename);
-        let rel = candidate
-            .strip_prefix(profile_root)
-            .map_err(|_| Error::Forbidden)?;
-        let Some(file) = locate::source_file(profile_root, rel)? else {
+        let rel = candidate.strip_prefix(home).map_err(|_| Error::Forbidden)?;
+        let Some(file) = locate::source_file(home, rel)? else {
             continue;
         };
         let length = file.metadata().map_err(fs_error)?.len();

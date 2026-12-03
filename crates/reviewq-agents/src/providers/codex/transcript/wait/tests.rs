@@ -43,11 +43,11 @@ fn output(id: &str, turn: &str) -> Value {
 
 #[tokio::test]
 async fn wait_details_require_exact_records_and_follow_the_existing_content_locator() {
-    let profile = tempfile::tempdir().unwrap();
-    let directory = profile.path().join("sessions");
+    let home = tempfile::tempdir().unwrap();
+    let directory = home.path().join("sessions");
     fs::create_dir(&directory).unwrap();
     let path = directory.join("rollout-thread.jsonl");
-    let profile_root = AbsolutePath::from_canonical(profile.path().to_path_buf()).unwrap();
+    let agent_home = AbsolutePath::from_canonical(home.path().to_path_buf()).unwrap();
     let session = TranscriptSession {
         target: SessionTarget::new(
             "review".parse().unwrap(),
@@ -57,10 +57,10 @@ async fn wait_details_require_exact_records_and_follow_the_existing_content_loca
         binding: AgentBinding::new(
             AgentIdentity::new(
                 DESCRIPTOR.provider_id().unwrap(),
-                profile_root.clone(),
+                agent_home.clone(),
                 "thread".parse().unwrap(),
             ),
-            profile_root,
+            agent_home,
         ),
         source: Some(AbsolutePath::from_canonical(path.clone()).unwrap()),
         parent: None,
@@ -71,7 +71,7 @@ async fn wait_details_require_exact_records_and_follow_the_existing_content_loca
         .open(path)
         .unwrap();
     for row in [
-        json!({"type":"session_meta","payload":{"id":"thread","cwd":profile.path()}}),
+        json!({"type":"session_meta","payload":{"id":"thread","cwd":home.path()}}),
         invocation("wrong-sender", "collaboration"),
         completion("wrong-sender", "other-thread"),
         output("wrong-sender", "turn"),

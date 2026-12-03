@@ -85,7 +85,7 @@ impl QuestionResult {
 
 pub(super) fn project<R: Read>(
     reader: &mut JsonStreamReader<R>,
-    native: &AgentSessionId,
+    session_id: &AgentSessionId,
     root: Option<&AgentSessionId>,
     window: Window,
     output: &mut BodySink<'_>,
@@ -144,7 +144,7 @@ pub(super) fn project<R: Read>(
         sidechain,
         session.as_deref(),
         agent.as_deref(),
-        native,
+        session_id,
         root,
     );
     item.final_response = record_type == Some(RecordType::Assistant)
@@ -178,7 +178,7 @@ pub(super) fn project<R: Read>(
                 Vec::new()
             };
             part.kind = VisiblePartKind::UserQuestion {
-                request: request_id(native.as_str(), id, call.as_str()),
+                request: request_id(session_id.as_str(), id, call.as_str()),
                 questions,
                 outcome: None,
             };
@@ -295,18 +295,20 @@ pub(super) fn result(
     })
 }
 
-/// Whether a row with these fields belongs to `native`: as one of its own rows, or, for a
+/// Whether a row with these fields belongs to `session_id`: as one of its own rows, or, for a
 /// child, as a sidechain row of the root session `root` that names the child.
 pub(super) fn same_session(
     sidechain: bool,
     session: Option<&str>,
     agent: Option<&str>,
-    native: &AgentSessionId,
+    session_id: &AgentSessionId,
     root: Option<&AgentSessionId>,
 ) -> bool {
     match root {
-        Some(root) => sidechain && session == Some(root.as_str()) && agent == Some(native.as_str()),
-        None => !sidechain && session == Some(native.as_str()),
+        Some(root) => {
+            sidechain && session == Some(root.as_str()) && agent == Some(session_id.as_str())
+        }
+        None => !sidechain && session == Some(session_id.as_str()),
     }
 }
 

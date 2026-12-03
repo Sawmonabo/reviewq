@@ -138,7 +138,7 @@ fn detail(value: serde_json::Value) -> Text {
     Text {
         bytes: picked.len() as u64,
         picked,
-        native_value: None,
+        string_span: None,
     }
 }
 
@@ -194,7 +194,7 @@ fn scan(
         {
             return None;
         }
-        // Codex may insert usage records between the call, its native completion
+        // Codex may insert usage records between the call, its recorded completion
         // and its output. Any other intervening record ends this local proof.
         if frame.kind == "token_usage_record"
             || (frame.kind == "event_msg" && marker.kind.as_deref() == Some("token_count"))

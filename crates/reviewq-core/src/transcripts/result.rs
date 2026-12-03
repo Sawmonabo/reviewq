@@ -37,7 +37,10 @@ impl Transcripts<'_> {
             .session(actor.clone(), run.clone(), session.clone())
             .await?;
         let result = self.files().final_response(source.value.clone()).await?;
-        let failure = match result.as_ref().and_then(|native| native.failure.as_ref()) {
+        let failure = match result
+            .as_ref()
+            .and_then(|response| response.failure.as_ref())
+        {
             Some(failure) if source.value.parent.is_some() => {
                 let report = self
                     .core

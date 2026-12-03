@@ -50,7 +50,7 @@ export type ReadPack = {
 };
 
 type ItemRow = {
-  readonly kind: "native";
+  readonly kind: "item";
   readonly id: string;
   readonly entry: TranscriptItem;
   readonly grouped: boolean;
@@ -228,7 +228,7 @@ function expandedRows(
 }
 
 function item(entry: TranscriptItem, grouped = false): ItemRow {
-  return { kind: "native", id: historyKey(entry), entry, grouped };
+  return { kind: "item", id: historyKey(entry), entry, grouped };
 }
 
 function isTool(part: TranscriptPart): part is ToolPart {

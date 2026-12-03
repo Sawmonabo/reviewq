@@ -62,15 +62,15 @@ impl Matches<'_> {
                 .min(self.body.bytes)
     }
 
-    pub(super) fn scan_native(
+    pub(super) fn scan_string(
         &mut self,
         file: &std::fs::File,
-        native: &json_string::JsonString,
+        string: &json_string::JsonString,
         cancel: &AtomicBool,
     ) -> Result<(), Error> {
         let window = self.select_window();
         let mut first = true;
-        native.read(
+        string.read(
             file,
             window.start,
             window.end,
