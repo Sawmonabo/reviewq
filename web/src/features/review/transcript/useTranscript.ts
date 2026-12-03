@@ -25,8 +25,11 @@ type Refill = {
   held: boolean;
   /** The history invalidations seen, so a page read before one can be refilled once placed. */
   invalidations: number;
-  /** A placed page holds waiting items that an invalidation may already have filled. */
-  due: boolean;
+  /**
+   * The invalidations seen when the earliest read began whose page, now handed over to be
+   * placed, holds waiting items. An invalidation after that count may already have filled them.
+   */
+  placedSince: number | undefined;
   controller: AbortController | undefined;
 };
 
@@ -70,7 +73,7 @@ export function useTranscript(
     again: false,
     held: false,
     invalidations: 0,
-    due: false,
+    placedSince: undefined,
     controller: undefined,
   });
   const pending = useRef(false);
@@ -105,7 +108,7 @@ export function useTranscript(
     observeSnapshot(response.cursor);
     dispatch({ type: "pageOpened", page: response.data, updated: Date.now() });
     // The page was read before this hook saw it, so an invalidation may have come first.
-    if (response.data.items.some((item) => item.pendingLocator)) refill.current.due = true;
+    if (response.data.items.some((item) => item.pendingLocator)) refill.current.placedSince = -1;
     return true;
   }
 
@@ -227,11 +230,11 @@ export function useTranscript(
         waiting: pending.current,
         placement,
       });
-      if (
-        refill.current.invalidations !== invalidations &&
-        data.items.some((item) => item.pendingLocator)
-      )
-        refill.current.due = true;
+      if (data.items.some((item) => item.pendingLocator))
+        refill.current.placedSince = Math.min(
+          refill.current.placedSince ?? invalidations,
+          invalidations,
+        );
     } catch (failure) {
       if (!controller.signal.aborted && mode !== "prefill") {
         dispatch({
@@ -392,9 +395,11 @@ export function useTranscript(
   }, [runId, sessionKey, bookmark]);
 
   useEffect(() => {
-    if (!refill.current.due) return;
-    refill.current.due = false;
-    void refillWaiting();
+    // Compared here, once the page is placed: an invalidation can arrive after the page was
+    // handed over and before it is drawn, when the refill it starts still finds the old pages.
+    const since = refill.current.placedSince;
+    refill.current.placedSince = undefined;
+    if (since !== undefined && refill.current.invalidations !== since) void refillWaiting();
   }, [pages]);
 
   useEffect(() => {
