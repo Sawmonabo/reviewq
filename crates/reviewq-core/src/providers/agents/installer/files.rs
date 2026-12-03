@@ -51,7 +51,7 @@ pub fn refused_file(path: &Path) -> impl FnOnce(FileRefusal) -> InstallFailure +
     move |refusal| match refusal {
         FileRefusal::Missing => io::Error::from(rustix::io::Errno::NOENT).into(),
         FileRefusal::Io(error) => error.into(),
-        _ => format!("Expected a regular file at {}", path.display()).into(),
+        _ => format!("Expected a regular file at {}.", path.display()).into(),
     }
 }
 
@@ -94,7 +94,7 @@ pub fn ensure_dir(path: &Path, owner_only: bool) -> Result<(), InstallFailure> {
 /// Refuses a path that is not absolute or that climbs with `..`.
 pub fn absolute(path: &Path) -> Result<(), InstallFailure> {
     if !path.is_absolute() || path.components().any(|part| part == Component::ParentDir) {
-        return Err(format!("Expected a canonical absolute path at {}", path.display()).into());
+        return Err(format!("Expected a canonical absolute path at {}.", path.display()).into());
     }
     Ok(())
 }

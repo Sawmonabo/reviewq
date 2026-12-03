@@ -33,11 +33,11 @@ fn run() -> Result<(), Failure> {
     let mut command = cli::command_line()?;
     let mut matches = command.get_matches_mut();
     if let Some((agent, args)) = cli::agent_command(&matches) {
-        let profile = matches.get_one::<PathBuf>("profile").cloned();
+        let named = matches.get_one::<PathBuf>("data_dir").cloned();
         return tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?
-            .block_on(run_agent(agent, args, profile));
+            .block_on(run_agent(agent, args, named));
     }
     let options = CommandLine::from_arg_matches_mut(&mut matches)
         .unwrap_or_else(|error| error.format(&mut command).exit());
@@ -52,7 +52,7 @@ fn run() -> Result<(), Failure> {
 }
 
 async fn execute(options: CommandLine) -> Result<(), Failure> {
-    if options.profile.is_some()
+    if options.data_dir.is_some()
         && matches!(
             options.command,
             Some(
@@ -65,7 +65,7 @@ async fn execute(options: CommandLine) -> Result<(), Failure> {
             )
         )
     {
-        return Err("Managed lifecycle commands use the installed XDG profile.".into());
+        return Err("Managed lifecycle commands use the installed data directory.".into());
     }
     match options.command {
         Some(Command::Install { from }) => install::activate::install(&from).await,
@@ -83,9 +83,9 @@ async fn execute(options: CommandLine) -> Result<(), Failure> {
         Some(Command::Stop) => service::operate(false).await,
         Some(Command::Logs) => service::logs().await,
         Some(Command::NotifyTest) => service::notify().await,
-        Some(Command::Serve(serve)) => commands::serve::serve(options.profile, serve).await,
-        Some(Command::Status) => client::status(&data_dir(options.profile)?).await,
-        Some(Command::Refresh) => client::refresh(&data_dir(options.profile)?).await,
+        Some(Command::Serve(serve)) => commands::serve::serve(options.data_dir, serve).await,
+        Some(Command::Status) => client::status(&data_dir(options.data_dir)?).await,
+        Some(Command::Refresh) => client::refresh(&data_dir(options.data_dir)?).await,
         Some(Command::Review {
             target,
             sha,
@@ -93,7 +93,7 @@ async fn execute(options: CommandLine) -> Result<(), Failure> {
             submission_id,
         }) => {
             commands::review::review(
-                &data_dir(options.profile)?,
+                &data_dir(options.data_dir)?,
                 target,
                 sha,
                 disposition,
@@ -101,9 +101,9 @@ async fn execute(options: CommandLine) -> Result<(), Failure> {
             )
             .await
         }
-        Some(Command::Ack { ids }) => commands::ack::ack(&data_dir(options.profile)?, ids).await,
+        Some(Command::Ack { ids }) => commands::ack::ack(&data_dir(options.data_dir)?, ids).await,
         Some(Command::Action { scope, command }) => {
-            commands::action::execute(options.profile, scope, command).await
+            commands::action::execute(options.data_dir, scope, command).await
         }
         Some(Command::Internal(Internal::VerifyBundle { directory })) => {
             internal::verify_bundle(&directory)
@@ -114,22 +114,22 @@ async fn execute(options: CommandLine) -> Result<(), Failure> {
             output,
         })) => install::build::build_release(&web, &source, output.as_deref()).await,
         Some(Command::Internal(Internal::McpHeaders)) => {
-            internal::mcp_headers(&data_dir(options.profile)?)
+            internal::mcp_headers(&data_dir(options.data_dir)?)
         }
         Some(Command::StartDoor) => internal::start_door().await,
-        Some(Command::Open(open)) => service::open(options.profile, open).await,
-        None => service::open(options.profile, Open::default()).await,
+        Some(Command::Open(open)) => service::open(options.data_dir, open).await,
+        None => service::open(options.data_dir, Open::default()).await,
     }
 }
 
-/// Runs an agent's command over the data directory `profile` chooses. A command that always
-/// succeeds exits 0 whatever happens, so it never breaks the agent's session.
+/// Runs an agent's command over the data directory `named`, or the installed one. A command
+/// that always succeeds exits 0 whatever happens, so it never breaks the agent's session.
 async fn run_agent(
     command: &AgentCommand,
     args: CommandArgs,
-    profile: Option<PathBuf>,
+    named: Option<PathBuf>,
 ) -> Result<(), Failure> {
-    let data_dir = match data_dir(profile) {
+    let data_dir = match data_dir(named) {
         Ok(data_dir) => data_dir,
         Err(_) if command.always_succeeds => return Ok(()),
         Err(error) => return Err(error),

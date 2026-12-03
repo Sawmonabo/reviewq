@@ -27,7 +27,7 @@ struct Status<'a> {
     instance: &'a str,
     build: &'a str,
     browser: String,
-    native: String,
+    bridge_address: String,
     #[serde(flatten)]
     identity: &'a ServiceIdentity,
     ready: bool,
@@ -65,14 +65,14 @@ pub(crate) async fn status(
             Err::<Success<Status>, _>(Error::StaleRevision),
         );
     }
-    let endpoint = &entry.auth.endpoint;
+    let endpoint = entry.auth.endpoint.control();
     let startup = *entry.startup.borrow();
     let response = Success {
         data: Status {
             instance: endpoint.instance(),
             build: env!("CARGO_PKG_VERSION"),
             browser: endpoint.browser().to_string(),
-            native: endpoint.native().to_string(),
+            bridge_address: endpoint.bridge_address().to_string(),
             identity: endpoint.identity(),
             ready: startup == StartupState::Operational,
             recovery_complete: startup != StartupState::Verifying,

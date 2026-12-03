@@ -42,7 +42,10 @@ struct Admission {
 /// Mounts `/mcp`, admitting a request only with `agent`, the SHA-256 verifier of the
 /// installation's agent key.
 pub(super) fn mount(entry: Arc<ApiState>, agent: [u8; 32]) -> Router<Arc<ApiState>> {
-    let sdk = service(entry.dispatcher.clone(), entry.auth.endpoint.hosts());
+    let sdk = service(
+        entry.dispatcher.clone(),
+        entry.auth.endpoint.control().hosts(),
+    );
     let admission = Admission {
         verifier: agent,
         memory: Arc::new(Semaphore::new(REQUEST_MEMORY)),

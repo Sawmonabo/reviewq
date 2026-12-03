@@ -6,7 +6,7 @@ use std::net::IpAddr;
 use std::time::Duration;
 
 use reqwest::{Client, Request, Response};
-use reviewq_daemon::endpoint::ServiceEndpoint;
+use reviewq_daemon::endpoint::ControlEndpoint;
 
 use super::Failure;
 
@@ -17,7 +17,7 @@ const REFUSED_RETRIES: u32 = 3;
 /// add at most 75 + 150 + 300 = 525 ms to one request.
 const REFUSED_PAUSE: Duration = Duration::from_millis(50);
 
-/// Sends `request`, which names the service's native address, there and, when that refuses the
+/// Sends `request`, which names the service's bridge address, there and, when that refuses the
 /// connection, to its browser address on the same port: IPv6 loopback first when the service
 /// listens there, then IPv4. A connection refused at every address sent nothing, so the
 /// request is tried again after a short pause, `REFUSED_RETRIES` times; a request that reached
@@ -25,10 +25,10 @@ const REFUSED_PAUSE: Duration = Duration::from_millis(50);
 /// limits, so a caller's time limit bounds the whole.
 pub(super) async fn send(
     client: &Client,
-    endpoint: &ServiceEndpoint,
+    endpoint: &ControlEndpoint,
     request: Request,
 ) -> Result<Response, Failure> {
-    let mut addresses = vec![endpoint.native().ip(), endpoint.browser().ip()];
+    let mut addresses = vec![endpoint.bridge_address().ip(), endpoint.browser().ip()];
     addresses.dedup();
     let mut pause = REFUSED_PAUSE;
     let mut tries = 0;

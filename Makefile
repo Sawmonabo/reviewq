@@ -113,7 +113,7 @@ dev-backend: web-build
 		if [ -n "$(VALIDATION)" ]; then \
 			$(RUST_COMMAND) run --locked -p reviewq-cli -- serve --validation --runtime-root "$$dir" --web web/dist --port $(PORT); \
 		else \
-			$(RUST_COMMAND) run --locked -p reviewq-cli -- --profile "$$dir" serve --web web/dist --port $(PORT); \
+			$(RUST_COMMAND) run --locked -p reviewq-cli -- --data-dir "$$dir" serve --web web/dist --port $(PORT); \
 		fi
 
 # Check that the tree is clean, build the web files and the program, then let the program write

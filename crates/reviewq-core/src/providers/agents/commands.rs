@@ -84,7 +84,7 @@ pub struct AgentCommand {
 
 /// What a command runs with.
 pub struct CommandInput {
-    /// ReviewQ's data directory, as the global `--profile` chose it.
+    /// ReviewQ's data directory, as the global `--data-dir` chose it.
     pub data_dir: PathBuf,
     pub args: CommandArgs,
     pub daemon: Arc<dyn DaemonClient>,

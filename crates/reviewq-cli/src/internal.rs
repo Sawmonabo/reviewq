@@ -25,6 +25,7 @@ use hyper_util::rt::{TokioIo, TokioTimer};
 use hyper_util::service::TowerToHyperService;
 use reviewq_daemon::{agent_key, runtime_settings};
 use reviewq_platform::systemd;
+use reviewq_utils::text::with_full_stop;
 
 use crate::install::bundle::Bundle;
 use crate::service;
@@ -37,9 +38,9 @@ const CONNECTION: Duration = Duration::from_secs(5);
 type Failure = Box<dyn std::error::Error + Send + Sync>;
 
 /// `internal mcp-headers`: prints the headers an agent host's MCP client sends to the service
-/// of the data directory `profile`, with the agent key.
-pub(crate) fn mcp_headers(profile: &Path) -> Result<(), Failure> {
-    let headers = agent_key::headers(profile)?;
+/// of the data directory `data_dir`, with the agent key.
+pub(crate) fn mcp_headers(data_dir: &Path) -> Result<(), Failure> {
+    let headers = agent_key::headers(data_dir)?;
     println!("{headers}");
     Ok(())
 }
@@ -90,7 +91,10 @@ pub(crate) async fn start_door() -> Result<(), Failure> {
     if started.load(Ordering::Acquire)
         && let Err(error) = systemd::start_without_waiting(service::UNIT).await
     {
-        eprintln!("The start door could not start ReviewQ: {error}");
+        eprintln!(
+            "The start door could not start ReviewQ. {}",
+            with_full_stop(&error.to_string())
+        );
     }
     Ok(())
 }

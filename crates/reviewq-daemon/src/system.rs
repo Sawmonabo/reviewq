@@ -12,6 +12,7 @@ use reviewq_core::providers::agents::installer::files::Refusal;
 use reviewq_core::system::{SystemFacts, SystemRefusal};
 use reviewq_platform::systemd;
 use reviewq_protocol::api::system::SystemMode;
+use reviewq_utils::text::with_full_stop;
 use tokio::sync::watch;
 
 use crate::installation::{Installation, InstallationLock};
@@ -28,16 +29,16 @@ pub(crate) struct System {
 }
 
 impl System {
-    /// The controls for a server on `profile` in `installation`; `shutdown` stops the server.
+    /// The controls for a server on `data_dir` in `installation`; `shutdown` stops the server.
     pub(crate) fn new(
-        profile: &Path,
+        data_dir: &Path,
         installation: Arc<dyn Installation>,
         shutdown: watch::Sender<bool>,
     ) -> Self {
         Self {
             mode: installation.mode(),
             installation,
-            data_folder: display(profile),
+            data_folder: display(data_dir),
             shutdown,
         }
     }
@@ -163,9 +164,10 @@ async fn stop(shutdown: watch::Sender<bool>, unit: &str, lock: InstallationLock)
     {
         match asked {
             Ok(()) => eprintln!("systemd sent ReviewQ no stop signal, so it is exiting itself."),
-            Err(error) => {
-                eprintln!("ReviewQ could not ask systemd to stop it and is exiting itself: {error}")
-            }
+            Err(error) => eprintln!(
+                "ReviewQ could not ask systemd to stop it and is exiting itself. {}",
+                with_full_stop(&error.to_string())
+            ),
         }
         shutdown.send_replace(true);
     }
@@ -179,7 +181,10 @@ async fn signalled(shutdown: &mut watch::Receiver<bool>) {
 
 /// Logs a lifecycle failure and reports it as the internal error it is.
 fn failed(error: crate::Error) -> Error {
-    eprintln!("ReviewQ could not complete a System page change: {error}");
+    eprintln!(
+        "ReviewQ could not complete a System page change. {}",
+        with_full_stop(&error.to_string())
+    );
     Error::Internal
 }
 

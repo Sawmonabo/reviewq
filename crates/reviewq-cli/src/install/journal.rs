@@ -253,7 +253,7 @@ pub(crate) fn installed(paths: &Folders) -> Result<Option<Release>, Failure> {
 }
 
 pub(crate) fn active(paths: &Folders) -> Result<Release, Failure> {
-    let active = installed(paths)?.ok_or("ReviewQ is not installed for this profile.")?;
+    let active = installed(paths)?.ok_or("ReviewQ is not installed for this data directory.")?;
     files::verify_current(paths, &active)?;
     if files::unit_digest(&paths.unit)?.as_deref() != Some(&active.unit) {
         return Err(conflict(&paths.unit));

@@ -15,68 +15,67 @@ use reviewq_utils::fs::{DirRefusal, create_private_dirs};
 
 use crate::cli::Serve;
 use crate::install;
-use crate::install::folders::data_dir;
 
 type Failure = Box<dyn std::error::Error + Send + Sync>;
 
-/// Serves the data directory the global `--profile` or `--runtime-root` names, or the
+/// Serves the data directory the global `--data-dir` or `--runtime-root` names, or the
 /// installed one, in the foreground until the service stops.
-pub(crate) async fn serve(profile: Option<PathBuf>, options: Serve) -> Result<(), Failure> {
-    if options.managed && profile.is_some() {
-        return Err("The managed unit uses the installed XDG profile.".into());
+pub(crate) async fn serve(named: Option<PathBuf>, options: Serve) -> Result<(), Failure> {
+    if options.managed && named.is_some() {
+        return Err("The managed unit uses the installed data directory.".into());
     }
-    let profile = match (profile, options.runtime_root.as_ref()) {
-        (Some(_), Some(_)) => return Err("use either --profile or --runtime-root".into()),
+    let data_dir = match (named, options.runtime_root.as_ref()) {
+        (Some(_), Some(_)) => return Err("Use either --data-dir or --runtime-root.".into()),
         (None, Some(root)) => root.clone(),
-        (profile, None) => data_dir(profile)?,
+        (named, None) => install::folders::data_dir(named)?,
     };
     raise_open_files();
-    let settings = Settings::load(&profile, options.validation)?;
+    let settings = Settings::load(&data_dir, options.validation)?;
     let port = settings.port(options.port)?;
     let web = match options.web.as_ref() {
         Some(path) => path.clone(),
         None if options.validation => {
-            return Err("validation requires an explicit web asset directory".into());
+            return Err("Validation requires an explicit web asset directory.".into());
         }
-        None => profile.join("current/web"),
+        None => data_dir.join("current/web"),
     }
     .canonicalize()?;
-    let retained_assets = profile.join(install::PREVIOUS_ASSETS);
+    let retained_assets = data_dir.join(install::PREVIOUS_ASSETS);
     let retained_assets = (options.web.is_none()
         && retained_assets
             .symlink_metadata()
             .is_ok_and(|metadata| metadata.is_dir()))
     .then_some(retained_assets);
     if !web.join("index.html").is_file() {
-        return Err("build the browser assets before serving".into());
+        return Err("Build the browser assets before serving.".into());
     }
-    if options.validation && profile == data_dir(None)? {
-        return Err("validation requires a separate private runtime".into());
+    if options.validation && data_dir == install::folders::data_dir(None)? {
+        return Err("Validation requires a separate private runtime.".into());
     }
-    create_data_dir(&profile)?;
-    let agent_verifier = agent_key::verifier(&profile)?;
+    create_data_dir(&data_dir)?;
+    let agent_verifier = agent_key::verifier(&data_dir)?;
     let build_digest = HEXLOWER.encode(&process::executable_digest()?);
     let installation: Arc<dyn Installation> = if options.managed {
-        Arc::new(install::Managed::verify(&profile, &build_digest).await?)
+        Arc::new(install::Managed::verify(&data_dir, &build_digest).await?)
     } else {
-        if data_dir(None)
+        if install::folders::data_dir(None)
             .as_ref()
-            .is_ok_and(|installed| *installed == profile)
+            .is_ok_and(|installed| *installed == data_dir)
             && install::journal::installed(&install::folders::Folders::resolve()?)?.is_some()
         {
-            return Err("Use reviewq start for the installed profile.".into());
+            return Err("Use reviewq start for the installed data directory.".into());
         }
-        Arc::new(install::Unmanaged::new(&profile, options.validation))
+        Arc::new(install::Unmanaged::new(&data_dir, options.validation))
     };
     let choose = match options.port {
         Some(_) => "choose another with `--port`".to_owned(),
         None => format!(
             "set another `port` in {}",
-            runtime_settings::config_path(&profile, options.validation).display()
+            runtime_settings::config_path(&data_dir, options.validation).display()
         ),
     };
     reviewq_daemon::run(Options {
-        data_dir: profile,
+        data_dir,
         web,
         retained_assets,
         port,
@@ -95,13 +94,15 @@ pub(crate) async fn serve(profile: Option<PathBuf>, options: Serve) -> Result<()
 /// to the user, then checks that it is the user's own private folder.
 fn create_data_dir(path: &Path) -> Result<(), Failure> {
     if !path.is_absolute() || path.components().any(|part| part == Component::ParentDir) {
-        return Err("the profile must be a canonical absolute path".into());
+        return Err("The data directory must be a canonical absolute path.".into());
     }
     create_private_dirs(path).map_err(|refusal| -> Failure {
         match refusal {
-            DirRefusal::NotDirectory(_) => "profile ancestors must be real directories".into(),
+            DirRefusal::NotDirectory(_) => {
+                "Data directory ancestors must be real directories.".into()
+            }
             DirRefusal::UnownedParent(_) => {
-                "cannot create a profile below an unowned parent".into()
+                "Cannot create a data directory below an unowned parent.".into()
             }
             DirRefusal::Io(error) => error.into(),
         }

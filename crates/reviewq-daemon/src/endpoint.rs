@@ -16,6 +16,7 @@ use reviewq_core::Error;
 use reviewq_platform::{folders, process};
 use reviewq_utils::fs::write_atomic;
 use reviewq_utils::hash::sha256;
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use subtle::ConstantTimeEq;
 
@@ -25,32 +26,43 @@ pub mod signature;
 
 pub(crate) const RUNTIME: &str = "service.json";
 const MAX_DESCRIPTOR: u64 = 8192;
-const MISMATCH: &str = "service endpoint does not match this build and profile";
+const MISMATCH: &str = "Service endpoint does not match this build and data directory.";
 
-/// Connection details stored in the private service descriptor.
+/// The fields of the private service descriptor that a signed control request needs: the
+/// two addresses, the instance, the service's identity and the control key. A reader that
+/// makes no bridge request decodes only these, so it reads the descriptor of another build
+/// that has them.
 #[derive(Clone, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct ServiceEndpoint {
+pub struct ControlEndpoint {
     browser: SocketAddr,
-    native: SocketAddr,
+    bridge_address: SocketAddr,
     instance: String,
     identity: ServiceIdentity,
     control_key: [u8; 32],
+}
+
+/// Connection details stored in the private service descriptor: the control fields and the
+/// bridge key.
+#[derive(Clone, Deserialize, Serialize)]
+pub struct ServiceEndpoint {
+    #[serde(flatten)]
+    control: ControlEndpoint,
     bridge_key: [u8; 32],
 }
 
-/// Owner-private locator for installed native callbacks.
+/// Owner-private locator for the installed agents' bridge.
 #[derive(Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct BridgeDescriptor {
-    pub installation_id: String,
-    native_address: SocketAddr,
+    installation_id: String,
+    bridge_address: SocketAddr,
     browser_url: String,
     instance: String,
     secret: String,
 }
 
-/// Identity established from the running executable, canonical profile and opened store.
+/// Identity established from the running executable, canonical data directory and opened
+/// store.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ServiceIdentity {
@@ -58,78 +70,53 @@ pub struct ServiceIdentity {
     /// The running executable's file, as `device:inode:size:mtime:ctime` with nanosecond
     /// times, so a helper that runs the same file can skip hashing itself.
     pub executable_file: String,
-    pub profile_id: String,
+    pub data_dir_id: String,
     pub store_id: String,
     pub store_application_id: i64,
-    pub store_schema: i64,
 }
 
 impl ServiceEndpoint {
     pub fn new(
         browser: SocketAddr,
-        native: SocketAddr,
+        bridge_address: SocketAddr,
         identity: ServiceIdentity,
     ) -> Result<Self, Error> {
         if !browser.ip().is_loopback()
-            || !native.ip().is_loopback()
-            || browser.port() != native.port()
+            || !bridge_address.ip().is_loopback()
+            || browser.port() != bridge_address.port()
         {
             return Err(Error::InvalidRequest);
         }
         Ok(Self {
-            browser,
-            native,
-            instance: URL_SAFE_NO_PAD.encode(random()?),
-            identity,
-            control_key: random()?,
+            control: ControlEndpoint {
+                browser,
+                bridge_address,
+                instance: URL_SAFE_NO_PAD.encode(random()?),
+                identity,
+                control_key: random()?,
+            },
             bridge_key: random()?,
         })
     }
 
-    pub fn browser(&self) -> SocketAddr {
-        self.browser
-    }
-    pub fn native(&self) -> SocketAddr {
-        self.native
-    }
-    /// The MCP address ReviewQ's Codex plugin gets, `http://localhost:<port>/mcp`, decided only
-    /// here. Proxy settings commonly leave `localhost` direct, as they do `127.0.0.1`, and both
-    /// loopback listeners share the port. Codex uses what the machine's `localhost` resolves
-    /// to, IPv4 alone where the hosts file names only `127.0.0.1`.
-    pub fn mcp_url(&self) -> String {
-        format!("http://localhost:{}/mcp", self.browser.port())
-    }
-    /// The `Host` values a request may carry: either listener's address, or `localhost` with
-    /// their port. A DNS-rebinding page sends its own host name, never these.
-    pub fn hosts(&self) -> Vec<String> {
-        let mut hosts = vec![
-            self.browser.to_string(),
-            self.native.to_string(),
-            format!("localhost:{}", self.browser.port()),
-        ];
-        hosts.dedup();
-        hosts
-    }
-    pub fn instance(&self) -> &str {
-        &self.instance
-    }
-    pub fn identity(&self) -> &ServiceIdentity {
-        &self.identity
+    pub fn control(&self) -> &ControlEndpoint {
+        &self.control
     }
 
     pub fn bridge_descriptor(&self) -> BridgeDescriptor {
+        let control = &self.control;
         BridgeDescriptor {
-            installation_id: self.identity.profile_id.clone(),
-            native_address: self.native,
-            browser_url: format!("http://{}/", self.browser),
-            instance: self.instance.clone(),
+            installation_id: control.identity.data_dir_id.clone(),
+            bridge_address: control.bridge_address,
+            browser_url: format!("http://{}/", control.browser),
+            instance: control.instance.clone(),
             secret: URL_SAFE_NO_PAD.encode(self.bridge_key),
         }
     }
 
     pub fn bridge_headers(&self) -> Result<HeaderMap, Error> {
         let mut headers = HeaderMap::new();
-        put(&mut headers, INSTANCE, &self.instance)?;
+        put(&mut headers, INSTANCE, &self.control.instance)?;
         put(
             &mut headers,
             BRIDGE,
@@ -143,9 +130,10 @@ impl ServiceEndpoint {
     }
 
     pub(crate) fn verify_bridge(&self, headers: &HeaderMap) -> Result<(), Error> {
+        let control = &self.control;
         if headers.get_all(BRIDGE).iter().count() != 1
-            || value(headers, INSTANCE) != Some(self.instance())
-            || value(headers, "host") != Some(self.native.to_string().as_str())
+            || value(headers, INSTANCE) != Some(control.instance())
+            || value(headers, "host") != Some(control.bridge_address.to_string().as_str())
             || headers.contains_key("origin")
         {
             return Err(Error::Unauthorized);
@@ -158,12 +146,58 @@ impl ServiceEndpoint {
         }
         Ok(())
     }
+}
+
+impl AsRef<ControlEndpoint> for ServiceEndpoint {
+    fn as_ref(&self) -> &ControlEndpoint {
+        &self.control
+    }
+}
+
+impl AsRef<ControlEndpoint> for ControlEndpoint {
+    fn as_ref(&self) -> &ControlEndpoint {
+        self
+    }
+}
+
+impl ControlEndpoint {
+    pub fn browser(&self) -> SocketAddr {
+        self.browser
+    }
+    /// The address of the listener the agents' bridge and the signed control requests use.
+    pub fn bridge_address(&self) -> SocketAddr {
+        self.bridge_address
+    }
+    /// The MCP address ReviewQ's Codex plugin gets, `http://localhost:<port>/mcp`, decided only
+    /// here. Proxy settings commonly leave `localhost` direct, as they do `127.0.0.1`, and both
+    /// loopback listeners share the port. Codex uses what the machine's `localhost` resolves
+    /// to, IPv4 alone where the hosts file names only `127.0.0.1`.
+    pub fn mcp_url(&self) -> String {
+        format!("http://localhost:{}/mcp", self.browser.port())
+    }
+    /// The `Host` values a request may carry: either listener's address, or `localhost` with
+    /// their port. A DNS-rebinding page sends its own host name, never these.
+    pub fn hosts(&self) -> Vec<String> {
+        let mut hosts = vec![
+            self.browser.to_string(),
+            self.bridge_address.to_string(),
+            format!("localhost:{}", self.browser.port()),
+        ];
+        hosts.dedup();
+        hosts
+    }
+    pub fn instance(&self) -> &str {
+        &self.instance
+    }
+    pub fn identity(&self) -> &ServiceIdentity {
+        &self.identity
+    }
 
     pub fn is_valid(&self) -> bool {
         self.browser.ip().is_loopback()
-            && self.native.ip().is_loopback()
+            && self.bridge_address.ip().is_loopback()
             && self.browser.port() != 0
-            && self.native.port() != 0
+            && self.bridge_address.port() != 0
             && decode(&self.instance).is_some()
     }
 }
@@ -188,7 +222,7 @@ pub fn validate_data_dir(path: &Path) -> Result<(), crate::Error> {
         || meta.mode() & 0o777 != 0o700
         || path.canonicalize()? != path
     {
-        return Err("expected an owner-only canonical profile directory".into());
+        return Err("Expected an owner-only canonical data directory.".into());
     }
     Ok(())
 }
@@ -199,8 +233,8 @@ pub fn validate_data_dir(path: &Path) -> Result<(), crate::Error> {
 /// rename, which gives a new inode, and any change to the file moves its change time. Any
 /// other helper hashes itself as the service did at startup.
 pub fn read_endpoint(data_dir: &Path) -> Result<ServiceEndpoint, crate::Error> {
-    let endpoint = read_descriptor(data_dir)?;
-    let identity = endpoint.identity();
+    let endpoint: ServiceEndpoint = read_descriptor(data_dir)?;
+    let identity = endpoint.control.identity();
     if executable_file().ok().as_ref() != Some(&identity.executable_file)
         && HEXLOWER.encode(&process::executable_digest()?) != identity.build_digest
     {
@@ -209,13 +243,14 @@ pub fn read_endpoint(data_dir: &Path) -> Result<ServiceEndpoint, crate::Error> {
     Ok(endpoint)
 }
 
-/// The running service's endpoint, when the service runs the build whose digest is `digest`.
-pub fn read_endpoint_with_build(
+/// The running service's endpoint, when the service runs the build whose digest is `digest`:
+/// the whole of it, or only its `ControlEndpoint` for a caller that makes no bridge request.
+pub fn read_endpoint_with_build<T: AsRef<ControlEndpoint> + DeserializeOwned>(
     data_dir: &Path,
     digest: &str,
-) -> Result<ServiceEndpoint, crate::Error> {
-    let endpoint = read_descriptor(data_dir)?;
-    if endpoint.identity().build_digest != digest {
+) -> Result<T, crate::Error> {
+    let endpoint: T = read_descriptor(data_dir)?;
+    if endpoint.as_ref().identity().build_digest != digest {
         return Err(MISMATCH.into());
     }
     Ok(endpoint)
@@ -259,7 +294,7 @@ pub(crate) fn private_file(path: &Path) -> Result<File, crate::Error> {
         || meta.nlink() != 1
         || meta.mode() & 0o777 != 0o600
     {
-        return Err(format!("{} is not an owner-only regular file", path.display()).into());
+        return Err(format!("{} is not an owner-only regular file.", path.display()).into());
     }
     Ok(file)
 }
@@ -273,18 +308,22 @@ pub(crate) fn publish(data_dir: &Path, endpoint: &ServiceEndpoint) -> Result<(),
     Ok(())
 }
 
-/// The service descriptor in `data_dir`, when it is valid and names this data directory.
-fn read_descriptor(data_dir: &Path) -> Result<ServiceEndpoint, crate::Error> {
+/// The fields `T` holds of the service descriptor in `data_dir`, when they are valid and name
+/// this data directory.
+fn read_descriptor<T: AsRef<ControlEndpoint> + DeserializeOwned>(
+    data_dir: &Path,
+) -> Result<T, crate::Error> {
     validate_data_dir(data_dir)?;
     let file = private_file(&data_dir.join(RUNTIME))?;
     let mut data = Vec::new();
     file.take(MAX_DESCRIPTOR + 1).read_to_end(&mut data)?;
     if data.len() as u64 > MAX_DESCRIPTOR {
-        return Err("service descriptor exceeds limit".into());
+        return Err("Service descriptor exceeds limit.".into());
     }
-    // A descriptor with other fields is another build's.
-    let endpoint: ServiceEndpoint = serde_json::from_slice(&data).map_err(|_| MISMATCH)?;
-    if !endpoint.is_valid() || endpoint.identity().profile_id != data_dir_id(data_dir) {
+    // A descriptor without the fields `T` reads is another build's.
+    let endpoint: T = serde_json::from_slice(&data).map_err(|_| MISMATCH)?;
+    let control = endpoint.as_ref();
+    if !control.is_valid() || control.identity().data_dir_id != data_dir_id(data_dir) {
         return Err(MISMATCH.into());
     }
     Ok(endpoint)

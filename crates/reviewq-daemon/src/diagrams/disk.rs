@@ -69,8 +69,8 @@ impl Key {
 }
 
 impl Disk {
-    pub(super) fn open(profile: &Path, create: bool) -> Option<Self> {
-        let path = profile.join(DIRECTORY);
+    pub(super) fn open(data_dir: &Path, create: bool) -> Option<Self> {
+        let path = data_dir.join(DIRECTORY);
         if create
             && fs::symlink_metadata(&path).is_err_and(|error| error.kind() == ErrorKind::NotFound)
         {

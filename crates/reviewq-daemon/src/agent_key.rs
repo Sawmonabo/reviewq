@@ -13,7 +13,7 @@ use sha2::{Digest, Sha256};
 use crate::Error;
 use crate::endpoint::private_file;
 
-/// The key's file in the profile.
+/// The key's file in the data directory.
 pub const FILE: &str = "agent-key";
 /// The key's length as text: 32 random bytes in unpadded base64url.
 const ENCODED_LEN: usize = 43;
@@ -26,13 +26,13 @@ enum Held {
     Unsound(String),
 }
 
-/// The SHA-256 verifier of the agent key in `profile`, which the service keeps in place of the
+/// The SHA-256 verifier of the agent key in `data_dir`, which the service keeps in place of the
 /// key. It creates the key when there is none, with an exclusive create. Since a host reads
 /// the file again for each connection, an entry that is not a sound key is replaced the same
 /// way, with no step for the user: the entry itself goes, never a symlink's target. Only an
 /// entry that cannot be removed, such as a folder that holds files, fails, naming the path.
-pub fn verifier(profile: &Path) -> Result<[u8; 32], Error> {
-    let path = profile.join(FILE);
+pub fn verifier(data_dir: &Path) -> Result<[u8; 32], Error> {
+    let path = data_dir.join(FILE);
     match read(&path) {
         Held::Key(key) => return Ok(Sha256::digest(key).into()),
         Held::Missing => {}
@@ -68,8 +68,8 @@ pub fn verifier(profile: &Path) -> Result<[u8; 32], Error> {
 /// The headers an MCP client sends to `/mcp`, as `reviewq internal mcp-headers` prints them: a
 /// JSON object with the agent key as its bearer. It only reads the key: the service replaces
 /// one that is not sound when it starts.
-pub fn headers(profile: &Path) -> Result<String, Error> {
-    let path = profile.join(FILE);
+pub fn headers(data_dir: &Path) -> Result<String, Error> {
+    let path = data_dir.join(FILE);
     let key = match read(&path) {
         Held::Key(key) => key,
         Held::Missing => {
@@ -113,7 +113,8 @@ fn read(path: &Path) -> Held {
         {
             return Held::Missing;
         }
-        Err(error) => return Held::Unsound(error.to_string()),
+        // The reason sits mid-sentence, so its own full stop is dropped.
+        Err(error) => return Held::Unsound(error.to_string().trim_end_matches('.').to_owned()),
     };
     let mut text = Vec::new();
     if let Err(error) = file.take(ENCODED_LEN as u64 + 1).read_to_end(&mut text) {

@@ -21,7 +21,7 @@ async fn serve(root: &Path) -> (Child, String) {
     std::fs::write(web.join("index.html"), "<!doctype html>").unwrap();
     let mut service = Command::new(REVIEWQ)
         .args(["serve", "--validation", "--port", "0", "--runtime-root"])
-        .arg(root.join("profile"))
+        .arg(root.join("data"))
         .arg("--web")
         .arg(&web)
         .stdin(Stdio::null())
@@ -60,12 +60,12 @@ fn bridge_command() -> &'static str {
         .name
 }
 
-/// Runs `reviewq --profile <profile> internal <arguments>` with `input` on stdin and returns
+/// Runs `reviewq --data-dir <data_dir> internal <arguments>` with `input` on stdin and returns
 /// whether it succeeded and what it printed.
-async fn internal(profile: &Path, arguments: &[&str], input: &[u8]) -> (bool, Vec<u8>) {
+async fn internal(data_dir: &Path, arguments: &[&str], input: &[u8]) -> (bool, Vec<u8>) {
     let mut helper = Command::new(REVIEWQ)
-        .arg("--profile")
-        .arg(profile)
+        .arg("--data-dir")
+        .arg(data_dir)
         .arg("internal")
         .args(arguments)
         .stdin(Stdio::piped())
@@ -86,17 +86,17 @@ async fn the_agent_tools_answer_on_both_doors() {
     let scratch = tempfile::tempdir().unwrap();
     let root = scratch.path().canonicalize().unwrap();
     std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
-    let profile = root.join("profile");
+    let data_dir = root.join("data");
     let (mut service, address) = serve(&root).await;
 
     // The header helper prints only the key the service created; it is never printed here.
-    let (printed, headers) = internal(&profile, &["mcp-headers"], b"").await;
+    let (printed, headers) = internal(&data_dir, &["mcp-headers"], b"").await;
     assert!(printed, "mcp-headers succeeds");
     let headers: serde_json::Map<String, serde_json::Value> =
         serde_json::from_slice(&headers).unwrap();
     let bearer = headers["Authorization"].as_str().unwrap().to_owned();
     assert!(headers.len() == 1 && bearer.starts_with("Bearer ") && bearer.len() == 50);
-    let mode = std::fs::metadata(profile.join("agent-key"))
+    let mode = std::fs::metadata(data_dir.join("agent-key"))
         .unwrap()
         .permissions()
         .mode();
@@ -132,7 +132,7 @@ async fn the_agent_tools_answer_on_both_doors() {
     // A Claude session that links no review, and carries no companion proof, still searches.
     let session = "0e7b1c58-8f3e-4c55-9a51-3f6c2f0b6a11";
     let call = br#"{"tool":"search_reviews","callId":"toolu_01","input":{"filter":"all"}}"#;
-    let (answered, reply) = internal(&profile, &[bridge_command(), "manage", session], call).await;
+    let (answered, reply) = internal(&data_dir, &[bridge_command(), "manage", session], call).await;
     assert!(answered, "the bridge answers");
     let reply: serde_json::Value = serde_json::from_slice(&reply).unwrap();
     assert_eq!(reply["data"]["total"], 0, "{reply}");

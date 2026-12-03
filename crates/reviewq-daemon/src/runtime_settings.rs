@@ -49,10 +49,10 @@ impl Default for Settings {
 
 impl Settings {
     /// Loads one private, non-secret startup snapshot before binding or opening SQLite.
-    pub fn load(profile: &Path, validation: bool) -> Result<Self, Error> {
-        let path = config_path(profile, validation);
+    pub fn load(data_dir: &Path, validation: bool) -> Result<Self, Error> {
+        let path = config_path(data_dir, validation);
         let invalid = |detail: &str| -> Error {
-            format!("Invalid runtime settings at {} ({detail})", path.display()).into()
+            format!("Invalid runtime settings at {} ({detail}).", path.display()).into()
         };
         let mut file = match OpenOptions::new()
             .read(true)
@@ -140,7 +140,7 @@ impl Settings {
     pub fn port(&self, explicit: Option<u16>) -> Result<u16, Error> {
         let port = explicit.unwrap_or(self.port);
         if port != 0 && port < 1024 {
-            return Err("the port must be 1024 or higher".into());
+            return Err("The port must be 1024 or higher.".into());
         }
         Ok(port)
     }
@@ -179,13 +179,13 @@ impl<'de> Visitor<'de> for OnceEach {
     }
 }
 
-pub fn config_path(profile: &Path, validation: bool) -> PathBuf {
-    if validation || default_data_dir().as_deref() != Some(profile) {
-        return profile.join("runtime.json");
+pub fn config_path(data_dir: &Path, validation: bool) -> PathBuf {
+    if validation || default_data_dir().as_deref() != Some(data_dir) {
+        return data_dir.join("runtime.json");
     }
     folders::config_home()
         .map(|root| root.join("reviewq/runtime.json"))
-        .unwrap_or_else(|| profile.join("runtime.json"))
+        .unwrap_or_else(|| data_dir.join("runtime.json"))
 }
 
 /// The installed service's start door: the loopback port a Start click connects to while

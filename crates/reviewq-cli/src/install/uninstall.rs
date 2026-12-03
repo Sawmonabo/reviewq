@@ -81,7 +81,7 @@ pub(crate) async fn start_job(paths: &Folders, delete_data: bool) -> Result<(), 
     let store = record
         .store_id
         .filter(|_| record.active.is_some())
-        .ok_or_else(|| refused("ReviewQ is not installed for this profile."))?;
+        .ok_or_else(|| refused("ReviewQ is not installed for this data directory."))?;
     let job = format!("{}.service", service::UNINSTALL_JOB);
     if systemd::unit_state(&job).await?.1 {
         return Err(refused("An uninstall is already running."));
@@ -238,7 +238,9 @@ async fn remove(paths: &Folders, options: &Options) -> Result<Vec<Left>, Failure
         .clone()
         .ok_or("Missing installed store identity.")?;
     if probe(paths).await?.as_deref() != Some(expected.as_str()) {
-        return Err("The installed profile's retained store is missing or changed.".into());
+        return Err(
+            "The retained store in the installed data directory is missing or changed.".into(),
+        );
     }
     let kept_hooks = retire_agents(paths, &contexts, Some(&active)).await?;
     super::bridge::remove(paths)?;
@@ -432,7 +434,8 @@ async fn retire_windows_if_removed(paths: &Folders) {
 /// release folder, which needs nothing but the install record.
 fn report_identity_kept(error: &Failure) {
     eprintln!(
-        "ReviewQ could not finish removing its Windows notification identity Personal.ReviewQ: {error} The next ReviewQ install reuses it. To try the removal again, run `<release folder>/bin/reviewq uninstall`."
+        "ReviewQ could not finish removing its Windows notification identity Personal.ReviewQ. {} The next ReviewQ install reuses it. To try the removal again, run `<release folder>/bin/reviewq uninstall`.",
+        with_full_stop(&error.to_string())
     );
 }
 

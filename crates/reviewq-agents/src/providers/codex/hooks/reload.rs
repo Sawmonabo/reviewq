@@ -262,7 +262,7 @@ mod tests {
     #[test]
     fn only_a_thread_scoped_listing_reads_as_live() {
         let file = Path::new("/home/u/.codex/hooks.json");
-        let ours = "'/home/u/.local/bin/reviewq' --profile '/p' internal codex-hook || :";
+        let ours = "'/home/u/.local/bin/reviewq' --data-dir '/p' internal codex-hook || :";
         let hooks = |trust: &str| {
             let listed: Listed = serde_json::from_value(json!({"data": [{"cwd": "/", "hooks": [{
                 "key": "k", "sourcePath": file, "source": "user", "handlerType": "command",

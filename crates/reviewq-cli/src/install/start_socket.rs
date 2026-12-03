@@ -12,6 +12,7 @@ use reviewq_core::providers::agents::installer::files::{
 use reviewq_daemon::runtime_settings;
 use reviewq_platform::systemd;
 use reviewq_utils::fs::write_atomic;
+use reviewq_utils::text::with_full_stop;
 
 use super::{Failure, files, folders::Folders, unit};
 use crate::service;
@@ -21,7 +22,8 @@ use crate::service;
 /// this template for the older release, so `start-door` must keep working the same in every one.
 const MARKER: &str = "# ReviewQ start door. ReviewQ rewrites this file; edits are lost.";
 
-/// Each door file's path with the bytes the current `runtime.json` and profile want there.
+/// Each door file's path with the bytes the current `runtime.json` and data directory want
+/// there.
 fn wanted(paths: &Folders) -> Result<[(&Path, Vec<u8>); 2], Failure> {
     let port = runtime_settings::Settings::load(&paths.data_dir, false)?.port;
     let start = runtime_settings::start_port(port)
@@ -118,7 +120,10 @@ pub(super) async fn open() {
 
 /// Says that the door is shut until the next start, whose repair tries again.
 pub(super) fn report_shut(error: &Failure) {
-    eprintln!("ReviewQ's Start button will not work until its next start: {error}");
+    eprintln!(
+        "ReviewQ's Start button will not work until its next start. {}",
+        with_full_stop(&error.to_string())
+    );
 }
 
 /// Stops and disables the start door before its files are removed.
@@ -193,6 +198,9 @@ pub(crate) async fn repair_after_start(paths: Folders) {
         }
     };
     if let Err(error) = repaired.await {
-        eprintln!("ReviewQ could not repair its start door: {error}");
+        eprintln!(
+            "ReviewQ could not repair its start door. {}",
+            with_full_stop(&error.to_string())
+        );
     }
 }

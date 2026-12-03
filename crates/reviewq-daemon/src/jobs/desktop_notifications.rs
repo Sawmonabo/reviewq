@@ -11,13 +11,14 @@ use reviewq_core::Error;
 use reviewq_core::notifications::{DESKTOP, DesktopClaim, DesktopFallback, DesktopReason};
 use reviewq_platform::desktop::{DesktopOutcome, windows::WindowsDesktop};
 use reviewq_platform::folders::find_executable;
+use reviewq_utils::text::with_full_stop;
 
 use crate::http::desktop_channel::{BrowserDesktop, BrowserOffer};
 
 struct Desktop {
     store: Arc<Core>,
     browser: BrowserDesktop,
-    native: Option<DesktopFallback>,
+    fallback: Option<DesktopFallback>,
 }
 
 impl Desktop {
@@ -49,8 +50,8 @@ impl Desktop {
         {
             return Ok(result);
         }
-        match &self.native {
-            Some(native) => Ok(native.send(&current).await),
+        match &self.fallback {
+            Some(fallback) => Ok(fallback.send(&current).await),
             None => Ok(DesktopOutcome::NotStarted(
                 DesktopReason::ClientUnavailable.as_str(),
             )),
@@ -66,7 +67,7 @@ pub(super) fn prepare(
     browser: BrowserDesktop,
     windows: Result<Option<WindowsDesktop>, crate::Error>,
 ) -> impl Future<Output = ()> + Send + 'static {
-    let native = match windows {
+    let fallback = match windows {
         Ok(Some(windows)) => DesktopFallback::windows(address, windows),
         Ok(None) => {
             let executable = find_executable("notify-send")
@@ -74,14 +75,17 @@ pub(super) fn prepare(
             DesktopFallback::linux(address, executable)
         }
         Err(error) => {
-            eprintln!("ReviewQ native notification fallback unavailable ({error}).");
+            eprintln!(
+                "ReviewQ notification fallback unavailable. {}",
+                with_full_stop(&error.to_string())
+            );
             None
         }
     };
     let notifier = Desktop {
         store: store.clone(),
         browser,
-        native,
+        fallback,
     };
     let mut commits = store.subscribe(&[DESKTOP]);
     async move {

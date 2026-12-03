@@ -20,7 +20,7 @@ type Failure = Box<dyn std::error::Error + Send + Sync>;
 /// An isolated service to act on in place of the data directory's.
 #[derive(Args)]
 pub(crate) struct Scope {
-    #[arg(long, global = true, conflicts_with = "profile")]
+    #[arg(long, global = true, conflicts_with = "data_dir")]
     runtime_root: Option<PathBuf>,
     #[arg(long, global = true, requires = "runtime_root")]
     port: Option<u16>,
@@ -60,11 +60,11 @@ impl From<Intent> for dto::Intent {
 }
 
 pub(crate) async fn execute(
-    profile: Option<PathBuf>,
+    named: Option<PathBuf>,
     scope: Scope,
     command: Action,
 ) -> Result<(), Failure> {
-    let context = connect(profile, scope).await?;
+    let context = connect(named, scope).await?;
     let (route, body) = match command {
         Action::Declare {
             intent,
@@ -107,7 +107,7 @@ pub(crate) async fn execute(
 
 /// Connects to the active service as the registered lead of the agent session this process
 /// runs in, which the first agent that finds its session names.
-async fn connect(profile: Option<PathBuf>, scope: Scope) -> Result<Context, Failure> {
+async fn connect(named: Option<PathBuf>, scope: Scope) -> Result<Context, Failure> {
     let claim = current_session()?;
     if scope
         .runtime_root
@@ -116,8 +116,8 @@ async fn connect(profile: Option<PathBuf>, scope: Scope) -> Result<Context, Fail
     {
         return Err("The isolated runtime root must be absolute.".into());
     }
-    let profile = data_dir(scope.runtime_root.or(profile))?;
-    Context::connect(&profile, scope.port, claim).await
+    let data_dir = data_dir(scope.runtime_root.or(named))?;
+    Context::connect(&data_dir, scope.port, claim).await
 }
 
 /// The session the first agent in list order finds this process running in. When none does,

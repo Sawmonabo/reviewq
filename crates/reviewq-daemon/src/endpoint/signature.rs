@@ -9,14 +9,14 @@ use hmac::{Hmac, KeyInit, Mac};
 use reviewq_core::Error;
 use sha2::{Digest, Sha256};
 
-use super::ServiceEndpoint;
+use super::ControlEndpoint;
 
 pub(crate) const MAX_CONTROL_AGE: u64 = 15;
 pub(crate) const INSTANCE: &str = "x-reviewq-instance";
 const NONCE: &str = "x-reviewq-nonce";
 const ISSUED: &str = "x-reviewq-issued";
 const PROOF: &str = "x-reviewq-control";
-pub(crate) const BRIDGE: &str = "x-reviewq-native-bridge";
+pub(crate) const BRIDGE: &str = "x-reviewq-bridge";
 
 type HmacSha256 = Hmac<Sha256>;
 
@@ -28,7 +28,7 @@ pub struct ControlRequest<'a> {
     issued: u64,
 }
 
-impl ServiceEndpoint {
+impl ControlEndpoint {
     pub fn sign<'a>(
         &self,
         method: &'a str,

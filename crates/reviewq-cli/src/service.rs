@@ -1,10 +1,11 @@
 use std::time::Duration;
 
-use reviewq_daemon::endpoint::{ServiceIdentity, read_endpoint_with_build};
+use reviewq_daemon::endpoint::{ControlEndpoint, ServiceIdentity, read_endpoint_with_build};
 use reviewq_daemon::runtime_settings;
 use reviewq_platform::desktop::{DesktopOutcome, notify_send_arguments};
 use reviewq_platform::folders::find_executable;
 use reviewq_platform::{process::run_command, systemd};
+use reviewq_utils::text::with_full_stop;
 use tokio::process::Command;
 
 use crate::install::{self, Failure, folders::Folders, unit};
@@ -49,7 +50,8 @@ pub(crate) async fn ready(
             && pid != 0
             && std::fs::read_link(format!("/proc/{pid}/exe"))
                 .is_ok_and(|running| running == executable)
-            && let Ok(endpoint) = read_endpoint_with_build(&paths.data_dir, digest)
+            && let Ok(endpoint) =
+                read_endpoint_with_build::<ControlEndpoint>(&paths.data_dir, digest)
         {
             let status = client::signed(&client, &endpoint, "GET", "/api/v1/status", b"");
             if let Ok(Ok(bytes)) = tokio::time::timeout_at(deadline, status).await {
@@ -99,7 +101,10 @@ async fn ensure_running(
 ) -> Result<(), Failure> {
     runtime_settings::Settings::load(&paths.data_dir, false)?;
     if let Err(error) = install::start_socket::repair(paths).await {
-        eprintln!("ReviewQ's Start button may not work: {error}");
+        eprintln!(
+            "ReviewQ's Start button may not work. {}",
+            with_full_stop(&error.to_string())
+        );
     }
     if !state().await?.1 {
         // The user manager logs why a start failed, and `reviewq logs` shows it.
@@ -111,12 +116,9 @@ async fn ensure_running(
     Ok(())
 }
 
-pub(crate) async fn open(
-    profile: Option<std::path::PathBuf>,
-    options: Open,
-) -> Result<(), Failure> {
-    let installed_lookup = profile.is_none();
-    let profile = install::folders::data_dir(profile)?;
+pub(crate) async fn open(named: Option<std::path::PathBuf>, options: Open) -> Result<(), Failure> {
+    let installed_lookup = named.is_none();
+    let data_dir = install::folders::data_dir(named)?;
     if installed_lookup {
         let paths = Folders::resolve()?;
         if let Some(record) = install::journal::installed(&paths)? {
@@ -130,7 +132,7 @@ pub(crate) async fn open(
             ensure_running(&paths, &current).await?;
         }
     }
-    client::open(&profile, options).await
+    client::open(&data_dir, options).await
 }
 
 pub(crate) async fn logs() -> Result<(), Failure> {
@@ -149,7 +151,8 @@ pub(crate) async fn notify() -> Result<(), Failure> {
         && let Some(windows) = release.windows_sender()?
     {
         let identity = ready(&paths, &release.binary, StartupCheck::Operational).await?;
-        let endpoint = read_endpoint_with_build(&paths.data_dir, &identity.build_digest)?;
+        let endpoint =
+            read_endpoint_with_build::<ControlEndpoint>(&paths.data_dir, &identity.build_digest)?;
         match windows.test(endpoint.browser()).await {
             DesktopOutcome::Delivered => {
                 println!("The Windows desktop notification service accepted the test.");

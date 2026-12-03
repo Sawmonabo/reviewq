@@ -23,7 +23,7 @@ const FETCH_SITE: &str = "sec-fetch-site";
 const CSRF: &str = "x-reviewq-csrf";
 
 /// A request that carries the bridge credential and a JSON body, checked from its headers
-/// alone. Every native bridge route takes it ahead of its body, so the body of a request
+/// alone. Every bridge route takes it ahead of its body, so the body of a request
 /// without the credential, or of another content type, is never read, and decodes that body
 /// with `command`.
 pub(super) struct Bridge {
@@ -80,11 +80,11 @@ pub(crate) struct Auth {
 
 impl Auth {
     pub(crate) fn new(endpoint: ServiceEndpoint) -> Result<Self, Error> {
-        let browser_host = endpoint.browser().to_string();
+        let browser_host = endpoint.control().browser().to_string();
         Ok(Self {
             origin: format!("http://{browser_host}"),
             browser_host,
-            hosts: endpoint.hosts(),
+            hosts: endpoint.control().hosts(),
             endpoint,
             csrf: random()?,
             nonces: Mutex::default(),
@@ -136,7 +136,10 @@ impl Auth {
         headers: &HeaderMap,
         bytes: &[u8],
     ) -> Result<ControlRequest<'a>, Error> {
-        let request = self.endpoint.verify_request(method, url, headers, bytes)?;
+        let request = self
+            .endpoint
+            .control()
+            .verify_request(method, url, headers, bytes)?;
         let mut nonces = self.nonces.lock().map_err(|_| Error::Internal)?;
         let now = Instant::now();
         nonces.retain(|_, deadline| *deadline > now);
@@ -243,6 +246,7 @@ pub(super) fn signed(
     entry
         .auth
         .endpoint
+        .control()
         .response_proof(proof, status.as_u16(), &mut headers, &body)?;
     Ok((status, headers, body).into_response())
 }
@@ -263,10 +267,9 @@ mod tests {
             ServiceIdentity {
                 build_digest: String::new(),
                 executable_file: String::new(),
-                profile_id: String::new(),
+                data_dir_id: String::new(),
                 store_id: String::new(),
                 store_application_id: 0,
-                store_schema: 0,
             },
         )
         .unwrap();

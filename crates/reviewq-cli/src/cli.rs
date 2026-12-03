@@ -26,11 +26,11 @@ type Failure = Box<dyn std::error::Error + Send + Sync>;
 #[command(
     name = "reviewq",
     version,
-    about = "Work with registered reviews and their native conversations"
+    about = "Work with registered reviews and their conversations"
 )]
 pub(crate) struct CommandLine {
     #[arg(long, global = true)]
-    pub(crate) profile: Option<PathBuf>,
+    pub(crate) data_dir: Option<PathBuf>,
     #[command(subcommand)]
     pub(crate) command: Option<Command>,
 }

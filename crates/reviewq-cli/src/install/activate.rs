@@ -10,7 +10,7 @@ use data_encoding::HEXLOWER;
 use reviewq_core::Core;
 use reviewq_core::providers::agents::commands::DaemonClient;
 use reviewq_core::providers::agents::installer::files::{conflict, exists};
-use reviewq_daemon::endpoint::{ServiceIdentity, read_endpoint_with_build};
+use reviewq_daemon::endpoint::{ServiceEndpoint, ServiceIdentity, read_endpoint_with_build};
 use reviewq_daemon::runtime_settings;
 use reviewq_platform::desktop::windows::WindowsDesktop;
 use reviewq_platform::systemd;
@@ -133,7 +133,8 @@ pub(crate) async fn install(bundle_path: &Path) -> Result<(), Failure> {
                 // folder as it is now and says so, and later checks follow that store.
                 if old.is_some() {
                     return Err(
-                        "The installed profile's retained store is missing or changed.".into(),
+                        "The retained store in the installed data directory is missing or changed."
+                            .into(),
                     );
                 }
                 let folder = paths.data_dir.display();
@@ -207,7 +208,9 @@ pub(crate) async fn install(bundle_path: &Path) -> Result<(), Failure> {
                 .await
                 {
                     return Err(format!(
-                        "{error} Restoring the previous release also failed: {restore} Run the same install again to retry."
+                        "{} Restoring the previous release also failed. {} Run the same install again to retry.",
+                        with_full_stop(&error.to_string()),
+                        with_full_stop(&restore.to_string())
                     )
                     .into());
                 }
@@ -216,7 +219,11 @@ pub(crate) async fn install(bundle_path: &Path) -> Result<(), Failure> {
                     service::ready(&paths, &previous.binary, StartupCheck::Operational).await?;
                 }
                 let preserved = retention.restore(&paths, previous, &next, &mut record.known)
-                    .map_err(|cleanup| format!("{error} ReviewQ restored the previous release, but candidate cleanup was interrupted: {cleanup}"))?;
+                    .map_err(|cleanup| format!(
+                        "{} ReviewQ restored the previous release, but candidate cleanup was interrupted. {}",
+                        with_full_stop(&error.to_string()),
+                        with_full_stop(&cleanup.to_string())
+                    ))?;
                 super::journal::save(&paths, &record)?;
                 report_preserved(preserved);
                 let running = if pending.was_running {
@@ -224,9 +231,11 @@ pub(crate) async fn install(bundle_path: &Path) -> Result<(), Failure> {
                 } else {
                     ""
                 };
-                return Err(
-                    format!("{error} ReviewQ restored the previous release{running}.").into(),
-                );
+                return Err(format!(
+                    "{} ReviewQ restored the previous release{running}.",
+                    with_full_stop(&error.to_string())
+                )
+                .into());
             }
             return Err(error);
         }
@@ -236,7 +245,9 @@ pub(crate) async fn install(bundle_path: &Path) -> Result<(), Failure> {
     if active.store_id != identity.store_id {
         return Err("A different store started after installation was committed.".into());
     }
-    let endpoint = read_endpoint_with_build(&paths.data_dir, &identity.build_digest)?;
+    // The whole descriptor: the agents' steps after the start post through the bridge.
+    let endpoint: ServiceEndpoint =
+        read_endpoint_with_build(&paths.data_dir, &identity.build_digest)?;
     let preserved = retention
         .finish(&paths, &next, &mut record.known)
         .map_err(|error| {
@@ -248,10 +259,10 @@ pub(crate) async fn install(bundle_path: &Path) -> Result<(), Failure> {
         "ReviewQ {}\nBundle {}\nDashboard http://{}/\nRuntime configuration {}",
         bundle.manifest.version,
         next.id,
-        endpoint.browser(),
+        endpoint.control().browser(),
         runtime_settings::config_path(&paths.data_dir, false).display(),
     );
-    let mcp_url = endpoint.mcp_url();
+    let mcp_url = endpoint.control().mcp_url();
     let daemon: Arc<dyn DaemonClient> = Arc::new(client::Daemon(endpoint));
     let closing = agents::after_start(&mut contexts, &next, &mcp_url, &daemon).await;
     if next.windows.is_none() && WindowsDesktop::unreachable() {
@@ -425,13 +436,13 @@ fn verified_unit(
     Err("The previous service unit no longer matches its installation.".into())
 }
 
-/// The identity of the stopped profile's store, which must be one this build opens. `None`
-/// when the profile has no store.
+/// The identity of the stopped data directory's store, which must be one this build opens.
+/// `None` when the data directory has no store.
 pub(super) async fn probe(paths: &Folders) -> Result<Option<String>, Failure> {
     stored(paths, true).await
 }
 
-/// The identity of the stopped profile's store. `supported` also requires it to be one this
+/// The identity of the stopped data directory's store. `supported` also requires it to be one this
 /// build opens; without it the store may be another build's, known only by its identity.
 async fn stored(paths: &Folders, supported: bool) -> Result<Option<String>, Failure> {
     let database = paths.data_dir.join("reviewq.sqlite3");

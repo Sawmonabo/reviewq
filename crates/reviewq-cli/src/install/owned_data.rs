@@ -76,7 +76,7 @@ pub(crate) struct Folders {
 }
 
 impl Folders {
-    /// The installed profile's folders.
+    /// The installed data directory's folders.
     pub(crate) fn installed(paths: &folders::Folders) -> Self {
         Self {
             data: paths.data_dir.clone(),
@@ -86,12 +86,12 @@ impl Folders {
         }
     }
 
-    /// The folders of a profile other than the installed one, which keeps its runtime
+    /// The folders of a data directory other than the installed one, which keeps its runtime
     /// settings beside its data and has no install state.
-    pub(crate) fn profile(profile: &Path) -> Self {
+    pub(crate) fn other(data_dir: &Path) -> Self {
         Self {
-            data: profile.to_path_buf(),
-            config: profile.to_path_buf(),
+            data: data_dir.to_path_buf(),
+            config: data_dir.to_path_buf(),
             state: None,
             lock: None,
         }

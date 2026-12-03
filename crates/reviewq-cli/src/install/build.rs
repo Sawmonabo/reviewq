@@ -242,7 +242,7 @@ fn check_web(web: &Path, names: &Regex) -> Result<(), Failure> {
         .count()
         != 1
     {
-        return Err(r#"stopped.html must contain data-installed="off" exactly once"#.into());
+        return Err(r#"stopped.html must contain data-installed="off" exactly once."#.into());
     }
     // The service fills this one element with the provider lists, and serves the page without
     // them when it finds none or more than one.
@@ -251,7 +251,9 @@ fn check_web(web: &Path, names: &Regex) -> Result<(), Failure> {
         .count()
         != 1
     {
-        return Err("index.html must contain the empty provider-lists element exactly once".into());
+        return Err(
+            "index.html must contain the empty provider-lists element exactly once.".into(),
+        );
     }
     for path in inventory.iter().filter(|path| path.ends_with(".js")) {
         let code = fs::read_to_string(web.join(path))?;

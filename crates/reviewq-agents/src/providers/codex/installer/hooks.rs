@@ -95,7 +95,7 @@ pub(super) enum Reconciled {
 ///
 /// The record repairs itself from `hooks.json`. When it is missing or cannot be read, as
 /// after a release that wrote another shape, ReviewQ's entries are the ones that run its
-/// launcher for this profile: all but the wanted ones are removed by that, under whichever
+/// launcher for this data directory: all but the wanted ones are removed by that, under whichever
 /// event, and the record starts over. A wanted entry that is recorded but gone is added
 /// again, and one that is there but not recorded is taken as ReviewQ's own.
 ///
@@ -328,7 +328,7 @@ pub(crate) fn trust_record(
     (read, note)
 }
 
-/// The installed launcher running `internal codex-hook` for the installed profile. `|| :`
+/// The installed launcher running `internal codex-hook` for the installed data directory. `|| :`
 /// keeps a missing or older launcher from exiting 2, which Codex reads as a block; stdout
 /// stays the hook's answer.
 pub(super) fn command(cx: &InstallContext) -> Result<String, InstallFailure> {
@@ -336,11 +336,11 @@ pub(super) fn command(cx: &InstallContext) -> Result<String, InstallFailure> {
 }
 
 /// How every hook command of this installation starts, in any release: the installed
-/// launcher running an internal command for the installed profile. The Codex plugin's header
+/// launcher running an internal command for the installed data directory. The Codex plugin's header
 /// helper starts the same way.
 pub(super) fn own_prefix(cx: &InstallContext) -> Result<String, InstallFailure> {
     Ok(format!(
-        "{} --profile {} internal ",
+        "{} --data-dir {} internal ",
         shell_path(&cx.launcher)?,
         shell_path(&cx.data_dir)?,
     ))
@@ -443,7 +443,7 @@ mod tests {
         let codex_home = home.join("codex home's");
         fs::create_dir(&codex_home)?;
         let paths = InstallContext {
-            data_dir: home.join("profile"),
+            data_dir: home.join("data"),
             launcher: home.join("reviewq dir's/reviewq"),
             state: home.join("state"),
             config: home.join("config"),

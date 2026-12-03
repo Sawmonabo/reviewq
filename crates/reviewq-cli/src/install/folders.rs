@@ -225,12 +225,22 @@ impl Folders {
     }
 }
 
-/// The data directory `override_path` names, or the installed one.
-pub(crate) fn data_dir(override_path: Option<PathBuf>) -> Result<PathBuf, Failure> {
-    if let Some(path) = override_path {
+/// The data directory `named`, or the installed one.
+pub(crate) fn data_dir(named: Option<PathBuf>) -> Result<PathBuf, Failure> {
+    if let Some(path) = named {
         return Ok(path);
     }
-    Ok(default_data_dir().ok_or("cannot resolve a private profile")?)
+    if let Some(path) = default_data_dir() {
+        return Ok(path);
+    }
+    // With no absolute `XDG_DATA_HOME`, the data home is under `HOME`, which is then unset or
+    // relative; the sentences are the installer's for the same `HOME`.
+    match folders::home() {
+        None => Err("HOME is not set.".into()),
+        Some(home) => {
+            Err(format!("Expected a canonical absolute path at {}.", home.display()).into())
+        }
+    }
 }
 
 pub(super) fn link(path: &Path, target: &Path, replace: bool) -> Result<(), Failure> {

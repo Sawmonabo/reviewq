@@ -38,7 +38,7 @@ const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'unsafe-inli
 pub(crate) struct Chromium {
     executable: Option<PathBuf>,
     web: PathBuf,
-    profile: PathBuf,
+    data_dir: PathBuf,
     font: Mutex<Option<(ReportHash, Instant)>>,
     disk: Arc<super::disk::Disk>,
 }
@@ -47,16 +47,16 @@ impl Chromium {
     pub(crate) fn open(
         executable: Option<PathBuf>,
         web: PathBuf,
-        profile: PathBuf,
+        data_dir: PathBuf,
     ) -> Option<Self> {
-        reclaim_jobs(&profile);
+        reclaim_jobs(&data_dir);
         let executable =
             executable.filter(|_| web.join(&PAGE[1..]).is_file() && web.join("assets").is_dir());
-        let disk = Arc::new(super::disk::Disk::open(&profile, executable.is_some())?);
+        let disk = Arc::new(super::disk::Disk::open(&data_dir, executable.is_some())?);
         Some(Self {
             executable,
             web,
-            profile,
+            data_dir,
             font: Mutex::new(None),
             disk,
         })
@@ -112,7 +112,7 @@ impl Chromium {
 
     async fn produce(&self, source: String) -> Result<DrawingOutput, Error> {
         let executable = self.executable.as_ref().ok_or(Error::Unavailable)?;
-        let jobs = super::disk::private_directory(self.profile.join(JOBS), true)
+        let jobs = super::disk::private_directory(self.data_dir.join(JOBS), true)
             .ok_or(Error::Unavailable)?;
         let profile = tempfile::Builder::new()
             .prefix("render-")
@@ -258,8 +258,8 @@ impl Output {
     }
 }
 
-fn reclaim_jobs(profile: &Path) {
-    let Some(jobs) = super::disk::private_directory(profile.join(JOBS), false) else {
+fn reclaim_jobs(data_dir: &Path) {
+    let Some(jobs) = super::disk::private_directory(data_dir.join(JOBS), false) else {
         return;
     };
     let Ok(items) = fs::read_dir(&jobs) else {

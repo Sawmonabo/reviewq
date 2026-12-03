@@ -383,7 +383,7 @@ mod tests {
     #[test]
     fn sorts_only_reviewqs_user_hooks() {
         let file = Path::new("/home/u/.codex/hooks.json");
-        let ours = "'/home/u/.local/bin/reviewq' --profile '/p' internal codex-hook || :";
+        let ours = "'/home/u/.local/bin/reviewq' --data-dir '/p' internal codex-hook || :";
         let hook = |key: &str, command: &str, source: &str, managed: bool, trust: &str| {
             serde_json::from_value::<Hook>(json!({
                 "key": key, "eventName": "stop", "matcher": null,

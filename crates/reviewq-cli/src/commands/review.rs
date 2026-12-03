@@ -5,6 +5,7 @@ use std::path::Path;
 use clap::ValueEnum;
 use reviewq_protocol::api::decisions as dto;
 use reviewq_protocol::ids::{GitSha, SubmissionId};
+use reviewq_utils::text::with_full_stop;
 
 use crate::client;
 
@@ -29,7 +30,7 @@ impl From<Disposition> for dto::Disposition {
 }
 
 pub(crate) async fn review(
-    profile: &Path,
+    data_dir: &Path,
     target: String,
     sha: GitSha,
     disposition: Disposition,
@@ -46,7 +47,13 @@ pub(crate) async fn review(
         submission_id: SubmissionId::new(submission.as_str())
             .map_err(|_| "Invalid submission ID.")?,
     })?;
-    client::request(profile, "/api/v1/control/review", &body, 8192)
+    client::request(data_dir, "/api/v1/control/review", &body, 8192)
         .await
-        .map_err(|error| format!("{error}. Decision submission ID {submission}.").into())
+        .map_err(|error| {
+            format!(
+                "{} Decision submission ID {submission}.",
+                with_full_stop(&error.to_string())
+            )
+            .into()
+        })
 }

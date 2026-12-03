@@ -46,9 +46,6 @@ pub mod runtime_settings;
 mod startup;
 mod system;
 
-/// The store format number that the release record and `reviewq status` carry.
-const STORE_FORMAT: i64 = 2;
-
 /// Why the service could not start or stopped with an error: a sentence `reviewq` prints.
 pub type Error = Box<dyn std::error::Error + Send + Sync>;
 
@@ -94,7 +91,7 @@ pub async fn run(options: Options) -> Result<(), Error> {
     } = options;
     let (v4, v6) = http::listener::listeners(port, &port_hint)?;
     let browser = v4.local_addr()?;
-    let native = v6
+    let bridge_address = v6
         .as_ref()
         .map(TcpListener::local_addr)
         .transpose()?
@@ -160,14 +157,13 @@ pub async fn run(options: Options) -> Result<(), Error> {
     installation.check_store(&store_id)?;
     let endpoint = ServiceEndpoint::new(
         browser,
-        native,
+        bridge_address,
         ServiceIdentity {
             build_digest,
             executable_file: executable_file()?,
-            profile_id: data_dir_id(&data_dir),
+            data_dir_id: data_dir_id(&data_dir),
             store_id: store_id.clone(),
             store_application_id: identity.application_id,
-            store_schema: STORE_FORMAT,
         },
     )?;
     let network = Arc::new(HttpClient::new()?);
@@ -196,7 +192,10 @@ pub async fn run(options: Options) -> Result<(), Error> {
     )?;
     // One dispatcher for every agent tool call: `/mcp` and an agent's managing route share its
     // places.
-    let dispatcher = Arc::new(Dispatcher::new(Core::clone(&store), endpoint.browser()));
+    let dispatcher = Arc::new(Dispatcher::new(
+        Core::clone(&store),
+        endpoint.control().browser(),
+    ));
     let tools: Weak<dyn ToolDispatch> = Arc::<Dispatcher>::downgrade(&dispatcher);
     // The registry holds every listed agent, in the list's order, each built from what it
     // found here; an agent this installation lacks is registered absent. No agent keeps core
@@ -311,7 +310,7 @@ pub async fn run(options: Options) -> Result<(), Error> {
                 }),
                 repairs: installed.then(|| Repairs {
                     installation: installation.clone(),
-                    mcp_url: endpoint.mcp_url(),
+                    mcp_url: endpoint.control().mcp_url(),
                     commands: repair_commands,
                     hook_trusts,
                 }),

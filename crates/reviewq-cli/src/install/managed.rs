@@ -25,10 +25,12 @@ pub(crate) struct Managed {
 }
 
 impl Managed {
-    pub(crate) async fn verify(profile: &Path, digest: &str) -> Result<Self, Failure> {
+    pub(crate) async fn verify(data_dir: &Path, digest: &str) -> Result<Self, Failure> {
         let paths = Folders::resolve()?;
-        if paths.data_dir != profile {
-            return Err("The managed service profile does not match the installation.".into());
+        if paths.data_dir != data_dir {
+            return Err(
+                "The managed service's data directory does not match the installation.".into(),
+            );
         }
         let record = load(&paths)?;
         if record.state() == InstallState::Removing {
@@ -55,7 +57,9 @@ impl Managed {
             .or(record.store_id);
         if (pending.is_none() || expected_store.is_some()) && probe(&paths).await? != expected_store
         {
-            return Err("The retained store does not match the installed ReviewQ profile.".into());
+            return Err(
+                "The retained store does not match the installed ReviewQ data directory.".into(),
+            );
         }
         Ok(Self {
             folders: owned_data::Folders::installed(&paths),
@@ -186,15 +190,15 @@ pub(crate) struct Unmanaged {
 }
 
 impl Unmanaged {
-    /// A run on `profile`. Its data is the installation's when it runs on the installed
-    /// profile outside validation.
-    pub(crate) fn new(profile: &Path, validation: bool) -> Self {
+    /// A run on `data_dir`. Its data is the installation's when it runs on the installed
+    /// data directory outside validation.
+    pub(crate) fn new(data_dir: &Path, validation: bool) -> Self {
         let folders = match Folders::resolve()
             .ok()
-            .filter(|paths| !validation && paths.data_dir == profile)
+            .filter(|paths| !validation && paths.data_dir == data_dir)
         {
             Some(paths) => owned_data::Folders::installed(&paths),
-            None => owned_data::Folders::profile(profile),
+            None => owned_data::Folders::other(data_dir),
         };
         Self {
             validation,
