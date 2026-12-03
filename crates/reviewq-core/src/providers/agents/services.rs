@@ -5,8 +5,9 @@ use std::sync::Arc;
 
 use futures_util::future::BoxFuture;
 use reviewq_protocol::ids::{SessionKey, TurnId};
+use reviewq_store::WriteTransaction;
+use rusqlite::Transaction;
 
-use crate::Result;
 use crate::actor::Actor;
 use crate::events::Snapshot;
 use crate::providers::agents::identity::SessionTarget;
@@ -18,6 +19,7 @@ use crate::sessions::{
     LeaseOutcome, LeaseSend, PresenceEvent, PresenceReply, PresenceReport, ProvenSubagent,
     TurnResult,
 };
+use crate::{Core, Result};
 
 /// The handles an agent may call back.
 #[derive(Clone)]
@@ -26,6 +28,35 @@ pub struct AgentServices {
     pub presence: Arc<dyn Presence>,
     pub polling: Arc<dyn Polling>,
     pub questions: Arc<dyn QuestionCallbacks>,
+    pub store: AgentStore,
+}
+
+/// The store's ordinary read and write, handed to an agent for the rows of its own tables.
+#[derive(Clone)]
+pub struct AgentStore(Core);
+
+impl AgentStore {
+    pub fn new(core: &Core) -> Self {
+        Self(core.clone())
+    }
+
+    /// One read in the store's read transaction.
+    pub async fn read<T, F>(&self, f: F) -> Result<T>
+    where
+        T: Send + 'static,
+        F: FnOnce(&Transaction<'_>) -> Result<T> + Send + 'static,
+    {
+        self.0.store().read(f).await
+    }
+
+    /// One write in the store's write transaction; what it changed is announced after commit.
+    pub async fn write<T, F>(&self, f: F) -> Result<T>
+    where
+        T: Send + 'static,
+        F: FnOnce(&mut WriteTransaction<'_>) -> Result<T> + Send + 'static,
+    {
+        self.0.store().write(f).await
+    }
 }
 
 /// Sessions an agent's own routes report: launches waiting to be claimed and subagents.
