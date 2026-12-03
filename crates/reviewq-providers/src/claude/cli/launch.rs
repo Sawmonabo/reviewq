@@ -2,6 +2,7 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use futures_util::future::BoxFuture;
+use reviewq_agents::providers::claude::transcript::locate::verified_claude_source;
 use reviewq_core::Error;
 use reviewq_core::launch::{
     ClaudeLaunchLocator, Invocation, LaunchInput, LaunchProgress, NativeLaunchResult,
@@ -17,7 +18,6 @@ use tokio::io::AsyncReadExt;
 use super::super::jobs::claude_launch_job;
 use super::super::validate_id;
 use super::ClaudeCli;
-use crate::history::verified_claude_source;
 
 const ACK_LIMIT: u64 = 32 * 1024;
 

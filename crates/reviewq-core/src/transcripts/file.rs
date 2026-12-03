@@ -24,8 +24,8 @@ use super::session::TranscriptSession;
 use super::source::{FilePosition, Head, Position, SourceAnchor};
 use super::{Core, document};
 use crate::Error;
-use crate::hosts::identity::HostProvider;
 use crate::providers::agents::transcript::TranscriptFormat;
+use crate::sessions::identity::HostProvider;
 
 pub mod content;
 pub mod documents;
@@ -91,6 +91,11 @@ impl FileTranscripts {
             large_records,
             ..Self::new(formats)
         }
+    }
+
+    /// The transcript format of `agent`.
+    pub(crate) fn format(&self, agent: HostProvider) -> &'static dyn TranscriptFormat {
+        (self.formats)(agent)
     }
 
     /// Runs `inspect` on the session's located file in one of the read slots, waiting for its

@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use futures_util::future::BoxFuture;
+use reviewq_agents::providers::claude::transcript::workflow::claude_workflow_opening;
 use reviewq_core::Error;
 use reviewq_core::providers::agents::provider::ActiveCall;
 use reviewq_core::providers::agents::services::Presence;
@@ -9,7 +10,6 @@ use reviewq_core::sessions::readiness::{NativeWorkflowProof, Readiness, Readines
 use reviewq_protocol::ids::TurnId;
 
 use super::Claude;
-use crate::history::claude_workflow_opening;
 
 pub struct ClaudeWorkflow {
     native: Arc<Claude>,

@@ -14,7 +14,7 @@ use super::source::{Bookmark, Position, SourceAnchor};
 use super::{State, Transcripts};
 use crate::Error;
 use crate::actor::Actor;
-use crate::hosts::Question;
+use crate::sessions::Question;
 
 /// A page read: from a cursor, or around one item, at most `limit` items.
 pub struct PageRequest {
@@ -177,12 +177,6 @@ impl Transcripts<'_> {
             return Err(Error::InvalidRequest);
         }
         let core = self.core;
-        let projection = Projection {
-            core,
-            run: &run,
-            session: &session,
-            display,
-        };
         let cursor = query
             .cursor
             .as_deref()
@@ -209,6 +203,13 @@ impl Transcripts<'_> {
         let lead = self
             .session(actor.clone(), run.clone(), session.clone())
             .await?;
+        let projection = Projection {
+            core,
+            format: state.files.format(lead.value.binding.identity().provider()),
+            run: &run,
+            session: &session,
+            display,
+        };
         let newer = requested_newer.or(cursor_newer).unwrap_or(false);
         let first = Position {
             ascending: newer,

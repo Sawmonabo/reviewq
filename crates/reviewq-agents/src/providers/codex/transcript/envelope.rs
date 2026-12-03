@@ -193,7 +193,7 @@ pub(super) fn read_row<R: Read>(
         _ => reader.skip_value().map_err(invalid),
     })?;
     if record_type == RecordType::ResponseItem
-        && let Some(opening) = questions::question_opening(&mut event, session)
+        && let Some(opening) = questions::parts::question_opening(&mut event, session)
     {
         return Ok(Some((opening, VisibleKind::Assistant, stamp, event.turn)));
     }
@@ -208,7 +208,7 @@ pub(super) fn read_row<R: Read>(
     let kind = match item_kind {
         ItemKind::UserMessage => VisibleKind::User,
         ItemKind::AgentMessage => {
-            questions::attach(&mut event, session, output.parts_from);
+            questions::parts::attach(&mut event, session, output.parts_from);
             event.item.final_response = event.item.phase.as_deref() == Some("final_answer")
                 && !event.item.delivered
                 && !event.item.moderated;
@@ -315,8 +315,10 @@ fn codex_item<R: Read>(
             item.moderated = reader.peek().map_err(invalid)? != ValueType::Null;
             reader.skip_value().map_err(invalid)
         }
-        "delivery" => questions::delivery(reader, &mut item),
-        "questions" => questions::inline_questions(reader).map(|details| item.questions = details),
+        "delivery" => questions::parts::delivery(reader, &mut item),
+        "questions" => {
+            questions::parts::inline_questions(reader).map(|details| item.questions = details)
+        }
         "command" | "arguments" | "query" | "changes" | "prompt" if !output.document => {
             item.argument_field = Some(name.to_owned());
             tools::body(

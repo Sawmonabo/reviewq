@@ -6,6 +6,10 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 use futures_util::future::BoxFuture;
+use reviewq_agents::providers::claude::transcript::locate::{
+    claude_lead_source, inspect_claude_lead, verified_claude_child,
+};
+use reviewq_agents::providers::claude::transcript::prompt::{claude_anchor, claude_confirm_prompt};
 use reviewq_core::Error;
 use reviewq_core::providers::agents::identity::{AgentBinding, AgentIdentity};
 use reviewq_core::providers::agents::provider::{PolledSend, SessionProof, TranscriptAnchor};
@@ -21,11 +25,6 @@ use reviewq_utils::fs::AbsolutePath;
 use tokio::sync::Semaphore;
 
 use reviewq_core::transcripts::file::Cancel;
-
-use crate::history::{
-    claude_anchor, claude_confirm_prompt, claude_lead_source, inspect_claude_lead,
-    verified_claude_child,
-};
 
 mod caller;
 mod cli;

@@ -1,10 +1,14 @@
+//! The questions Claude Code asks through its `AskUserQuestion` tool, as its tool input
+//! writes them.
+
 use std::collections::HashSet;
 
 use reviewq_core::sessions::visible;
 use reviewq_core::sessions::{Question, QuestionOption};
 use serde::Deserialize;
 
-pub(crate) const MAX_INPUT_BYTES: usize = 42 * 1024;
+/// The most bytes of a question call's input that are read.
+pub const MAX_INPUT_BYTES: usize = 42 * 1024;
 
 #[derive(Deserialize)]
 struct QuestionInput {
@@ -32,7 +36,8 @@ struct NativeOption {
     preview: Option<String>,
 }
 
-pub(crate) fn project(input: &[u8]) -> Option<Vec<Question>> {
+/// The questions of one call's input, or `None` when the input is not a valid question set.
+pub fn project(input: &[u8]) -> Option<Vec<Question>> {
     if input.len() > MAX_INPUT_BYTES {
         return None;
     }

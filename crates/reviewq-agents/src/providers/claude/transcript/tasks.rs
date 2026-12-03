@@ -1,19 +1,36 @@
+//! The task list Claude Code keeps beside a lead's transcript, one file per task.
+
 use std::fs::File;
 use std::io::Read;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 
 use reviewq_core::Error;
 use reviewq_core::providers::agents::identity::AgentBinding;
 use reviewq_core::transcripts::PlanTask;
-use reviewq_core::transcripts::file::FileSource;
+use reviewq_core::transcripts::file::{Cancel, FileSource};
 use reviewq_protocol::api::transcripts::PlanTaskStatus;
 use rustix::fs::{self, Dir, Mode, OFlags, ResolveFlags};
 use serde::Deserialize;
 
 const MAX_FILE: u64 = 16 * 1024;
 const MAX_TASKS: usize = 100;
+
+#[derive(Deserialize)]
+struct Native {
+    id: String,
+    subject: String,
+    status: Status,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Status {
+    Pending,
+    InProgress,
+    Completed,
+}
 
 pub(super) fn read(
     binding: &AgentBinding,
@@ -52,9 +69,7 @@ pub(super) fn read(
         if inspected > MAX_TASKS * 2 {
             return Err(Error::PayloadTooLarge);
         }
-        if cancel.load(Ordering::Relaxed) {
-            return Err(Error::Unavailable);
-        }
+        Cancel::check(cancel)?;
         let item = item.map_err(|_| Error::Unavailable)?;
         let Ok(name) = item.file_name().to_str() else {
             continue;
@@ -148,19 +163,4 @@ fn open_path(path: &Path) -> Result<File, Error> {
     )
     .map(File::from)
     .map_err(|_| Error::Unavailable)
-}
-
-#[derive(Deserialize)]
-struct Native {
-    id: String,
-    subject: String,
-    status: Status,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum Status {
-    Pending,
-    InProgress,
-    Completed,
 }

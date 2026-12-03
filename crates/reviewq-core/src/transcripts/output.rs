@@ -15,9 +15,10 @@ use super::content::{self, ContentReference, FileContentRef};
 use super::cursors::{self, Address, Cursor, PAGE_CURSOR, parse, parts_cursor};
 use super::page::{VisibleItem, VisibleKind, VisiblePage, VisiblePart, VisiblePartKind};
 use super::source::Position;
-use super::{State, Transcripts, questions, tools};
+use super::{State, Transcripts, questions};
 use crate::actor::Actor;
-use crate::hosts::display_message_id;
+use crate::providers::agents::transcript::TranscriptFormat;
+use crate::sessions::display_message_id;
 use crate::{Core, Error};
 
 /// Drawings the service adds to a part it sends whole, inside the page's byte budget.
@@ -44,6 +45,7 @@ pub(super) enum Trim<'a> {
 
 pub(super) struct Projection<'a> {
     pub(super) core: &'a Core,
+    pub(super) format: &'a dyn TranscriptFormat,
     pub(super) run: &'a RunId,
     pub(super) session: &'a SessionKey,
     pub(super) display: Option<&'a dyn InlineDisplay>,
@@ -89,11 +91,14 @@ impl Transcripts<'_> {
             .next
             .map(|first| parts_cursor(core, &run, &session, &reference, first))
             .transpose()?;
+        let format = state
+            .files
+            .format(source.value.binding.identity().provider());
         let parts = viewed
             .parts
             .iter()
             .map(|part| {
-                let mut projected = visible_part(core, &run, &session, part)?;
+                let mut projected = visible_part(core, format, &run, &session, part)?;
                 if let Some(display) = display {
                     display.add_part(&mut projected, &reference, part);
                 }
@@ -268,7 +273,7 @@ pub(super) fn encode_item(
                 .iter()
                 .take(part_limit)
                 .map(|part| {
-                    let mut projected = visible_part(core, run, session, part)?;
+                    let mut projected = visible_part(core, projection.format, run, session, part)?;
                     if let Some(display) = projection.display {
                         display.add(&mut projected, entry, generation, Some(part));
                     }
@@ -289,6 +294,7 @@ pub(super) fn encode_item(
 /// One part on the wire.
 pub(super) fn visible_part(
     core: &Core,
+    format: &dyn TranscriptFormat,
     run: &RunId,
     session: &SessionKey,
     part: &VisiblePart,
@@ -330,20 +336,17 @@ pub(super) fn visible_part(
             name,
             label,
             state,
-        } => {
-            let tool_kind = tools::kind(label);
-            TranscriptPart::ToolCall {
-                native_index: SafeCount::new(u64::from(part.index)),
-                call_id: TranscriptItemId::new(call.as_str()).map_err(|_| Error::Internal)?,
-                name: name.clone(),
-                label,
-                tool_kind,
-                state: *state,
-                detail: tools::detail(tool_kind, &part.text),
-                text,
-                content_ref,
-            }
-        }
+        } => TranscriptPart::ToolCall {
+            native_index: SafeCount::new(u64::from(part.index)),
+            call_id: TranscriptItemId::new(call.as_str()).map_err(|_| Error::Internal)?,
+            name: name.clone(),
+            label,
+            tool_kind: format.tool_kind(name),
+            state: *state,
+            detail: format.tool_detail(name, &part.text),
+            text,
+            content_ref,
+        },
         VisiblePartKind::ToolResult { call, state } => TranscriptPart::ToolResult {
             native_index: SafeCount::new(u64::from(part.index)),
             call_id: TranscriptItemId::new(call.as_str()).map_err(|_| Error::Internal)?,

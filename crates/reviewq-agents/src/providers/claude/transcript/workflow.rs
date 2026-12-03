@@ -1,23 +1,32 @@
+//! The opening of a running ReviewQ action call, read back from the lead's transcript.
+
 use std::io::Read;
 use std::sync::atomic::AtomicBool;
 
 use reviewq_core::Error;
 use reviewq_core::sessions::identity::HostProvider;
+use reviewq_core::transcripts::file::records::{ReadMode, Window, read_record};
+use reviewq_core::transcripts::file::{FileSource, locate, position, reader};
 use reviewq_core::transcripts::{TranscriptSession, VisibleKind};
 use reviewq_protocol::ids::InputId;
 use reviewq_protocol::tools::Tool;
 use serde::Deserialize;
 use serde_json::Value;
 
-use reviewq_core::transcripts::file::records::{ReadMode, Window};
-use reviewq_core::transcripts::file::{FileSource, locate, position, reader, records};
-
-use super::format::CLAUDE;
+use super::CLAUDE;
+use super::records::{RecordType, same_session};
 
 const SCAN_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_ROW: u64 = 8 * 1024 * 1024;
 /// What every ReviewQ plugin tool's recorded name starts with, before the tool's name.
 const REVIEWQ_TOOL: &str = "mcp__reviewq__";
+
+/// Where the input an action call answers ends, in which generation of the file.
+pub struct ClaudeOpening {
+    pub generation: String,
+    pub position: u64,
+    pub request: Option<InputId>,
+}
 
 /// Why a row naming the call refuses it, when it does.
 enum Refusal {
@@ -26,16 +35,6 @@ enum Refusal {
     /// The call came from a ReviewQ tool by another name: a plugin loaded before the
     /// current tools, which must be reloaded.
     OutdatedTool,
-}
-
-/// The refusal for a call recorded under `name`, or `None` for the action tool itself,
-/// `track_posting` after `REVIEWQ_TOOL`.
-fn named(name: &Value) -> Option<Refusal> {
-    match name.as_str().map(|name| name.strip_prefix(REVIEWQ_TOOL)) {
-        Some(Some(name)) if name == Tool::TrackPosting.name() => None,
-        Some(Some(_)) => Some(Refusal::OutdatedTool),
-        _ => Some(Refusal::Conflict),
-    }
 }
 
 #[derive(Deserialize)]
@@ -67,12 +66,6 @@ impl Row {
     }
 }
 
-pub(crate) struct ClaudeOpening {
-    pub generation: String,
-    pub position: u64,
-    pub request: Option<InputId>,
-}
-
 /// Reads the input the open call `call_id` answers: the latest user entry of the lead's
 /// transcript, which Claude writes when the user submits it. The plugin's report of the call is
 /// what shows it running: Claude Code writes a call's own rows lazily, often only with its
@@ -86,12 +79,22 @@ pub(crate) struct ClaudeOpening {
 /// command is no input either: its queue entry holds no text. A call recorded under another
 /// ReviewQ tool's name came from a plugin loaded before the current tools and fails with
 /// `OutdatedTool`, which the plugin's client answers by asking for a reload.
-pub(crate) fn claude_workflow_opening(
+pub fn claude_workflow_opening(
     session: &TranscriptSession,
     call_id: &str,
     cancelled: &AtomicBool,
 ) -> Result<ClaudeOpening, Error> {
     scan(&source(session, cancelled)?, call_id, cancelled)
+}
+
+/// The refusal for a call recorded under `name`, or `None` for the action tool itself,
+/// `track_posting` after `REVIEWQ_TOOL`.
+fn named(name: &Value) -> Option<Refusal> {
+    match name.as_str().map(|name| name.strip_prefix(REVIEWQ_TOOL)) {
+        Some(Some(name)) if name == Tool::TrackPosting.name() => None,
+        Some(Some(_)) => Some(Refusal::OutdatedTool),
+        _ => Some(Refusal::Conflict),
+    }
 }
 
 /// Whether a queued text is one of Claude Code's own task notifications.
@@ -118,48 +121,51 @@ fn scan(
                     || (block["type"] == "tool_use" && block["id"] == call_id)
             };
             let conflict = |refused: bool| refused.then_some(Refusal::Conflict);
-            let refused = match row.kind.as_str() {
-                "user" => conflict(row.blocks().any(|block| {
+            let kind = RecordType::read(&row.kind);
+            let refused = match kind {
+                RecordType::User => conflict(row.blocks().any(|block| {
                     block["type"] == "tool_result" && block["tool_use_id"] == call_id
                 })),
-                "assistant" => row
+                RecordType::Assistant => row
                     .blocks()
                     .filter(names_call)
                     .find_map(|block| named(&block["name"])),
-                "data-flow-records" => row
+                RecordType::DataFlowRecords => row
                     .records
                     .iter()
                     .flatten()
                     .filter(names_call)
                     .find_map(|record| named(&record["tool_name"])),
-                "attachment" => conflict(row.attachment.as_ref().is_some_and(|a| {
+                RecordType::Attachment => conflict(row.attachment.as_ref().is_some_and(|a| {
                     a["type"] == "queued_command"
                         && !(a["commandMode"] == "task-notification"
                             && (a["origin"].is_null()
                                 || a["origin"]["kind"] == "task-notification"))
                 })),
-                "queue-operation" if row.operation.as_deref() == Some("enqueue") => conflict(
-                    match dequeued.iter().position(|text| *text == row.content) {
-                        _ if host_notice(&row.content) || row.content.is_null() => false,
-                        Some(index) => {
-                            dequeued.swap_remove(index);
-                            false
-                        }
-                        None => true,
-                    },
-                ),
-                "queue-operation" => {
+                RecordType::QueueOperation if row.operation.as_deref() == Some("enqueue") => {
+                    conflict(
+                        match dequeued.iter().position(|text| *text == row.content) {
+                            _ if host_notice(&row.content) || row.content.is_null() => false,
+                            Some(index) => {
+                                dequeued.swap_remove(index);
+                                false
+                            }
+                            None => true,
+                        },
+                    )
+                }
+                RecordType::QueueOperation => {
                     dequeued.push(row.content.clone());
                     None
                 }
-                _ => None,
+                RecordType::Other => None,
             };
             match refused {
                 Some(Refusal::Conflict) => return Err(Error::Conflict),
                 Some(Refusal::OutdatedTool) => return Err(Error::OutdatedTool),
                 None => {}
             }
-            if row.kind != "assistant"
+            if kind != RecordType::Assistant
                 && let Some(request) = user_entry(source, start, end, cancelled)
             {
                 return Ok(ClaudeOpening {
@@ -213,10 +219,14 @@ fn row(
         .read_to_end(&mut bytes)
         .map_err(|_| Error::Unavailable)?;
     let row: Row = serde_json::from_slice(&bytes).map_err(|_| Error::Unavailable)?;
-    Ok(
-        (!row.is_sidechain && row.session_id.as_deref() == Some(source.session_id.as_str()))
-            .then_some(row),
+    Ok(same_session(
+        row.is_sidechain,
+        row.session_id.as_deref(),
+        None,
+        &source.session_id,
+        None,
     )
+    .then_some(row))
 }
 
 fn user_entry(
@@ -225,7 +235,7 @@ fn user_entry(
     end: u64,
     cancelled: &AtomicBool,
 ) -> Option<InputId> {
-    let row = records::read_record(
+    let row = read_record(
         &CLAUDE,
         reader::input(&source.file, start, end, cancelled),
         &source.session_id,

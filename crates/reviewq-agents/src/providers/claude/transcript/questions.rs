@@ -1,14 +1,71 @@
-use reviewq_core::sessions::Question;
+//! The outcome of each question a Claude row asks, read from the rows after it.
+
+use reviewq_core::sessions::{Question, request_id};
+use reviewq_core::transcripts::file::FileSource;
+use reviewq_core::transcripts::file::reader::Lines;
+use reviewq_core::transcripts::file::records::Record;
 use reviewq_core::transcripts::{QuestionOutcome, VisiblePartKind};
 use reviewq_protocol::ids::InputId;
 
-use reviewq_core::sessions::request_id;
-use reviewq_core::transcripts::file::FileSource;
-use reviewq_core::transcripts::file::reader::Lines;
-use reviewq_core::transcripts::file::records;
+use super::records::{ASK_USER_QUESTION, result};
 
 pub(super) const QUESTION_LOOKAHEAD_BYTES: u64 = 4 * 1024 * 1024;
 const QUESTION_LOOKAHEAD_LINES: usize = 128;
+
+/// What the rows after a question call say about it.
+enum Lookahead {
+    /// No row the lookahead read answers the call.
+    NotFound,
+    /// The row that answers the call, with the outcome it gives, if any.
+    Found(Option<QuestionOutcome>),
+}
+
+impl Lookahead {
+    fn outcome(self) -> Option<QuestionOutcome> {
+        match self {
+            Self::NotFound => None,
+            Self::Found(outcome) => outcome,
+        }
+    }
+}
+
+/// One question call and where to look for its result: the rows from `start` up to
+/// `complete`, within `budget`.
+struct QuestionScan<'a, 'f> {
+    source: &'a FileSource,
+    lines: &'a mut Lines<'f>,
+    start: u64,
+    complete: u64,
+    budget: &'a mut u64,
+    assistant: &'a InputId,
+    call: &'a InputId,
+    questions: &'a [Question],
+}
+
+impl QuestionScan<'_, '_> {
+    fn read(self) -> Lookahead {
+        let mut start = self.start;
+        for _ in 0..QUESTION_LOOKAHEAD_LINES {
+            if start >= self.complete || *self.budget == 0 {
+                break;
+            }
+            let Ok(end) = self.lines.next(start, self.complete, self.budget) else {
+                return Lookahead::NotFound;
+            };
+            if let Some(result) = result(
+                self.source,
+                self.lines.input(start, end),
+                self.assistant,
+                self.call,
+                self.questions,
+            ) {
+                return Lookahead::Found(result.outcome());
+            }
+            start = end;
+        }
+        Lookahead::NotFound
+    }
+}
 
 pub(super) fn attach_outcomes(
     source: &FileSource,
@@ -16,19 +73,19 @@ pub(super) fn attach_outcomes(
     end: u64,
     complete: u64,
     budget: &mut u64,
-    record: &mut records::Record,
+    record: &mut Record,
 ) {
     for part in &mut record.parts {
         let VisiblePartKind::UserQuestion {
             request,
             questions,
-            outcome: result,
+            outcome,
         } = &mut part.kind
         else {
             continue;
         };
         let mut matching = record.tool_calls.iter().filter(|(call, name)| {
-            name == super::records::claude::ASK_USER_QUESTION
+            name == ASK_USER_QUESTION
                 && *request
                     == request_id(
                         source.session_id.as_str(),
@@ -39,42 +96,20 @@ pub(super) fn attach_outcomes(
         if let Some((call, _)) = matching.next()
             && matching.next().is_none()
         {
-            *result = outcome(
-                source, lines, end, complete, budget, &record.id, call, questions,
-            )
-            .flatten();
+            *outcome = QuestionScan {
+                source,
+                lines: &mut *lines,
+                start: end,
+                complete,
+                budget: &mut *budget,
+                assistant: &record.id,
+                call,
+                questions,
+            }
+            .read()
+            .outcome();
         }
     }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn outcome(
-    source: &FileSource,
-    lines: &mut Lines<'_>,
-    mut start: u64,
-    complete: u64,
-    budget: &mut u64,
-    assistant: &InputId,
-    call: &InputId,
-    questions: &[Question],
-) -> Option<Option<QuestionOutcome>> {
-    for _ in 0..QUESTION_LOOKAHEAD_LINES {
-        if start >= complete || *budget == 0 {
-            break;
-        }
-        let end = lines.next(start, complete, budget).ok()?;
-        if let Some(result) = super::records::claude::result(
-            source,
-            lines.input(start, end),
-            assistant,
-            call,
-            questions,
-        ) {
-            return Some(result.outcome());
-        }
-        start = end;
-    }
-    None
 }
 
 #[cfg(test)]
@@ -83,12 +118,11 @@ mod tests {
     use std::sync::atomic::AtomicBool;
 
     use reviewq_core::transcripts::Position;
+    use reviewq_core::transcripts::file::read;
     use serde_json::{Value, json};
 
-    use reviewq_core::transcripts::file::read;
-
     use super::*;
-    use crate::history::format::CLAUDE;
+    use crate::providers::claude::transcript::CLAUDE;
 
     #[test]
     fn history_uses_the_exact_visible_opening_and_result() {

@@ -1,35 +1,43 @@
-//! The transcript files of Claude Code: where it keeps them, which row proves a session, and
-//! how each row's tool parts are proven; and the transcript format of each agent.
+//! The transcript files of Claude Code: where it keeps them, which row proves a session, how
+//! each row reads, and how each row's tool parts are proven.
 
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::Read;
 use std::ops::Range;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
-use reviewq_agents::providers::codex::transcript::CODEX;
 use reviewq_core::Error;
 use reviewq_core::providers::agents::identity::AgentBinding;
 use reviewq_core::providers::agents::transcript::{FileLayout, ToolProof, TranscriptFormat};
 use reviewq_core::sessions::identity::HostProvider;
 use reviewq_core::transcripts::file::FileSource;
+use reviewq_core::transcripts::file::json::{ID_BYTES, NameBudget, invalid, object, string};
 use reviewq_core::transcripts::file::locate::{IdentityRecord, same_cwd};
 use reviewq_core::transcripts::file::reader::Lines;
 use reviewq_core::transcripts::file::records::{
-    self, BodyField, BodySink, Part, Projection, ReadMode, Record, RowReader, Window,
+    BodyField, BodySink, Part, Projection, ReadMode, Record, RowReader, Window, read_record,
 };
+use reviewq_core::transcripts::tools::label;
 use reviewq_core::transcripts::{PlanTask, TranscriptParent, VisibleKind, VisiblePartKind};
 use reviewq_protocol::ids::{AgentSessionId, InputId};
+use struson::reader::{JsonReader, JsonStreamReader};
 
-use super::claude_questions::{QUESTION_LOOKAHEAD_BYTES, attach_outcomes};
-use super::{identity, task_plan, tools};
+use questions::{QUESTION_LOOKAHEAD_BYTES, attach_outcomes};
+
+pub mod locate;
+pub mod prompt;
+mod questions;
+mod records;
+mod tasks;
+pub mod workflow;
 
 /// The transcript format of Claude Code.
-pub(crate) static CLAUDE: ClaudeFormat = ClaudeFormat;
+pub static CLAUDE: ClaudeFormat = ClaudeFormat;
 
 /// Claude Code's project files, and a lead's subagent files beside them.
-pub(crate) struct ClaudeFormat;
+pub struct ClaudeFormat;
 
 impl TranscriptFormat for ClaudeFormat {
     fn agent(&self) -> HostProvider {
@@ -70,7 +78,7 @@ impl TranscriptFormat for ClaudeFormat {
     }
 
     fn read_identity(&self, input: &mut dyn Read) -> Result<IdentityRecord, Error> {
-        identity::read(input)
+        read_identity(input)
     }
 
     fn identity_matches(
@@ -107,7 +115,7 @@ impl TranscriptFormat for ClaudeFormat {
         window: Window,
         output: &mut BodySink<'_>,
     ) -> Result<Projection, Error> {
-        super::records::claude::project(reader, session, root_session, window, output)
+        records::project(reader, session, root_session, window, output)
     }
 
     fn body_field(&self, _record: &Record, part: &Part) -> Result<BodyField, Error> {
@@ -135,7 +143,7 @@ impl TranscriptFormat for ClaudeFormat {
         source: &FileSource,
         cancel: &AtomicBool,
     ) -> Result<Option<Vec<PlanTask>>, Error> {
-        task_plan::read(binding, source, cancel)
+        tasks::read(binding, source, cancel)
     }
 }
 
@@ -194,18 +202,10 @@ impl ToolProof for ClaudeProof<'_> {
                 let mut matching = calls.iter().filter(|(id, _)| id == call);
                 matching
                     .next()
-                    .is_some_and(|(_, name)| tools::visible_claude_result(name))
+                    .is_some_and(|(_, name)| visible_claude_result(name))
                     && matching.next().is_none()
             })
         });
-    }
-}
-
-/// The transcript format of an agent.
-pub fn transcript_format(provider: HostProvider) -> &'static dyn TranscriptFormat {
-    match provider {
-        HostProvider::Codex => &CODEX,
-        HostProvider::Claude => &CLAUDE,
     }
 }
 
@@ -241,7 +241,7 @@ fn tool_parent(
             break;
         }
         let start = lines.previous(end - 1, budget).ok()?;
-        if let Ok(Some(candidate)) = records::read_record(
+        if let Ok(Some(candidate)) = read_record(
             &CLAUDE,
             lines.input(start, end),
             &source.session_id,
@@ -259,4 +259,41 @@ fn tool_parent(
         end = start;
     }
     None
+}
+
+/// The identity fields of one row.
+fn read_identity(source: impl Read) -> Result<IdentityRecord, Error> {
+    let mut reader = JsonStreamReader::new(NameBudget::new(source));
+    let mut proof = IdentityRecord::default();
+    object(&mut reader, |name, reader| match name {
+        "sessionId" => string(reader, ID_BYTES).map(|value| proof.session = value),
+        "cwd" => string(reader, 4096).map(|value| proof.cwd = value.map(PathBuf::from)),
+        "agentId" => string(reader, ID_BYTES).map(|value| proof.agent = value),
+        "isSidechain" => reader
+            .next_bool()
+            .map(|value| proof.sidechain = value)
+            .map_err(invalid),
+        _ => reader.skip_value().map_err(invalid),
+    })?;
+    reader.consume_trailing_whitespace().map_err(invalid)?;
+    Ok(proof)
+}
+
+/// Whether a result of the Claude tool `name` is shown under its call.
+fn visible_claude_result(name: &str) -> bool {
+    matches!(
+        label(name),
+        "Plan"
+            | "AgentSpawn"
+            | "AgentMessage"
+            | "CommandExecution"
+            | "FileRead"
+            | "FileSearch"
+            | "TextSearch"
+            | "FileEdit"
+            | "WebSearch"
+            | "WebFetch"
+            | "WebFind"
+            | "ImageView"
+    )
 }

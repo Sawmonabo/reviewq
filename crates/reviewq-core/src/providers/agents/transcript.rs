@@ -8,6 +8,7 @@ use std::path::Path;
 use std::sync::atomic::AtomicBool;
 
 use futures_util::future::BoxFuture;
+use reviewq_protocol::api::transcripts::ToolKind;
 use reviewq_protocol::ids::{AgentSessionId, InputId};
 use reviewq_utils::fs::AbsolutePath;
 use tokio::sync::broadcast;
@@ -21,6 +22,7 @@ use crate::transcripts::file::records::{
 };
 use crate::transcripts::search::{LiveSearchPage, LiveSearchQuery};
 use crate::transcripts::session::TranscriptParent;
+use crate::transcripts::tools;
 use crate::transcripts::{
     Content, LiveContentRef, LiveSignal, LiveStamp, Navigation, NavigationQuery, Plan, Position,
     SourceAnchor, TranscriptSession, VisiblePage, document,
@@ -207,6 +209,18 @@ pub trait TranscriptFormat: Send + Sync {
         _cancel: &AtomicBool,
     ) -> Result<Option<Vec<PlanTask>>> {
         Ok(None)
+    }
+
+    /// What a call of the tool `name` does, from the one table of tool names both agents
+    /// share.
+    fn tool_kind(&self, name: &str) -> ToolKind {
+        tools::kind(tools::label(name))
+    }
+
+    /// The main argument of a call of the tool `name`, read from `input`, the call's text as
+    /// sent.
+    fn tool_detail(&self, name: &str, input: &str) -> Option<String> {
+        tools::detail(self.tool_kind(name), input)
     }
 }
 

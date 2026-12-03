@@ -82,7 +82,15 @@ impl Transcripts<'_> {
             .map(|(id, part)| {
                 Ok::<_, Error>(PlanItem {
                     entry_id: TranscriptItemId::new(id.as_str()).map_err(|_| Error::Internal)?,
-                    part: visible_part(self.core, &run, &session, &part)?,
+                    part: visible_part(
+                        self.core,
+                        state
+                            .files
+                            .format(source.value.binding.identity().provider()),
+                        &run,
+                        &session,
+                        &part,
+                    )?,
                 })
             })
             .transpose()?;

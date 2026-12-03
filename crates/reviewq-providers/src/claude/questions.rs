@@ -3,6 +3,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use futures_util::future::BoxFuture;
+use reviewq_agents::providers::claude::questions as claude;
 use reviewq_core::Error;
 use reviewq_core::providers::agents::identity::AgentIdentity;
 use reviewq_core::providers::agents::provider::AgentQuestions;
@@ -18,7 +19,6 @@ use sha2::{Digest, Sha256};
 use tokio::sync::oneshot;
 
 use super::Claude;
-use crate::question_wire::claude;
 
 const MAX_FORMS: usize = 64;
 const MAX_SESSION_FORMS: usize = 8;

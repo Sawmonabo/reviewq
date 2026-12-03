@@ -68,6 +68,9 @@ impl Transcripts<'_> {
         }
         let projection = Projection {
             core: self.core,
+            format: state
+                .files
+                .format(source.value.binding.identity().provider()),
             run: &run,
             session: &session,
             display,

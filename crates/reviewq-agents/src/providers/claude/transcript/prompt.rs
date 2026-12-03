@@ -6,18 +6,19 @@ use reviewq_core::Error;
 use reviewq_core::providers::agents::provider::TranscriptAnchor;
 use reviewq_core::sessions::MessageBody;
 use reviewq_core::sessions::identity::HostProvider;
+use reviewq_core::transcripts::file::records::{ReadMode, Window, read_record};
+use reviewq_core::transcripts::file::{locate, position, reader};
 use reviewq_core::transcripts::{TranscriptSession, VisibleKind};
 use reviewq_protocol::ids::InputId;
 
-use reviewq_core::transcripts::file::records::{ReadMode, Window};
-use reviewq_core::transcripts::file::{locate, position, reader, records};
-
-use super::format::CLAUDE;
+use super::CLAUDE;
 
 const OBSERVATION_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_NATIVE_PROMPT_BYTES: usize = 48_000;
 
-pub(crate) fn claude_anchor(
+/// The end of the lead's file before a prompt is sent, which the prompt's readback starts
+/// from.
+pub fn claude_anchor(
     session: &TranscriptSession,
     cancelled: &AtomicBool,
 ) -> Result<TranscriptAnchor, Error> {
@@ -41,7 +42,8 @@ pub(crate) fn claude_anchor(
     })
 }
 
-pub(crate) fn claude_confirm_prompt(
+/// Checks that the first user row after `anchor` is the prompt sent, with `entry` as its ID.
+pub fn claude_confirm_prompt(
     session: &TranscriptSession,
     anchor: &TranscriptAnchor,
     entry: &InputId,
@@ -69,7 +71,7 @@ pub(crate) fn claude_confirm_prompt(
         if next <= offset {
             return Err(Error::Unavailable);
         }
-        if let Ok(Some(item)) = records::read_record(
+        if let Ok(Some(item)) = read_record(
             &CLAUDE,
             reader::input(&source.file, offset, next, cancelled),
             &source.session_id,

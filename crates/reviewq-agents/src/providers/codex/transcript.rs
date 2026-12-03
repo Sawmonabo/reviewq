@@ -8,9 +8,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
 use reviewq_core::Error;
-use reviewq_core::hosts::identity::HostProvider;
 use reviewq_core::providers::agents::identity::AgentBinding;
 use reviewq_core::providers::agents::transcript::{FileLayout, ToolProof, TranscriptFormat};
+use reviewq_core::sessions::identity::HostProvider;
 use reviewq_core::transcripts::file::FileSource;
 use reviewq_core::transcripts::file::json::{ID_BYTES, invalid, object, string};
 use reviewq_core::transcripts::file::locate::{self, IdentityRecord, fs_error, same_cwd};
@@ -134,7 +134,7 @@ impl TranscriptFormat for CodexFormat {
     }
 
     fn question_turn_bytes(&self) -> u64 {
-        questions::QUESTION_TURN_BYTES
+        questions::parts::QUESTION_TURN_BYTES
     }
 
     fn bind_question_turn(
@@ -145,7 +145,7 @@ impl TranscriptFormat for CodexFormat {
         budget: &mut u64,
         cancel: &AtomicBool,
     ) -> bool {
-        questions::bind_question_turn(record, source, start, budget, cancel)
+        questions::parts::bind_question_turn(record, source, start, budget, cancel)
     }
 
     fn terminal_failure(

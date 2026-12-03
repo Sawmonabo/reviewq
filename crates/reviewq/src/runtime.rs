@@ -8,6 +8,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use data_encoding::HEXLOWER;
+use reviewq_agents::providers::transcript_format;
 use reviewq_core::actor::Actor;
 use reviewq_core::launch::{LaunchStore, NativeLauncher, NativeLaunchers, NativeModels};
 use reviewq_core::providers::agents::provider::{AgentInterrupts, AgentLauncher};
@@ -313,7 +314,7 @@ pub(crate) async fn serve(profile: PathBuf, options: Serve) -> Result<(), Failur
             .map(|browser| Arc::new(browser) as Arc<dyn DrawingRenderer>)
     };
     let file_transcripts = Arc::new(
-        FileTranscripts::with_search_profile(reviewq_providers::transcript_format, profile.clone())
+        FileTranscripts::with_search_profile(transcript_format, profile.clone())
             .with_search_index(Core::clone(&store)),
     );
     let router = reviewq_transport::router(

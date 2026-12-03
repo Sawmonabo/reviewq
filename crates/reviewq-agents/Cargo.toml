@@ -9,11 +9,13 @@ publish.workspace = true
 reviewq-core.workspace = true
 reviewq-protocol = { path = "../reviewq-protocol" }
 reviewq-utils.workspace = true
+rustix = { workspace = true, features = ["fs", "process"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json.workspace = true
 sha2.workspace = true
 struson = "=0.8.0"
 tokio = { workspace = true, features = ["rt", "sync", "time"] }
+uuid = { version = "1.24", default-features = false }
 
 [dev-dependencies]
 tempfile.workspace = true

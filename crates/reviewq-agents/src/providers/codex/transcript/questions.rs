@@ -1,6 +1,5 @@
 //! The questions Codex asks through its answer tool, read from the rollout: their forms for
-//! the question routes, the proof before an answer is sent, the question parts of a page, and
-//! the turn a question opening belongs to.
+//! the question routes and the proof before an answer is sent.
 
 use std::collections::{HashMap, HashSet};
 use std::io::Read;
@@ -14,24 +13,21 @@ use reviewq_core::sessions::request_id;
 use reviewq_core::sessions::{
     ObservedAsyncQuestion, Question, QuestionAnchor, QuestionForm, QuestionKey, QuestionStatus,
 };
-use reviewq_core::transcripts::file::json::{date, invalid};
-use reviewq_core::transcripts::file::records::{
-    MAX_CONTENT_BLOCKS, Message, Part, ReadMode, Record, Text, Window,
-};
+use reviewq_core::transcripts::file::json::date;
+use reviewq_core::transcripts::file::records::{ReadMode, Window};
 use reviewq_core::transcripts::file::{
     Cancel, FileSource, FileTranscripts, locate, position, reader, records,
 };
-use reviewq_core::transcripts::{
-    SourceAnchor, TranscriptSession, VisibleKind, VisiblePartKind, tools,
-};
-use reviewq_protocol::ids::{AgentSessionId, InputId, ReportHash, TurnId};
+use reviewq_core::transcripts::{SourceAnchor, TranscriptSession};
+use reviewq_protocol::ids::{InputId, ReportHash, TurnId};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
-use struson::reader::{JsonReader, JsonStreamReader, ValueType};
 
-use super::envelope::{self, ResponseType};
-use super::{CODEX, turns};
-use crate::providers::codex::questions::{ASYNC_FORM_BYTES, AsyncQuestions, QUESTION_TOOL};
+use super::CODEX;
+use crate::providers::codex::questions::{ASYNC_FORM_BYTES, AsyncQuestions};
+use parts::{QUESTION_TURN_BYTES, bind_question_turn};
+
+pub(super) mod parts;
 
 const MAX_FORMS: usize = 8;
 const ANSWER_BYTES: u64 = 384 * 1024;
@@ -41,9 +37,6 @@ const NATIVE_LOCATOR_BYTES: u64 = 2 * 1024 * 1024;
 const PROOF_BYTES: u64 = 64 * 1024 * 1024;
 const PROOF_RECORDS: usize = 16_384;
 const ANSWER_PREFIX: &str = "Answer to Codex question (";
-
-pub(super) const QUESTION_TURN_BYTES: u64 = 16 * 1024 * 1024;
-const INLINE_QUESTION_BYTES: u64 = 42 * 1024;
 
 /// The questions Codex sessions ask, read from their rollout files in the file reads' slots.
 pub struct CodexQuestionReads {
@@ -246,135 +239,6 @@ pub async fn verify_pending_async_question(
     })
     .await
     .map_err(|_| Error::Unavailable)?
-}
-
-pub(super) fn inline_questions<R: Read>(
-    reader: &mut JsonStreamReader<R>,
-) -> Result<Option<Vec<Question>>, Error> {
-    if reader.peek().map_err(invalid)? != ValueType::Array {
-        reader.skip_value().map_err(invalid)?;
-        return Ok(None);
-    }
-    let body = tools::body(reader, window(INLINE_QUESTION_BYTES as usize), None)?;
-    if body.bytes > INLINE_QUESTION_BYTES {
-        // The detailed question endpoint can return an independently verified
-        // body. Keep the native row usable within the history page budget.
-        return Ok(Some(Vec::new()));
-    }
-    Ok(serde_json::from_slice::<AsyncQuestions>(&body.picked)
-        .ok()
-        .and_then(AsyncQuestions::project))
-}
-
-pub(super) fn delivery<R: Read>(
-    reader: &mut JsonStreamReader<R>,
-    item: &mut Message,
-) -> Result<(), Error> {
-    let kind = reader.peek().map_err(invalid)?;
-    item.delivered = kind != ValueType::Null;
-    if kind == ValueType::String {
-        let body = tools::body(reader, window(5), None)?;
-        item.async_delivery = body.bytes == 5 && body.picked == b"async";
-        Ok(())
-    } else {
-        reader.skip_value().map_err(invalid)
-    }
-}
-
-pub(super) fn attach(event: &mut envelope::Event, thread: &AgentSessionId, first_part: u16) {
-    let item = &mut event.item;
-    let (Some(turn), Some(id)) = (event.turn.as_deref(), item.id.as_deref()) else {
-        return;
-    };
-    if !item.async_delivery || item.moderated || turn.parse::<TurnId>().is_err() {
-        return;
-    }
-    if let Some(mut questions) = item.questions.take()
-        && item.next_part.is_none()
-        && first_part <= MAX_CONTENT_BLOCKS
-    {
-        if first_part == 0 && item.parts.is_empty() && item.text.bytes > 0 {
-            item.parts.push(Part {
-                index: 0,
-                kind: VisiblePartKind::Text(VisibleKind::Assistant),
-                body: item.text.clone(),
-            });
-        }
-        questions.retain(|question| !question.secret);
-        item.parts.push(Part {
-            index: MAX_CONTENT_BLOCKS,
-            kind: VisiblePartKind::UserQuestion {
-                request: request_id(thread.as_str(), turn, id),
-                questions,
-                outcome: None,
-            },
-            body: Text::default(),
-        });
-    }
-}
-
-pub(super) fn question_opening(
-    event: &mut envelope::Event,
-    thread: &AgentSessionId,
-) -> Option<Message> {
-    if ResponseType::of(event.kind.as_deref()) != ResponseType::FunctionCall
-        || event.tool.as_deref() != Some(QUESTION_TOOL)
-        || event
-            .thread
-            .as_deref()
-            .is_some_and(|id| id != thread.as_str())
-        || event
-            .turn
-            .as_deref()
-            .is_some_and(|turn| turn.parse::<TurnId>().is_err())
-    {
-        return None;
-    }
-    Some(Message {
-        id: event.call.take(),
-        native_question: true,
-        ..Message::default()
-    })
-}
-
-pub(super) fn bind_question_turn(
-    record: &mut Record,
-    source: &FileSource,
-    offset: u64,
-    budget: &mut u64,
-    cancel: &AtomicBool,
-) -> bool {
-    if !record.native_question {
-        return true;
-    }
-    let Ok(Some(turn)) = turns::turn_before(source, offset, budget, cancel) else {
-        return false;
-    };
-    if record
-        .turn
-        .as_ref()
-        .is_some_and(|explicit| explicit.as_str() != turn)
-    {
-        return false;
-    }
-    let Ok(turn) = turn.parse::<TurnId>() else {
-        return false;
-    };
-    record.parts.push(Part {
-        index: 0,
-        kind: VisiblePartKind::UserQuestion {
-            request: request_id(
-                source.session_id.as_str(),
-                turn.as_str(),
-                record.id.as_str(),
-            ),
-            questions: Vec::new(),
-            outcome: None,
-        },
-        body: Text::default(),
-    });
-    record.turn = Some(turn);
-    true
 }
 
 fn unverified(evidence: &ObservedAsyncQuestion) -> QuestionForm {
@@ -800,14 +664,6 @@ fn observe_question(
         questions,
         end: start + bytes.len() as u64,
     })
-}
-
-fn window(limit: usize) -> Window {
-    Window {
-        start: 0,
-        limit,
-        part: None,
-    }
 }
 
 #[cfg(test)]

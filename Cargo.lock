@@ -1979,12 +1979,14 @@ dependencies = [
  "reviewq-core",
  "reviewq-protocol",
  "reviewq-utils",
+ "rustix",
  "serde",
  "serde_json",
  "sha2",
  "struson",
  "tempfile",
  "tokio",
+ "uuid",
 ]
 
 [[package]]
@@ -2107,7 +2109,6 @@ dependencies = [
  "serde_json",
  "sha2",
  "shlex",
- "struson",
  "tempfile",
  "tokio",
  "tokio-tungstenite",

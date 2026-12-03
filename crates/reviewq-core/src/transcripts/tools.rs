@@ -157,7 +157,7 @@ pub fn label(name: &str) -> &'static str {
 }
 
 /// What a call with this label does, tested in this order.
-pub(super) fn kind(label: &str) -> ToolKind {
+pub(crate) fn kind(label: &str) -> ToolKind {
     match label {
         "CommandExecution" | "CodeExecution" => ToolKind::Command,
         "FileRead" => ToolKind::Read,
@@ -177,7 +177,7 @@ pub(super) fn kind(label: &str) -> ToolKind {
 /// A call's main argument from its text as sent: a command's first line when the text is not
 /// a JSON object, or else the first of `DETAIL_KEYS` whose last value is text that is not blank.
 /// A text cut short is not valid JSON, so it has no detail.
-pub(super) fn detail(kind: ToolKind, text: &str) -> Option<String> {
+pub(crate) fn detail(kind: ToolKind, text: &str) -> Option<String> {
     let value = js_trim(text);
     if value.is_empty() {
         return None;
