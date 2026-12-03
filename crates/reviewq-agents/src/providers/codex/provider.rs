@@ -40,6 +40,7 @@ pub const ABSENT: AbsentAgent = AbsentAgent {
     attention: true,
     recovery: true,
     live_transcript: true,
+    request_proof: None,
     routes: Vec::new(),
 };
 

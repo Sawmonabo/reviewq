@@ -32,6 +32,10 @@ mod retry;
 
 /// The actions tables: each declared action, the run's current one, and its targets.
 pub(crate) const SCHEMA: Schema = Schema::new("actions", &[include_str!("actions/tables.sql")]);
+/// The route under `/api/v1` a lead's declaration of a publication action is posted to.
+pub const DECLARE: &str = "/tools/action/declare";
+/// The route under `/api/v1` that reads back the action a tool call declared.
+pub const RECONCILE: &str = "/tools/action/reconcile";
 
 /// What actions does for a caller: reads the run's current action and checks it against the
 /// merge request.

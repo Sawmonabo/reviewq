@@ -5,7 +5,9 @@
 
 use std::io::Write;
 
-use reviewq_core::providers::agents::commands::{DaemonClient, DaemonRequest, TerminalClaim};
+use reviewq_core::providers::agents::commands::{
+    DaemonClient, DaemonRequest, RequestLimit, TerminalClaim,
+};
 use reviewq_protocol::ids::{AgentSessionId, ResourceId, TurnId};
 use reviewq_protocol::tools::calls::{CompactionRequest, StopCheckRequest};
 use serde::Deserialize;
@@ -63,7 +65,7 @@ pub async fn link(daemon: &dyn DaemonClient, target: String) -> Result<(), Failu
             body,
             proof: None,
             reply_limit: LINK_REPLY_LIMIT,
-            per_try: None,
+            per_try: RequestLimit::Client,
         })
         .await?;
     let linked = link_result(reply.status, &reply.body)?;

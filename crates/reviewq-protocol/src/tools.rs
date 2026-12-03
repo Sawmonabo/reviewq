@@ -120,7 +120,7 @@ impl Tool {
         matches!(self.group(), ToolGroup::Reviewing) && self.changes()
     }
 
-    /// A reviewing tool's route segment under `/api/v1/native/ledger/`: its name with hyphens.
+    /// A reviewing tool's route segment under `/api/v1/tools/reviewing/`: its name with hyphens.
     pub fn route(self) -> Option<String> {
         matches!(self.group(), ToolGroup::Reviewing).then(|| self.name().replace('_', "-"))
     }

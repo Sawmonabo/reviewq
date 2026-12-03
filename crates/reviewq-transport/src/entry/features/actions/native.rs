@@ -4,13 +4,12 @@ use axum::Json;
 use axum::extract::State;
 use axum::http::HeaderMap;
 use reviewq_core::Error;
-use reviewq_core::sessions::identity::{HostProvider, LeadTarget};
+use reviewq_core::sessions::identity::LeadTarget;
 use reviewq_protocol::api::actions as dto;
 use reviewq_protocol::reply::Success;
 
 use crate::entry::auth::Bridge;
 use crate::entry::error::ApiBytes;
-use crate::entry::hosts::claude::require_companion;
 use crate::entry::pages::success;
 use crate::entry::{ApiError, Entry};
 
@@ -19,11 +18,16 @@ pub(in crate::entry::features) const MAX_DECLARE_BODY_BYTES: usize = 80 * 1024;
 /// Largest reconcile body, as the API's default body limit allows.
 const MAX_RECONCILE_BODY_BYTES: usize = 64 * 1024;
 
-/// A Claude lead's action call comes only from its plugin, which proves it; a Codex lead's
-/// comes from ReviewQ's own command in that lead's shell.
+/// The lead's action call carries the proof its agent's plugin makes, when its agent checks
+/// one; an agent without the part has its calls come from ReviewQ's own command in the lead's
+/// shell.
 async fn from_plugin(entry: &Entry, headers: &HeaderMap, lead: &LeadTarget) -> Result<(), Error> {
-    if lead.binding().identity().provider() == HostProvider::Claude {
-        require_companion(entry, headers, lead.session_key()).await?;
+    let providers = entry.core.providers()?;
+    let agent = providers
+        .agents()
+        .get(lead.binding().identity().provider())?;
+    if let Some(proof) = agent.provider.request_proof() {
+        proof.check(lead.session_key(), headers).await?;
     }
     Ok(())
 }

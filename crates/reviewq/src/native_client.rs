@@ -3,13 +3,11 @@ use std::time::Duration;
 
 use futures_util::future::BoxFuture;
 use reqwest::Client;
-use reviewq_agents::commands::read_input;
-use reviewq_agents::link::{Linked, link_result, link_text};
-use reviewq_agents::providers::claude::commands::home as claude_home;
-use reviewq_agents::providers::claude::descriptor::DESCRIPTOR as CLAUDE;
-use reviewq_core::providers::agents::commands::{DaemonClient, DaemonReply, DaemonRequest};
+use reviewq_agents::providers::claude::routes::proof_headers;
+use reviewq_core::providers::agents::commands::{
+    DaemonClient, DaemonReply, DaemonRequest, RequestLimit,
+};
 use reviewq_platform::browser;
-use reviewq_protocol::ids::AgentSessionId;
 use reviewq_protocol::ids::numbers::EventCursor;
 use reviewq_transport::{ServiceEndpoint, ServiceIdentity};
 use serde::Deserialize;
@@ -17,10 +15,7 @@ use serde::Deserialize;
 use crate::cli::Open;
 use crate::runtime;
 
-mod claude;
 mod connect;
-mod hook;
-pub(crate) use claude::{ClaudeBridgeOperation, claude_bridge, claude_hook};
 
 type Failure = Box<dyn std::error::Error + Send + Sync>;
 
@@ -45,123 +40,6 @@ struct Ready {
 pub(crate) struct Readiness {
     pub(crate) ready: bool,
     pub(crate) recovery_complete: bool,
-}
-
-/// `path` under the Claude profile's real folder. Claude Code names its files under the
-/// profile as it is configured, which may be a symlink, and the service knows the profile by
-/// its real path.
-pub(crate) fn in_claude_home(path: PathBuf) -> Result<PathBuf, Failure> {
-    let home = claude_home()?;
-    Ok(match path.strip_prefix(&home) {
-        Ok(rest) => home.canonicalize()?.join(rest),
-        Err(_) => path,
-    })
-}
-
-pub(crate) async fn claude(
-    profile: &Path,
-    session_id: String,
-    target: Option<String>,
-    proof_stdin: bool,
-    transcript: Option<PathBuf>,
-) -> Result<(), Failure> {
-    let native: AgentSessionId = session_id.parse()?;
-    let proof = if proof_stdin {
-        #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
-        struct Proof {
-            proof: String,
-        }
-        Some(serde_json::from_slice::<Proof>(&read_input(1024)?)?.proof)
-    } else {
-        None
-    };
-    let endpoint = runtime::read_native_endpoint(profile)?;
-    let client = client()?;
-    let cwd = std::env::current_dir()?.canonicalize()?;
-    let home = claude_home()?.canonicalize()?;
-    let transcript = transcript.map(in_claude_home).transpose()?;
-    let body = serde_json::to_vec(&serde_json::json!({
-        "protocolVersion": 1,
-        "sessionId": native.as_str(),
-        "cwd": cwd,
-        "profile": home,
-        "transcript": transcript,
-        "target": target,
-    }))?;
-    let (linked, pending_launch, message, rule) = if target.is_some() {
-        // A link of a session whose companion is live must carry that companion's proof.
-        let headers = match &proof {
-            Some(proof) => endpoint.companion_headers(proof)?,
-            None => endpoint.bridge_headers()?,
-        };
-        let linked = read_link(
-            bridge_as(
-                &client,
-                &endpoint,
-                "/api/v1/native/claude/link",
-                body,
-                headers,
-            )
-            .await?,
-        )
-        .await?;
-        (
-            true,
-            false,
-            link_text(&endpoint.browser().to_string(), &linked, CLAUDE.name)?,
-            linked.rule,
-        )
-    } else {
-        #[derive(Deserialize)]
-        #[serde(rename_all = "camelCase")]
-        struct Registration {
-            registration: Option<Linked>,
-            pending_launch: bool,
-        }
-        let response = bridge(
-            &client,
-            &endpoint,
-            "/api/v1/native/claude/registration",
-            body,
-        )
-        .await?;
-        let status = response.status();
-        let bytes = bounded(response, 16 * 1024).await?;
-        if !status.is_success() {
-            return Err("ReviewQ could not verify this Claude Code session.".into());
-        }
-        let data = serde_json::from_slice::<Envelope<Registration>>(&bytes)?.data;
-        if let Some(linked) = data.registration {
-            (
-                true,
-                false,
-                format!("ReviewQ · linked to {}", linked.review_id.as_str()),
-                None,
-            )
-        } else if data.pending_launch {
-            (
-                false,
-                true,
-                "ReviewQ is confirming this managed Claude launch.".to_owned(),
-                None,
-            )
-        } else {
-            (
-                false,
-                false,
-                "ReviewQ · use /reviewq <merge request or ticket> to link this session.".to_owned(),
-                None,
-            )
-        }
-    };
-    println!(
-        "{}",
-        serde_json::json!({
-            "linked": linked, "pendingLaunch": pending_launch, "message": message, "rule": rule,
-        })
-    );
-    Ok(())
 }
 
 /// Posts `body` to the native route `path` with the bridge credential, once a signed status
@@ -195,13 +73,6 @@ pub(crate) async fn bridge_as(
         .body(body)
         .build()?;
     connect::send(client, endpoint, request).await
-}
-
-/// The link a link route answered with `response`, or the sentence for its refusal.
-async fn read_link(response: reqwest::Response) -> Result<Linked, Failure> {
-    let status = response.status();
-    let bytes = bounded(response, 16 * 1024).await?;
-    link_result(status.as_u16(), &bytes)
 }
 
 pub(crate) async fn status(profile: &Path) -> Result<(), Failure> {
@@ -292,13 +163,14 @@ impl DaemonClient for Daemon {
     fn post(&self, request: DaemonRequest) -> BoxFuture<'_, Result<DaemonReply, Failure>> {
         Box::pin(async move {
             let client = match request.per_try {
-                Some(per_try) => client_with_timeout(Some(per_try))?,
-                None => client()?,
+                RequestLimit::Client => client()?,
+                RequestLimit::Within(limit) => client_with_timeout(Some(limit))?,
+                RequestLimit::Unbounded => client_with_timeout(None)?,
             };
-            let headers = match &request.proof {
-                Some(proof) => self.0.companion_headers(proof)?,
-                None => self.0.bridge_headers()?,
-            };
+            let mut headers = self.0.bridge_headers()?;
+            if let Some(proof) = &request.proof {
+                proof_headers(&mut headers, proof)?;
+            }
             let path = format!("/api/v1{}", request.path);
             let response = bridge_as(&client, &self.0, &path, request.body, headers).await?;
             let status = response.status().as_u16();

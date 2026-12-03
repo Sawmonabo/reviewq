@@ -37,7 +37,7 @@ pub const MAX_MANAGEMENT_REQUEST_BYTES: usize = 1024 * 1024;
 /// envelope, which stays within this bound plus the envelope.
 pub const MAX_MANAGEMENT_RESULT_BYTES: usize = 512 * 1024;
 
-/// One management call the Claude plugin's bridge posts to `/api/v1/native/manage`: the tool's
+/// One management call the Claude plugin's bridge posts to `/api/v1/tools/managing`: the tool's
 /// name, as `Tool::name` gives it, and its input object.
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

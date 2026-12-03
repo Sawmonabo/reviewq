@@ -45,9 +45,19 @@ pub struct DaemonRequest {
     pub proof: Option<String>,
     /// The longest reply read.
     pub reply_limit: usize,
-    /// How long each request may take, the status check's included; the client's own limit
-    /// when `None`.
-    pub per_try: Option<Duration>,
+    /// How long each request may take, the status check's included.
+    pub per_try: RequestLimit,
+}
+
+/// How long one request of a command may take.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RequestLimit {
+    /// The client's own limit.
+    Client,
+    /// This long.
+    Within(Duration),
+    /// No limit: the wait around the call bounds it, and a held question has none.
+    Unbounded,
 }
 
 /// The service's answer to a `DaemonRequest`.

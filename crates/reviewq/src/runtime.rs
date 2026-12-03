@@ -8,6 +8,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use data_encoding::HEXLOWER;
+use reviewq_agents::Dispatcher;
 use reviewq_agents::providers::{
     AGENT_PROVIDERS, chosen_home, claude, codex, default_executable, transcript_format,
 };
@@ -249,7 +250,6 @@ pub(crate) async fn serve(profile: PathBuf, options: Serve) -> Result<(), Failur
         .map(claude::Claude::new)
         .transpose()?
         .map(Arc::new);
-    let claude_transcripts = claude.clone();
     let claude_executable = default_executable(
         "claude",
         settings.claude_command.as_deref(),
@@ -264,6 +264,19 @@ pub(crate) async fn serve(profile: PathBuf, options: Serve) -> Result<(), Failur
         })
         .transpose()?
         .map(Arc::new);
+    // One dispatcher for every agent tool call: `/mcp` and Claude Code's managing route share
+    // its places.
+    let dispatcher = Arc::new(Dispatcher::new(
+        Core::clone(&store),
+        sends_allowed,
+        endpoint.browser(),
+    ));
+    let claude_routes = claude::routes::RouteServices {
+        core: Core::clone(&store),
+        dispatcher: dispatcher.clone(),
+        sends_allowed,
+        shutdown: wait.clone(),
+    };
     // The registry holds every listed agent, in the list's order, and the same objects as the
     // holders above. An agent this installation lacks is registered absent: Codex without its
     // program or home folder, Claude Code without its home folder. Claude Code without its
@@ -273,13 +286,16 @@ pub(crate) async fn serve(profile: PathBuf, options: Serve) -> Result<(), Failur
             Some(codex) => codex,
             None => Arc::new(codex::provider::absent(&store)),
         },
-        match claude_transcripts {
-            Some(claude) => Arc::new(claude::provider::ClaudeCode::new(
-                claude,
-                claude_cli.clone(),
-                AgentStore::new(&store),
-            )),
-            None => Arc::new(claude::provider::ABSENT),
+        match claude {
+            Some(claude) => Arc::new(
+                claude::provider::ClaudeCode::new(
+                    claude,
+                    claude_cli.clone(),
+                    AgentStore::new(&store),
+                )
+                .serving(claude_routes),
+            ),
+            None => Arc::new(claude::provider::absent(claude_routes)),
         },
     ];
     let agents = AgentRegistry::new(
@@ -343,8 +359,7 @@ pub(crate) async fn serve(profile: PathBuf, options: Serve) -> Result<(), Failur
         reviewq_transport::ServiceRuntime {
             source_poll_interval: (!options.validation)
                 .then_some(Duration::from_secs(settings.poll_seconds)),
-            claude,
-            claude_sessions: Arc::new(claude::provider::ClaudeSessions),
+            dispatcher,
             browser_desktop: browser_desktop.clone(),
             system: Some(Arc::new(system::System::new(
                 &profile,

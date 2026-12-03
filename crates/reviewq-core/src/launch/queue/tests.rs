@@ -25,6 +25,7 @@ use crate::providers::agents::provider::{
     AgentInterrupts, AgentLauncher, AgentProvider, AgentQuestions, AgentSessions, Model,
     SessionProof, SkillOption,
 };
+use crate::providers::agents::routes::Route;
 use crate::providers::git_hosting::reviews::ReviewSource;
 use crate::providers::git_hosting::{GitHostingOrigin, MrIdentity};
 use crate::sessions::ObservedInput;
@@ -278,6 +279,10 @@ impl AgentProvider for Host {
 
     fn interrupts(&self) -> &dyn AgentInterrupts {
         unreachable!()
+    }
+
+    fn routes(&self) -> Vec<Route> {
+        Vec::new()
     }
 }
 

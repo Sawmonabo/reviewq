@@ -5,9 +5,12 @@
 
 use std::collections::BTreeMap;
 
+use futures_util::future::BoxFuture;
 use reviewq_core::Error;
 use reviewq_core::actor::Actor;
-use reviewq_core::providers::agents::provider::HostExpiry;
+use reviewq_core::providers::agents::identity::AgentBinding;
+use reviewq_core::providers::agents::provider::{HostExpiry, RequestProof};
+use reviewq_core::providers::agents::routes::HeaderMap;
 use reviewq_core::providers::agents::services::AgentStore;
 use reviewq_core::sessions::identity::LeadTarget;
 use reviewq_core::sessions::readiness::ReadyWorkflow;
@@ -21,6 +24,8 @@ use reviewq_core::transcripts::session;
 use reviewq_protocol::ids::{InputId, ReportHash, SessionKey, TurnId};
 use rusqlite::{Connection, OptionalExtension, params};
 use sha2::{Digest, Sha256};
+
+use crate::providers::claude::routes::session_proof;
 
 pub use host::ClaudeHost;
 
@@ -228,6 +233,52 @@ impl PluginWrite<'_> {
             permission_pending: pending,
             blocked,
         })
+    }
+}
+
+/// The check of the proof the plugin's module made with its generation and keeps only in
+/// memory. Every request of the module carries it but the registration, the link and the
+/// heartbeat, which registers and matches the proof itself. The plugin's command hooks run
+/// outside the module and carry none.
+pub struct PluginProof(AgentStore);
+
+impl PluginProof {
+    pub fn new(store: AgentStore) -> Self {
+        Self(store)
+    }
+
+    /// Admits a request that only the module can make for `session`: one carrying the proof
+    /// its generation registered with its first heartbeat.
+    pub async fn require(&self, headers: &HeaderMap, session: &SessionKey) -> Result<(), Error> {
+        let proof = session_proof(headers)?;
+        prove(&self.0, session.clone(), proof, false).await
+    }
+
+    /// Admits a link of the session `binding` names: while its module is live or unknown,
+    /// only a link carrying that module's proof, so another process cannot move the session to
+    /// another review. A session whose module is gone, or that has none yet, links as it is.
+    pub async fn require_to_link(
+        &self,
+        headers: &HeaderMap,
+        binding: &AgentBinding,
+    ) -> Result<(), Error> {
+        let identity = binding.identity();
+        let session = identity
+            .provider()
+            .session_key(identity.native_id())
+            .map_err(|_| Error::InvalidRequest)?;
+        let proof = session_proof(headers)?;
+        prove(&self.0, session, proof, true).await
+    }
+}
+
+impl RequestProof for PluginProof {
+    fn check<'a>(
+        &'a self,
+        session: &'a SessionKey,
+        headers: &'a HeaderMap,
+    ) -> BoxFuture<'a, Result<(), Error>> {
+        Box::pin(self.require(headers, session))
     }
 }
 

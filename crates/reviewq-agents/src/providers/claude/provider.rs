@@ -10,8 +10,10 @@ use reviewq_core::providers::agents::descriptor::AgentDescriptor;
 use reviewq_core::providers::agents::identity::{AgentBinding, AgentIdentity};
 use reviewq_core::providers::agents::provider::{
     ActiveCall, AgentInterrupts, AgentLauncher, AgentProvider, AgentQuestions, AgentSessions,
-    CallerClaim, CallerLookup, HostExpiry, PolledSend, SessionProof, TranscriptAnchor,
+    CallerClaim, CallerLookup, HostExpiry, PolledSend, RequestProof, SessionProof,
+    TranscriptAnchor,
 };
+use reviewq_core::providers::agents::routes::Route;
 use reviewq_core::providers::agents::services::AgentStore;
 use reviewq_core::sessions::identity::{HostProvider, LeadTarget};
 use reviewq_core::sessions::readiness::{Readiness, ReadinessCheck};
@@ -26,7 +28,8 @@ use rusqlite::Connection;
 
 use super::cli::Cli;
 use super::descriptor::DESCRIPTOR;
-use super::plugin_sessions::ClaudeExpiry;
+use super::plugin_sessions::{ClaudeExpiry, PluginProof};
+use super::routes::{RouteServices, routes};
 use super::transcript::locate::{claude_lead_source, inspect_claude_lead, verified_claude_child};
 use super::transcript::prompt::{claude_anchor, claude_confirm_prompt};
 use super::{Claude, jobs, readiness, validate_id};
@@ -34,6 +37,7 @@ use crate::providers::absent::{AbsentAgent, AbsentPart};
 
 /// Claude Code when this installation lacks its home folder. It fills the parts Claude Code
 /// fills below, so the registry still reads it as polling and not resuming a lost session.
+/// `absent` gives it Claude Code's routes and its check of the plugin's proof.
 pub const ABSENT: AbsentAgent = AbsentAgent {
     descriptor: &DESCRIPTOR,
     sessions: &ClaudeSessions,
@@ -43,6 +47,7 @@ pub const ABSENT: AbsentAgent = AbsentAgent {
     attention: false,
     recovery: false,
     live_transcript: false,
+    request_proof: None,
     routes: Vec::new(),
 };
 
@@ -55,11 +60,25 @@ pub struct ClaudeCode {
     claude: Arc<Claude>,
     cli: Option<Arc<Cli>>,
     store: AgentStore,
+    proof: PluginProof,
+    routes: Vec<Route>,
 }
 
 impl ClaudeCode {
     pub fn new(claude: Arc<Claude>, cli: Option<Arc<Cli>>, store: AgentStore) -> Self {
-        Self { claude, cli, store }
+        Self {
+            proof: PluginProof::new(store.clone()),
+            claude,
+            cli,
+            store,
+            routes: Vec::new(),
+        }
+    }
+
+    /// Claude Code with its routes over `services`.
+    pub fn serving(mut self, services: RouteServices) -> Self {
+        self.routes = routes(services, Some(self.claude.clone()));
+        self
     }
 }
 
@@ -101,6 +120,14 @@ impl AgentProvider for ClaudeCode {
 
     fn polled_send(&self) -> Option<&dyn PolledSend> {
         Some(self.claude.as_ref())
+    }
+
+    fn request_proof(&self) -> Option<&dyn RequestProof> {
+        Some(&self.proof)
+    }
+
+    fn routes(&self) -> Vec<Route> {
+        self.routes.clone()
     }
 }
 
@@ -339,6 +366,16 @@ impl Claude {
             })
         })
         .await
+    }
+}
+
+/// Claude Code without its home folder: `ABSENT` with Claude Code's routes over `services`,
+/// which answer as without it, and its check of the plugin's proof, which reads only the store.
+pub fn absent(services: RouteServices) -> AbsentAgent {
+    AbsentAgent {
+        request_proof: Some(Box::new(PluginProof::new(AgentStore::new(&services.core)))),
+        routes: routes(services, None),
+        ..ABSENT
     }
 }
 

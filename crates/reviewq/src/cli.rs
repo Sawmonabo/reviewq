@@ -1,8 +1,10 @@
 use std::path::PathBuf;
 
+use clap::builder::{PossibleValuesParser, TypedValueParser};
 use clap::{Args, Parser, Subcommand};
-use reviewq_agents::providers::codex;
+use reviewq_agents::providers::claude::commands::bridge::{BridgeOperation, run_bridge};
 use reviewq_agents::providers::codex::commands::LINK_ABOUT;
+use reviewq_agents::providers::{claude, codex};
 use reviewq_protocol::ids::{GitSha, NotificationId, SubmissionId};
 
 use crate::{install, native_client, runtime, service, start_door};
@@ -99,8 +101,8 @@ enum Internal {
     ClaudeHook,
     CodexHook,
     ClaudeBridge {
-        #[arg(value_enum)]
-        operation: native_client::ClaudeBridgeOperation,
+        #[arg(value_parser = bridge_operation())]
+        operation: BridgeOperation,
         session_id: String,
     },
     ClaudeCompanion {
@@ -225,7 +227,7 @@ async fn execute(options: CommandLine) -> Result<(), Failure> {
         // A hook helper exits 0 whatever happens, so it never breaks the host's session.
         Some(Command::Internal(Internal::ClaudeHook)) => {
             if let Ok(profile) = runtime::profile(options.profile) {
-                let _ = native_client::claude_hook(&profile).await;
+                let _ = claude::commands::run_hook(&native_client::DataDir(profile)).await;
             }
             Ok(())
         }
@@ -247,8 +249,8 @@ async fn execute(options: CommandLine) -> Result<(), Failure> {
             operation,
             session_id,
         })) => {
-            native_client::claude_bridge(&runtime::profile(options.profile)?, operation, session_id)
-                .await
+            let daemon = native_client::DataDir(runtime::profile(options.profile)?);
+            run_bridge(&daemon, operation, session_id).await
         }
         Some(Command::Internal(Internal::ClaudeCompanion {
             session_id,
@@ -256,17 +258,21 @@ async fn execute(options: CommandLine) -> Result<(), Failure> {
             proof_stdin,
             transcript,
         })) => {
-            native_client::claude(
-                &runtime::profile(options.profile)?,
-                session_id,
-                target,
-                proof_stdin,
-                transcript,
-            )
-            .await
+            let daemon = native_client::DataDir(runtime::profile(options.profile)?);
+            claude::commands::register(&daemon, session_id, target, proof_stdin, transcript).await
         }
         Some(Command::StartDoor) => start_door::run().await,
         Some(Command::Open(open)) => service::open(options.profile, open).await,
         None => service::open(options.profile, Open::default()).await,
     }
+}
+
+/// The operations `claude-bridge` takes, by the names Claude Code's plugin passes.
+fn bridge_operation() -> impl TypedValueParser<Value = BridgeOperation> {
+    PossibleValuesParser::new(BridgeOperation::ALL.map(|(_, name)| name)).try_map(|name| {
+        BridgeOperation::ALL
+            .into_iter()
+            .find_map(|(operation, known)| (known == name).then_some(operation))
+            .ok_or("unknown operation")
+    })
 }

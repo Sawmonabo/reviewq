@@ -1,4 +1,4 @@
-//! Bodies of the native reviewing-tool routes under `/api/v1/native/ledger/`. The tool routes serve the
+//! Bodies of the reviewing-tool routes under `/api/v1/tools/reviewing/`. The tool routes serve the
 //! Claude plugin's bridge, and the gate and read-back routes serve the Codex hooks.
 
 use serde::{Deserialize, Serialize};

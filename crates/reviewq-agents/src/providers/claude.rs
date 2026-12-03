@@ -24,6 +24,7 @@ pub mod plugin_sessions;
 pub mod provider;
 pub mod questions;
 mod readiness;
+pub mod routes;
 pub mod transcript;
 
 pub(crate) const REGISTRATION: AgentRegistration = AgentRegistration {

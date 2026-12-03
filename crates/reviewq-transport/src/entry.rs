@@ -9,13 +9,8 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use reviewq_agents::Dispatcher;
-use reviewq_agents::providers::claude::Claude;
 use reviewq_core::actor::Actor;
 use reviewq_core::events::EventLog;
-use reviewq_core::providers::agents::provider::AgentSessions;
-use reviewq_core::providers::agents::services::{
-    Polling, Presence, QuestionCallbacks, SessionCallbacks,
-};
 use reviewq_core::system::SystemControl;
 use reviewq_core::{Core, Error};
 use reviewq_protocol::api::queue::QueueSync;
@@ -60,17 +55,14 @@ use error::ApiError;
 use reviewq_protocol::ids::numbers::Revision;
 
 /// Shared application ports for one ReviewQ listener pair.
-pub trait Store: EventLog + SessionCallbacks + Presence + Polling + QuestionCallbacks {}
-impl<S: EventLog + SessionCallbacks + Presence + Polling + QuestionCallbacks> Store for S {}
+pub trait Store: EventLog {}
+impl<S: EventLog> Store for S {}
 
 pub(super) struct Entry {
     store: Arc<dyn Store>,
     /// The running core: it seals and opens page cursors.
     core: Core,
     refresh_wakeup: Notify,
-    claude: Option<Arc<Claude>>,
-    /// Who made a Claude Code tool call.
-    claude_sessions: Arc<dyn AgentSessions>,
     drawings: diagrams::Cache,
     browser_desktop: Option<BrowserDesktop>,
     system: Option<Arc<dyn SystemControl>>,
@@ -81,7 +73,7 @@ pub(super) struct Entry {
     startup: watch::Receiver<StartupState>,
     event_slots: Arc<Semaphore>,
     auth: Auth,
-    /// The way in for agent tool calls, shared by `/mcp` and the bridge's management route.
+    /// The way in for agent tool calls, shared by `/mcp` and the agents' own tool routes.
     dispatcher: Arc<Dispatcher>,
 }
 
@@ -125,8 +117,8 @@ pub struct ServiceRuntime<'a> {
     pub web: &'a Path,
     pub retained_assets: Option<&'a Path>,
     pub source_poll_interval: Option<Duration>,
-    pub claude: Option<Arc<Claude>>,
-    pub claude_sessions: Arc<dyn AgentSessions>,
+    /// The way in for agent tool calls, which the agents' own routes share.
+    pub dispatcher: Arc<Dispatcher>,
     pub drawing_renderer: Option<Arc<dyn DrawingRenderer>>,
     pub browser_desktop: Option<BrowserDesktop>,
     pub system: Option<Arc<dyn SystemControl>>,
@@ -137,18 +129,11 @@ pub struct ServiceRuntime<'a> {
 
 /// Mounts production assets and the private versioned HTTP routes.
 pub fn router(store: Arc<dyn Store>, runtime: ServiceRuntime<'_>) -> Result<Router, Error> {
-    let dispatcher = Arc::new(Dispatcher::new(
-        runtime.core.clone(),
-        runtime.core.sends_allowed(),
-        runtime.endpoint.browser(),
-    ));
     let entry = Arc::new(Entry {
         store,
         sends_allowed: runtime.core.sends_allowed(),
         core: runtime.core,
         refresh_wakeup: Notify::new(),
-        claude: runtime.claude,
-        claude_sessions: runtime.claude_sessions,
         drawings: diagrams::Cache::new(runtime.drawing_renderer, runtime.shutdown.clone()),
         browser_desktop: runtime.browser_desktop,
         system: runtime.system,
@@ -158,7 +143,7 @@ pub fn router(store: Arc<dyn Store>, runtime: ServiceRuntime<'_>) -> Result<Rout
         startup: runtime.startup.clone(),
         event_slots: Arc::new(Semaphore::new(32)),
         auth: Auth::new(runtime.endpoint)?,
-        dispatcher,
+        dispatcher: runtime.dispatcher,
     });
     let web = runtime.web;
     tokio::spawn(resume_saved_launches(
@@ -260,14 +245,7 @@ pub fn router(store: Arc<dyn Store>, runtime: ServiceRuntime<'_>) -> Result<Rout
             post(questions::answer),
         )
         .route("/sessions/register", post(hosts::register::register))
-        .route("/native/claude/link", post(hosts::claude_link))
-        .merge(hosts::claude::routes())
-        .route(
-            "/native/claude/registration",
-            post(hosts::claude_registration),
-        )
         .merge(features::routes())
-        .merge(mcp::manage_routes())
         .merge(system::routes())
         .merge(history::routes())
         .merge(agent_callbacks::routes(&entry.core)?)

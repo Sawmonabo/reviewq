@@ -5,7 +5,7 @@ use std::sync::Arc;
 use futures_util::future::BoxFuture;
 use reviewq_protocol::api::reports::CallerRole;
 use reviewq_protocol::api::sessions::TerminalHandoff;
-use reviewq_protocol::ids::{AgentSessionId, DeliveryId, InputId, TurnId};
+use reviewq_protocol::ids::{AgentSessionId, DeliveryId, InputId, SessionKey, TurnId};
 use reviewq_protocol::tools::calls::CallerBinding;
 use reviewq_utils::fs::AbsolutePath;
 use rusqlite::Connection;
@@ -18,7 +18,7 @@ use crate::launch::{
 use crate::notifications::NativeOccurrence;
 use crate::providers::agents::descriptor::AgentDescriptor;
 use crate::providers::agents::identity::{AgentBinding, AgentIdentity};
-use crate::providers::agents::routes::Route;
+use crate::providers::agents::routes::{HeaderMap, Route};
 use crate::providers::agents::transcript::LiveTranscript;
 use crate::sessions::identity::{HostProvider, LeadTarget};
 use crate::sessions::interrupt::{InterruptClaim, InterruptGuard, InterruptState};
@@ -91,11 +91,15 @@ pub trait AgentProvider: Send + Sync {
         None
     }
 
+    /// Checking that a request comes from the agent's own plugin, for a route another owner
+    /// serves, such as the action routes for the agent's lead.
+    fn request_proof(&self) -> Option<&dyn RequestProof> {
+        None
+    }
+
     /// The routes its hooks, plugin and install steps call, which the service mounts once.
     /// An agent that is not present declares the same routes.
-    fn routes(&self) -> Vec<Route> {
-        Vec::new()
-    }
+    fn routes(&self) -> Vec<Route>;
 }
 
 /// The agent's sessions: who made a tool call, whether a lead may be sent a message now, and
@@ -264,6 +268,18 @@ pub trait LostSessionRecovery: Send + Sync {
         &self,
         candidate: &Candidate,
     ) -> BoxFuture<'_, Result<(RecoveryAuthorization, ReadyWorkflow)>>;
+}
+
+/// The proof a request of the agent's plugin carries for one session.
+pub trait RequestProof: Send + Sync {
+    /// Admits a request carrying `headers` for `session` when it comes from the plugin that
+    /// session's proof belongs to, or when the session has none to check; `Unauthorized`
+    /// otherwise.
+    fn check<'a>(
+        &'a self,
+        session: &'a SessionKey,
+        headers: &'a HeaderMap,
+    ) -> BoxFuture<'a, Result<()>>;
 }
 
 /// The presences an agent's plugin reported that are to end now.

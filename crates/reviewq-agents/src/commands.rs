@@ -4,7 +4,7 @@
 use std::io::Read;
 use std::time::Duration;
 
-use reviewq_core::providers::agents::commands::{DaemonClient, DaemonRequest};
+use reviewq_core::providers::agents::commands::{DaemonClient, DaemonRequest, RequestLimit};
 use reviewq_protocol::reply::Success;
 use reviewq_protocol::tools::calls::{CompactionReply, StopCheckReply};
 
@@ -70,7 +70,7 @@ pub async fn forward(
             body,
             proof: None,
             reply_limit: REPLY_LIMIT,
-            per_try: Some(REQUEST_TIMEOUT),
+            per_try: RequestLimit::Within(REQUEST_TIMEOUT),
         }),
     )
     .await

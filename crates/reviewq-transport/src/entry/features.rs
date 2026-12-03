@@ -3,7 +3,6 @@
 pub(super) mod actions;
 pub(super) mod decisions;
 pub(super) mod followups;
-pub(super) mod ledger;
 pub(super) mod notifications;
 pub(super) mod recovery;
 pub(super) mod reports;
@@ -12,13 +11,13 @@ use std::sync::Arc;
 
 use axum::routing::get;
 use axum::{Router, extract::DefaultBodyLimit};
+use reviewq_core::actions::{DECLARE, RECONCILE};
 
 use super::Entry;
 
 pub(super) fn routes() -> Router<Arc<Entry>> {
     Router::new()
         .merge(recovery::routes())
-        .merge(ledger::routes())
         .route(
             "/followups/preferences",
             get(followups::preferences).put(followups::save_preferences),
@@ -50,14 +49,11 @@ pub(super) fn routes() -> Router<Arc<Entry>> {
         )
         .route("/runs/{run_id}/action", get(actions::current))
         .route(
-            "/native/actions/declare",
+            DECLARE,
             axum::routing::post(actions::declare)
                 .layer(DefaultBodyLimit::max(actions::MAX_DECLARE_BODY_BYTES)),
         )
-        .route(
-            "/native/actions/reconcile",
-            axum::routing::post(actions::reconcile),
-        )
+        .route(RECONCILE, axum::routing::post(actions::reconcile))
         .route(
             "/reviews/{review_id}/decisions",
             axum::routing::post(decisions::save),

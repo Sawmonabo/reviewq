@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 
 use clap::{Subcommand, ValueEnum};
+use reviewq_core::actions::{DECLARE, RECONCILE};
 use reviewq_protocol::api::actions as dto;
 use reviewq_protocol::ids::GitSha;
 use reviewq_protocol::tools::action::Declaration;
@@ -72,13 +73,10 @@ pub(super) async fn execute(
                     comments,
                 },
             };
-            (
-                "/api/v1/native/actions/declare",
-                serde_json::to_vec(&command)?,
-            )
+            (format!("/api/v1{DECLARE}"), serde_json::to_vec(&command)?)
         }
         Action::Reconcile => (
-            "/api/v1/native/actions/reconcile",
+            format!("/api/v1{RECONCILE}"),
             serde_json::to_vec(&dto::ReconcileCommand {
                 session_key: context.session.clone(),
                 call_id: context.call.clone(),
@@ -86,7 +84,7 @@ pub(super) async fn execute(
         ),
     };
     let reply: Value = context
-        .post(route, &body)
+        .post(&route, &body)
         .await
         .map_err(|error| error.report("publication state", &context.session))?;
     workflow::print(&reply)

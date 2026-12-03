@@ -11,7 +11,7 @@ use reviewq_core::providers::agents::identity::AgentIdentity;
 use reviewq_core::providers::agents::provider::{
     AgentInterrupts, AgentLauncher, AgentProvider, AgentQuestions, AgentSessions, Attention,
     AttentionPoll, DirectSend, HookApproval, HookTrust, LostSessionRecovery, Model, PolledSend,
-    SkillOption, TrackedSession, TranscriptAnchor,
+    RequestProof, SkillOption, TrackedSession, TranscriptAnchor,
 };
 use reviewq_core::providers::agents::routes::Route;
 use reviewq_core::providers::agents::transcript::LiveTranscript;
@@ -46,6 +46,9 @@ pub struct AbsentAgent {
     pub(crate) attention: bool,
     pub(crate) recovery: bool,
     pub(crate) live_transcript: bool,
+    /// The agent's check of its plugin's proof, which reads only the store, so it answers as
+    /// with the agent.
+    pub(crate) request_proof: Option<Box<dyn RequestProof>>,
     /// The agent's routes: each answers as it does without the agent, `Unavailable` where it
     /// needs it.
     pub(crate) routes: Vec<Route>,
@@ -107,6 +110,10 @@ impl AgentProvider for AbsentAgent {
 
     fn live_transcript(&self) -> Option<&dyn LiveTranscript> {
         self.live_transcript.then_some(&AbsentPart)
+    }
+
+    fn request_proof(&self) -> Option<&dyn RequestProof> {
+        self.request_proof.as_deref()
     }
 
     fn routes(&self) -> Vec<Route> {

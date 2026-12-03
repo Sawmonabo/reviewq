@@ -1,0 +1,77 @@
+//! The tool routes the plugin's bridge posts: each reviewing tool, which with the MCP server
+//! calls the one reviewing handler, and one managing call, which runs through the dispatcher
+//! `/mcp` shares; and the read-back Claude's hook asks for after compaction.
+
+use reviewq_core::actor::Actor;
+use reviewq_core::providers::agents::provider::{AgentSessions, CallerClaim};
+use reviewq_core::providers::agents::routes::{RouteRequest, reply};
+use reviewq_core::sessions::HookSession;
+use reviewq_core::sessions::identity::HostProvider;
+use reviewq_core::{Core, Error, Result, reports};
+use reviewq_protocol::tools::calls::{CompactionReply, ToolCallRequest};
+use reviewq_protocol::tools::managing::ManageRequest;
+use reviewq_protocol::tools::{Tool, ToolGroup};
+use serde_json::value::RawValue;
+
+use super::ClaudeRoutes;
+use crate::providers::claude::provider::ClaudeSessions;
+use crate::tools::reviewing;
+
+/// A reviewing tool's route: `{binding,input}` from the plugin's bridge, which must carry the
+/// module's proof for the bound session. Replies with the tool's result, or the common error
+/// reply with `fieldErrors` for a refused input. A body that is not a `ToolCallRequest` is
+/// `InvalidRequest`.
+pub(super) async fn reviewing(
+    routes: &ClaudeRoutes,
+    request: RouteRequest,
+    tool: Tool,
+) -> Result<Box<RawValue>> {
+    let call: ToolCallRequest = request.decode()?;
+    let session = call.binding.session_key.clone();
+    let caller = ClaudeSessions.read_caller(CallerClaim::Bound(call.binding))?;
+    routes.proof.require(&request.headers, &session).await?;
+    let result = reviewing::call(
+        &routes.core,
+        HostProvider::Claude,
+        caller,
+        tool,
+        &call.input,
+    )
+    .await?;
+    reply(&result)
+}
+
+/// The managing call: `{tool,input}` from the plugin's bridge, with no proof and no linked
+/// review, since the tools reach every configured project. Replies with the tool's result as
+/// `data`, as the reviewing routes reply, or the common error reply. The call waits for its
+/// turn and runs within its deadline as an MCP call does, and its result has the same bound.
+pub(super) async fn managing(
+    routes: &ClaudeRoutes,
+    request: RouteRequest,
+) -> Result<Box<RawValue>> {
+    let call: ManageRequest = request.decode()?;
+    let tool = Tool::from_name(&call.tool)
+        .filter(|tool| tool.group() == ToolGroup::Managing)
+        .ok_or(Error::InvalidRequest)?;
+    // The deadline runs from the request's arrival, before its body was read.
+    let result = routes
+        .dispatcher
+        .manage(Actor::agent(), tool, call.input, request.arrived)
+        .await?;
+    reply(&result)
+}
+
+/// The read-back text for a host's hook after compaction, which is empty when `session` is
+/// `None` or leads no review.
+pub(super) async fn read_back(
+    core: &Core,
+    session: Option<HookSession>,
+) -> Result<CompactionReply> {
+    let text = match session {
+        Some(session) => reports::reminder::reminder(&core.reports(), session).await?,
+        None => None,
+    };
+    Ok(CompactionReply {
+        text: text.unwrap_or_default(),
+    })
+}
