@@ -3,7 +3,7 @@
 CARGO_DRIVER ?= cargo
 BUILD_JOBS ?= 2
 TEST_THREADS ?= 2
-PACKAGE ?= reviewq
+PACKAGE ?= reviewq-cli
 RELEASE_OUT ?= target/release-assets
 # The browser's types: the schema and the one text json2ts writes from it stay under target/ and
 # are never kept; the modules export-schema splits that text into are kept.
@@ -74,7 +74,7 @@ package:
 		[ -z "$$(git status --porcelain)" ] || { printf '%s\n' 'Package an exact committed source tree.' >&2; exit 1; }; \
 		source=$$(git rev-parse HEAD); \
 		$(MAKE) --no-print-directory web-build; \
-		cargo build --locked --release -p reviewq -j $(BUILD_JOBS); \
+		cargo build --locked --release -p reviewq-cli -j $(BUILD_JOBS); \
 		metadata=$$(cargo metadata --locked --format-version 1 --no-deps); \
 		target=$$(printf '%s\n' "$$metadata" | sed -n 's/.*"target_directory":"\([^"]*\)".*/\1/p'); \
 		[ -n "$$target" ] || { printf '%s\n' 'Cargo did not report its target folder.' >&2; exit 1; }; \

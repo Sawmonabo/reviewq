@@ -16,7 +16,7 @@ use sha2::Digest;
 pub(crate) mod agents;
 pub(crate) mod bridge;
 pub(crate) mod build;
-mod bundle;
+pub(crate) mod bundle;
 pub(crate) mod data;
 mod files;
 mod managed;
@@ -25,7 +25,7 @@ mod retention;
 pub(crate) mod start_door;
 pub(crate) mod uninstall;
 mod windows;
-use crate::{native_client, service};
+use crate::{client, service};
 use bundle::Bundle;
 use data_encoding::HEXLOWER;
 pub(crate) use managed::{Managed, Unmanaged};
@@ -38,12 +38,6 @@ use reviewq_utils::text::with_full_stop;
 use service::StartupCheck;
 
 pub(crate) type Failure = Box<dyn std::error::Error + Send + Sync>;
-
-pub(crate) fn verify_bundle(path: &Path) -> Result<(), Failure> {
-    let bundle = Bundle::read(path)?;
-    println!("{} {}", bundle.manifest.version, bundle.id);
-    Ok(())
-}
 
 #[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -424,7 +418,7 @@ pub(crate) async fn install(bundle_path: &Path) -> Result<(), Failure> {
         runtime_settings::config_path(&paths.profile, false).display(),
     );
     let mcp_url = endpoint.mcp_url();
-    let daemon: Arc<dyn DaemonClient> = Arc::new(native_client::Daemon(endpoint));
+    let daemon: Arc<dyn DaemonClient> = Arc::new(client::Daemon(endpoint));
     let mut closing = Vec::new();
     for (agent, cx) in &mut contexts {
         cx.mcp_url = Some(mcp_url.clone());

@@ -1,31 +1,34 @@
-use std::fs::DirBuilder;
-use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+//! `reviewq serve`: settles the data directory, the web folder and the mode, builds the
+//! installation the service runs under, and hands them to the service.
+
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
 use data_encoding::HEXLOWER;
-use reviewq_daemon::endpoint::{
-    ServiceEndpoint, default_data_dir, read_endpoint, validate_data_dir,
-};
+use reviewq_daemon::endpoint::validate_data_dir;
 use reviewq_daemon::http::listener::raise_open_files;
 use reviewq_daemon::installation::Installation;
 use reviewq_daemon::runtime_settings::{self, Settings};
 use reviewq_daemon::{Options, agent_key};
 use reviewq_platform::process;
+use reviewq_utils::fs::{DirRefusal, create_private_dirs};
 
 use crate::cli::Serve;
-use crate::install;
+use crate::{install, runtime};
 
 type Failure = Box<dyn std::error::Error + Send + Sync>;
 
-pub(crate) fn profile(override_path: Option<PathBuf>) -> Result<PathBuf, Failure> {
-    if let Some(path) = override_path {
-        return Ok(path);
+/// Serves the data directory the global `--profile` or `--runtime-root` names, or the
+/// installed one, in the foreground until the service stops.
+pub(crate) async fn serve(profile: Option<PathBuf>, options: Serve) -> Result<(), Failure> {
+    if options.managed && profile.is_some() {
+        return Err("The managed unit uses the installed XDG profile.".into());
     }
-    Ok(default_data_dir().ok_or("cannot resolve a private profile")?)
-}
-
-pub(crate) async fn serve(profile: PathBuf, options: Serve) -> Result<(), Failure> {
+    let profile = match (profile, options.runtime_root.as_ref()) {
+        (Some(_), Some(_)) => return Err("use either --profile or --runtime-root".into()),
+        (None, Some(root)) => root.clone(),
+        (profile, None) => runtime::profile(profile)?,
+    };
     raise_open_files();
     let settings = Settings::load(&profile, options.validation)?;
     let port = settings.port(options.port)?;
@@ -46,16 +49,16 @@ pub(crate) async fn serve(profile: PathBuf, options: Serve) -> Result<(), Failur
     if !web.join("index.html").is_file() {
         return Err("build the browser assets before serving".into());
     }
-    if options.validation && profile == self::profile(None)? {
+    if options.validation && profile == runtime::profile(None)? {
         return Err("validation requires a separate private runtime".into());
     }
-    create_profile(&profile)?;
+    create_data_dir(&profile)?;
     let agent_verifier = agent_key::verifier(&profile)?;
     let build_digest = HEXLOWER.encode(&process::executable_digest()?);
     let installation: Arc<dyn Installation> = if options.managed {
         Arc::new(install::Managed::verify(&profile, &build_digest).await?)
     } else {
-        if self::profile(None)
+        if runtime::profile(None)
             .as_ref()
             .is_ok_and(|installed| *installed == profile)
             && install::installed(&install::paths::Paths::resolve()?)?.is_some()
@@ -87,40 +90,20 @@ pub(crate) async fn serve(profile: PathBuf, options: Serve) -> Result<(), Failur
     .await
 }
 
-fn create_profile(path: &Path) -> Result<(), Failure> {
+/// Makes the data directory at the absolute `path` and each missing folder above it, private
+/// to the user, then checks that it is the user's own private folder.
+fn create_data_dir(path: &Path) -> Result<(), Failure> {
     if !path.is_absolute() || path.components().any(|part| part == Component::ParentDir) {
         return Err("the profile must be a canonical absolute path".into());
     }
-    let user = rustix::process::getuid().as_raw();
-    let mut current = PathBuf::from("/");
-    for name in path.components().filter_map(|part| match part {
-        Component::Normal(name) => Some(name),
-        _ => None,
-    }) {
-        current.push(name);
-        match current.symlink_metadata() {
-            Ok(meta) if meta.is_dir() => {}
-            Ok(_) => return Err("profile ancestors must be real directories".into()),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                if current
-                    .parent()
-                    .ok_or("missing profile parent")?
-                    .metadata()?
-                    .uid()
-                    != user
-                {
-                    return Err("cannot create a profile below an unowned parent".into());
-                }
-                DirBuilder::new().mode(0o700).create(&current)?;
+    create_private_dirs(path).map_err(|refusal| -> Failure {
+        match refusal {
+            DirRefusal::NotDirectory(_) => "profile ancestors must be real directories".into(),
+            DirRefusal::UnownedParent(_) => {
+                "cannot create a profile below an unowned parent".into()
             }
-            Err(error) => return Err(error.into()),
+            DirRefusal::Io(error) => error.into(),
         }
-    }
+    })?;
     validate_data_dir(path)
-}
-
-pub(crate) fn read_native_endpoint(profile: &Path) -> Result<ServiceEndpoint, Failure> {
-    let endpoint = read_endpoint(profile)?;
-    install::bridge::verify(profile, &endpoint)?;
-    Ok(endpoint)
 }

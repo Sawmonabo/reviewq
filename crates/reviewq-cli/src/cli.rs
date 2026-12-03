@@ -1,22 +1,15 @@
 use std::path::PathBuf;
-use std::sync::Arc;
 
 use clap::builder::PossibleValuesParser;
-use clap::{
-    Arg, ArgAction, ArgMatches, Args, CommandFactory, FromArgMatches, Parser, Subcommand,
-    value_parser,
-};
+use clap::{Arg, ArgAction, ArgMatches, Args, CommandFactory, Parser, Subcommand, value_parser};
 use reviewq_agents::AGENT_PROVIDERS;
-use reviewq_core::providers::agents::commands::{
-    AgentCommand, ArgKind, CommandArg, CommandArgs, CommandInput,
-};
+use reviewq_core::providers::agents::commands::{AgentCommand, ArgKind, CommandArg, CommandArgs};
+use reviewq_core::providers::tool_names;
+use reviewq_git_hosting::GIT_HOSTING_PROVIDERS;
+use reviewq_issue_trackers::ISSUE_TRACKER_PROVIDERS;
 use reviewq_protocol::ids::{GitSha, NotificationId, SubmissionId};
 
-use crate::{install, native_client, runtime, service, start_door};
-
-mod action;
-mod workflow;
-mod workspace;
+use crate::commands::{action, review};
 
 /// Where the agents' visible commands list in `reviewq --help`: between `refresh` and
 /// `review`.
@@ -24,23 +17,26 @@ const AGENT_COMMANDS: usize = 10;
 /// Where the agents' hidden commands start in `reviewq internal --help`: after the program's
 /// own.
 const AGENT_HIDDEN_COMMANDS: usize = 3;
+/// `action reconcile`'s help line, naming the Git hosting provider.
+const RECONCILE_ABOUT: &str = "Recheck the current action against fresh {git_hosting} evidence";
 
 type Failure = Box<dyn std::error::Error + Send + Sync>;
 
 #[derive(Parser)]
 #[command(
+    name = "reviewq",
     version,
     about = "Work with registered reviews and their native conversations"
 )]
-struct CommandLine {
+pub(crate) struct CommandLine {
     #[arg(long, global = true)]
-    profile: Option<PathBuf>,
+    pub(crate) profile: Option<PathBuf>,
     #[command(subcommand)]
-    command: Option<Command>,
+    pub(crate) command: Option<Command>,
 }
 
 #[derive(Subcommand)]
-enum Command {
+pub(crate) enum Command {
     /// Install or update the user service from a local release.
     #[command(display_order = 0)]
     Install {
@@ -88,7 +84,7 @@ enum Command {
         target: String,
         sha: GitSha,
         #[arg(value_enum)]
-        disposition: workspace::Disposition,
+        disposition: review::Disposition,
         /// Reuse this ID to recover an earlier decision response.
         #[arg(long)]
         submission_id: Option<SubmissionId>,
@@ -103,7 +99,7 @@ enum Command {
     #[command(display_order = 13)]
     Action {
         #[command(flatten)]
-        scope: workflow::Profile,
+        scope: action::Scope,
         #[command(subcommand)]
         command: action::Action,
     },
@@ -115,7 +111,7 @@ enum Command {
 }
 
 #[derive(Subcommand)]
-enum Internal {
+pub(crate) enum Internal {
     VerifyBundle {
         directory: PathBuf,
     },
@@ -156,118 +152,32 @@ pub(crate) struct Open {
     pub(crate) print_url: bool,
 }
 
-pub(crate) fn run() -> Result<(), Failure> {
-    let mut command = command_line();
-    let mut matches = command.get_matches_mut();
-    if let Some((agent, args)) = agent_command(&matches) {
-        let profile = matches.get_one::<PathBuf>("profile").cloned();
-        return tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()?
-            .block_on(run_agent(agent, args, profile));
-    }
-    let options = CommandLine::from_arg_matches_mut(&mut matches)
-        .unwrap_or_else(|error| error.format(&mut command).exit());
-    let mut runtime = if matches!(options.command, Some(Command::Serve(_))) {
-        let mut runtime = tokio::runtime::Builder::new_multi_thread();
-        runtime.worker_threads(2);
-        runtime
-    } else {
-        tokio::runtime::Builder::new_current_thread()
-    };
-    runtime.enable_all().build()?.block_on(execute(options))
-}
-
-async fn execute(options: CommandLine) -> Result<(), Failure> {
-    if options.profile.is_some()
-        && matches!(
-            options.command,
-            Some(
-                Command::Install { .. }
-                    | Command::Uninstall { .. }
-                    | Command::Start
-                    | Command::Stop
-                    | Command::Logs
-                    | Command::NotifyTest
-            )
-        )
-    {
-        return Err("Managed lifecycle commands use the installed XDG profile.".into());
-    }
-    match options.command {
-        Some(Command::Install { from }) => install::install(&from).await,
-        Some(Command::Uninstall {
-            delete_data,
-            expect_store,
-        }) => {
-            install::uninstall::uninstall(install::uninstall::Options {
-                delete_data,
-                expect_store,
-            })
-            .await
-        }
-        Some(Command::Start) => service::operate(true).await,
-        Some(Command::Stop) => service::operate(false).await,
-        Some(Command::Logs) => service::logs().await,
-        Some(Command::NotifyTest) => service::notify().await,
-        Some(Command::Serve(serve)) => {
-            if serve.managed && options.profile.is_some() {
-                return Err("The managed unit uses the installed XDG profile.".into());
-            }
-            let profile = match (options.profile, serve.runtime_root.as_ref()) {
-                (Some(_), Some(_)) => return Err("use either --profile or --runtime-root".into()),
-                (None, Some(root)) => root.clone(),
-                (profile, None) => runtime::profile(profile)?,
-            };
-            runtime::serve(profile, serve).await
-        }
-        Some(Command::Status) => native_client::status(&runtime::profile(options.profile)?).await,
-        Some(Command::Refresh) => native_client::refresh(&runtime::profile(options.profile)?).await,
-        Some(Command::Review {
-            target,
-            sha,
-            disposition,
-            submission_id,
-        }) => {
-            workspace::review(
-                &runtime::profile(options.profile)?,
-                target,
-                sha,
-                disposition,
-                submission_id,
-            )
-            .await
-        }
-        Some(Command::Ack { ids }) => {
-            workspace::ack(&runtime::profile(options.profile)?, ids).await
-        }
-        Some(Command::Action { scope, command }) => {
-            action::execute(options.profile, scope, command).await
-        }
-        Some(Command::Internal(Internal::VerifyBundle { directory })) => {
-            crate::install::verify_bundle(&directory)
-        }
-        Some(Command::Internal(Internal::BuildRelease {
-            web,
-            source,
-            output,
-        })) => install::build::build_release(&web, &source, output.as_deref()).await,
-        Some(Command::Internal(Internal::McpHeaders)) => {
-            let headers = reviewq_daemon::agent_key::headers(&runtime::profile(options.profile)?)?;
-            println!("{headers}");
-            Ok(())
-        }
-        Some(Command::StartDoor) => start_door::run().await,
-        Some(Command::Open(open)) => service::open(options.profile, open).await,
-        None => service::open(options.profile, Open::default()).await,
-    }
-}
-
 /// The program's commands with each agent's: its visible ones at the top level, between
 /// `refresh` and `review`, and its hidden ones under `internal`, where each agent's first
-/// lists before any agent's second, and commands in the same place list by name.
-fn command_line() -> clap::Command {
-    let mut command = CommandLine::command();
+/// lists before any agent's second, and commands in the same place list by name. The help
+/// lines that name a provider are filled from the providers this program is built with.
+pub(crate) fn command_line() -> Result<clap::Command, Failure> {
+    let names = tool_names(
+        AGENT_PROVIDERS.iter().map(|agent| agent.descriptor),
+        GIT_HOSTING_PROVIDERS
+            .iter()
+            .map(|provider| provider.descriptor),
+        ISSUE_TRACKER_PROVIDERS
+            .iter()
+            .map(|provider| provider.descriptor),
+    )?;
+    // Each command keeps its place: clap's `mut_subcommand` would move it last.
+    let mut command = CommandLine::command().mut_subcommands(|command| {
+        if command.get_name() != "action" {
+            return command;
+        }
+        command.mut_subcommands(|action| {
+            if action.get_name() != "reconcile" {
+                return action;
+            }
+            action.about(names.fill(RECONCILE_ABOUT))
+        })
+    });
     for agent in AGENT_PROVIDERS {
         for visible in agent.commands {
             command = command.subcommand(subcommand(visible).display_order(AGENT_COMMANDS));
@@ -283,7 +193,7 @@ fn command_line() -> clap::Command {
                 })
         });
     }
-    command
+    Ok(command)
 }
 
 /// An agent's command as clap lists and reads it.
@@ -324,7 +234,7 @@ fn argument(declared: &CommandArg) -> Arg {
 
 /// The agent's command `matches` chose, with its arguments' values; `None` for the program's
 /// own.
-fn agent_command(matches: &ArgMatches) -> Option<(&'static AgentCommand, CommandArgs)> {
+pub(crate) fn agent_command(matches: &ArgMatches) -> Option<(&'static AgentCommand, CommandArgs)> {
     let (name, chosen) = matches.subcommand()?;
     let (hidden, (name, chosen)) = match name {
         "internal" => (true, chosen.subcommand()?),
@@ -354,30 +264,6 @@ fn agent_command(matches: &ArgMatches) -> Option<(&'static AgentCommand, Command
     Some((command, args))
 }
 
-/// Runs an agent's command over the data directory `profile` chooses. A command that always
-/// succeeds exits 0 whatever happens, so it never breaks the agent's session.
-async fn run_agent(
-    command: &AgentCommand,
-    args: CommandArgs,
-    profile: Option<PathBuf>,
-) -> Result<(), Failure> {
-    let data_dir = match runtime::profile(profile) {
-        Ok(data_dir) => data_dir,
-        Err(_) if command.always_succeeds => return Ok(()),
-        Err(error) => return Err(error),
-    };
-    let input = CommandInput {
-        daemon: Arc::new(native_client::DataDir(data_dir.clone())),
-        data_dir,
-        args,
-    };
-    let result = (command.run)(input).await;
-    if command.always_succeeds {
-        return Ok(());
-    }
-    result
-}
-
 #[cfg(test)]
 mod tests {
     use reviewq_agents::AGENT_PROVIDERS;
@@ -387,7 +273,7 @@ mod tests {
     /// the derived ones last unless it is told where.
     #[test]
     fn help_lists_the_agents_commands_between_refresh_and_review() {
-        let help = super::command_line().render_help().to_string();
+        let help = super::command_line().unwrap().render_help().to_string();
         let listed: Vec<&str> = help
             .lines()
             .skip_while(|line| *line != "Commands:")

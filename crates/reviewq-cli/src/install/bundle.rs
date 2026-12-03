@@ -33,7 +33,7 @@ pub(super) const STORE: i64 = 2;
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Manifest {
+pub(crate) struct Manifest {
     format: u32,
     pub version: String,
     target: String,
@@ -61,21 +61,21 @@ impl Manifest {
 
 #[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Entry {
+pub(crate) struct Entry {
     pub path: String,
     pub mode: u32,
     pub size: u64,
     pub sha256: String,
 }
 
-pub(super) struct Bundle {
+pub(crate) struct Bundle {
     pub id: String,
     pub root: PathBuf,
     pub manifest: Manifest,
 }
 
 impl Bundle {
-    pub(super) fn read(path: &Path) -> Result<Self, Failure> {
+    pub(crate) fn read(path: &Path) -> Result<Self, Failure> {
         let bundle = Self::inventory(path)?;
         bundle.verify_supported()?;
         bundle.verify()?;

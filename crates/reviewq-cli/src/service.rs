@@ -11,7 +11,7 @@ use reviewq_platform::{process::run_command, systemd};
 use tokio::process::Command;
 
 use crate::install::{self, Failure, paths::Paths};
-use crate::{cli::Open, native_client, runtime};
+use crate::{cli::Open, client, runtime};
 
 pub(crate) const UNIT: &str = "reviewq.service";
 /// The start door's socket unit. Each connection to it starts one `reviewq start-door`.
@@ -23,6 +23,16 @@ const START_DOOR_INSTANCE: &str = "reviewq-start@check.service";
 pub(crate) const START_DOOR_INSTANCES: &str = "reviewq-start@*.service";
 /// The transient service the dashboard's uninstall runs in, outside `reviewq.service`.
 pub(crate) const UNINSTALL_JOB: &str = "reviewq-uninstall";
+/// The oldest systemd that loads ReviewQ's units: the `:` their `ExecStart` begins with
+/// arrived in 242, after every other setting they use.
+const OLDEST_SYSTEMD: u32 = 242;
+
+pub(crate) enum StartupCheck {
+    Identity,
+    Recovered,
+    Operational,
+}
+
 /// The service unit from `template`, with each agent's setting in place of its
 /// `Environment=@<agent>@` line, given in the list's order as the agent's ID and setting.
 pub(crate) fn unit(
@@ -96,10 +106,6 @@ fn replace_once(text: &mut String, placeholder: &str, value: &str) -> Result<(),
     Ok(())
 }
 
-/// The oldest systemd that loads ReviewQ's units: the `:` their `ExecStart` begins with
-/// arrived in 242, after every other setting they use.
-const OLDEST_SYSTEMD: u32 = 242;
-
 /// Fails when the user manager does not answer or is too old to load ReviewQ's units, so an
 /// install there stops before it writes one. A version ReviewQ cannot read passes.
 pub(crate) async fn loads_unit() -> Result<(), Failure> {
@@ -147,12 +153,6 @@ pub(crate) async fn switch(verb: &str) -> Result<(), Failure> {
     Ok(systemd::control(verb, UNIT).await?)
 }
 
-pub(crate) enum StartupCheck {
-    Identity,
-    Recovered,
-    Operational,
-}
-
 pub(crate) async fn ready(
     paths: &Paths,
     digest: &str,
@@ -161,7 +161,7 @@ pub(crate) async fn ready(
 ) -> Result<ServiceIdentity, Failure> {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
     let executable = paths.profile.join("current/bin/reviewq").canonicalize()?;
-    let client = native_client::client()?;
+    let client = client::client()?;
     loop {
         let (found, pid) =
             systemd::systemctl(&["show", UNIT, "--property=MainPID", "--value"], true).await?;
@@ -172,9 +172,9 @@ pub(crate) async fn ready(
                 .is_ok_and(|running| running == executable)
             && let Ok(endpoint) = read_endpoint_with_build(&paths.profile, digest)
         {
-            let status = native_client::signed(&client, &endpoint, "GET", "/api/v1/status", b"");
+            let status = client::signed(&client, &endpoint, "GET", "/api/v1/status", b"");
             if let Ok(Ok(bytes)) = tokio::time::timeout_at(deadline, status).await {
-                let ready = native_client::verify_service(&endpoint, &bytes)?;
+                let ready = client::verify_service(&endpoint, &bytes)?;
                 let identity = endpoint.identity().clone();
                 if identity.store_schema != schema || identity.store_application_id != 0x5256_5132 {
                     return Err("The service opened an unexpected store format.".into());
@@ -254,7 +254,7 @@ pub(crate) async fn open(
             ensure_running(&paths, &current).await?;
         }
     }
-    native_client::open(&profile, options).await
+    client::open(&profile, options).await
 }
 
 pub(crate) async fn logs() -> Result<(), Failure> {

@@ -1938,38 +1938,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "reviewq"
-version = "0.1.0"
-dependencies = [
- "axum",
- "clap",
- "data-encoding",
- "futures-util",
- "getrandom 0.4.3",
- "hyper",
- "hyper-util",
- "regex",
- "reqwest",
- "reviewq-agents",
- "reviewq-core",
- "reviewq-daemon",
- "reviewq-git-hosting",
- "reviewq-issue-trackers",
- "reviewq-platform",
- "reviewq-protocol",
- "reviewq-store",
- "reviewq-transport",
- "reviewq-utils",
- "rustix",
- "serde",
- "serde_json",
- "sha2",
- "tempfile",
- "tokio",
- "uuid",
-]
-
-[[package]]
 name = "reviewq-agents"
 version = "0.1.0"
 dependencies = [
@@ -1996,6 +1964,37 @@ dependencies = [
  "tokio",
  "tokio-tungstenite",
  "url",
+ "uuid",
+]
+
+[[package]]
+name = "reviewq-cli"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "clap",
+ "data-encoding",
+ "futures-util",
+ "getrandom 0.4.3",
+ "hyper",
+ "hyper-util",
+ "regex",
+ "reqwest",
+ "reviewq-agents",
+ "reviewq-core",
+ "reviewq-daemon",
+ "reviewq-git-hosting",
+ "reviewq-issue-trackers",
+ "reviewq-platform",
+ "reviewq-protocol",
+ "reviewq-store",
+ "reviewq-utils",
+ "rustix",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "tokio",
  "uuid",
 ]
 
@@ -2151,13 +2150,6 @@ dependencies = [
  "thiserror",
  "tokio",
  "uuid",
-]
-
-[[package]]
-name = "reviewq-transport"
-version = "0.1.0"
-dependencies = [
- "axum",
 ]
 
 [[package]]

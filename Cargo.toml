@@ -8,9 +8,8 @@ members = [
     "crates/reviewq-git-hosting",
     "crates/reviewq-issue-trackers",
     "crates/reviewq-store",
-    "crates/reviewq-transport",
     "crates/reviewq-daemon",
-    "crates/reviewq",
+    "crates/reviewq-cli",
 ]
 resolver = "3"
 

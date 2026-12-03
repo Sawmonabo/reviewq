@@ -7,6 +7,7 @@ use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
 
+use reviewq_agents::AGENT_PROVIDERS;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, Command};
 
@@ -41,6 +42,22 @@ async fn serve(root: &Path) -> (Child, String) {
     .await
     .expect("the service starts");
     (service, address)
+}
+
+/// The hidden command an agent's plugin runs for its management calls: the one whose
+/// argument takes `manage`.
+fn bridge_command() -> &'static str {
+    AGENT_PROVIDERS
+        .iter()
+        .flat_map(|agent| agent.hidden_commands)
+        .find(|command| {
+            command
+                .args
+                .iter()
+                .any(|arg| arg.choices.contains(&"manage"))
+        })
+        .expect("an agent declares a bridge that takes manage calls")
+        .name
 }
 
 /// Runs `reviewq --profile <profile> internal <arguments>` with `input` on stdin and returns
@@ -115,7 +132,7 @@ async fn the_agent_tools_answer_on_both_doors() {
     // A Claude session that links no review, and carries no companion proof, still searches.
     let session = "0e7b1c58-8f3e-4c55-9a51-3f6c2f0b6a11";
     let call = br#"{"tool":"search_reviews","callId":"toolu_01","input":{"filter":"all"}}"#;
-    let (answered, reply) = internal(&profile, &["claude-bridge", "manage", session], call).await;
+    let (answered, reply) = internal(&profile, &[bridge_command(), "manage", session], call).await;
     assert!(answered, "the bridge answers");
     let reply: serde_json::Value = serde_json::from_slice(&reply).unwrap();
     assert_eq!(reply["data"]["total"], 0, "{reply}");

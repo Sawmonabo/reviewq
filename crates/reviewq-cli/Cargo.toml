@@ -1,9 +1,13 @@
 [package]
-name = "reviewq"
+name = "reviewq-cli"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
+
+[[bin]]
+name = "reviewq"
+path = "src/main.rs"
 
 [dependencies]
 axum = { version = "=0.8.9", default-features = false, features = ["http1", "json", "tokio"] }
@@ -23,7 +27,6 @@ reviewq-issue-trackers.workspace = true
 reviewq-platform.workspace = true
 reviewq-protocol = { path = "../reviewq-protocol" }
 reviewq-store.workspace = true
-reviewq-transport = { path = "../reviewq-transport" }
 reviewq-utils.workspace = true
 rustix = { version = "1.1", features = ["fs", "process"] }
 serde = { version = "1.0.229", features = ["derive"] }

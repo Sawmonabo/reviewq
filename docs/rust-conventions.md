@@ -4,7 +4,7 @@ Use the workspace's pinned Rust 1.100.0 toolchain, Edition 2024, resolver 3 and 
 
 ## Workspace package names
 
-Put each package directly in `crates/<package-name>/`. Use kebab-case for library package names, with the `reviewq-` prefix and hyphens between words. For example, `crates/reviewq-store/` contains package `reviewq-store`, which Rust imports as `reviewq_store`. Keep the `reviewq` executable in `crates/reviewq/`.
+Put each package directly in `crates/<package-name>/`. Use kebab-case for library package names, with the `reviewq-` prefix and hyphens between words. For example, `crates/reviewq-store/` contains package `reviewq-store`, which Rust imports as `reviewq_store`. Keep the `reviewq` executable in `crates/reviewq-cli/`: package `reviewq-cli`, whose binary target is named `reviewq`.
 
 Matching names makes it easy to find a package's source from a command like `cargo check -p reviewq-store`. Cargo lists workspace members by path and defaults a new package's name to its directory name. It replaces hyphens with underscores for default library target names and uses the package name for the binary defined by `src/main.rs`. [Cargo workspaces](https://doc.rust-lang.org/cargo/reference/workspaces.html#the-members-and-exclude-fields) · [Cargo new](https://doc.rust-lang.org/cargo/commands/cargo-new.html) · [Cargo targets](https://doc.rust-lang.org/cargo/reference/cargo-targets.html)
 
@@ -18,8 +18,8 @@ Matching names makes it easy to find a package's source from a command like `car
 | `reviewq-git-hosting` | Git hosting providers: GitLab's reads, its upstream DTOs and its diff reader. | Read one page of a merge request's file diffs as a stream. |
 | `reviewq-issue-trackers` | Issue tracker providers: Jira's reads, its upstream DTOs and its wiki converter. | Read one page of a board's issues in its configured statuses. |
 | `reviewq-agents` | Each agent's part of the agent contract, its upstream DTOs, reads and effects, and the tools agents call. | Verify the target session and observe native delivery. |
-| `reviewq-transport` | HTTP, event and MCP endpoints, authentication, input limits and mapping between protocol and app types. | Browser and MCP invoke the same send use case. |
-| `reviewq` | CLI, composition, installation and process lifetime. | Construct adapters and pass them into app services at startup. |
+| `reviewq-daemon` | HTTP, event and MCP endpoints, authentication, input limits and mapping between protocol and app types. | Browser and MCP invoke the same send use case. |
+| `reviewq-cli` | CLI, composition, installation and process lifetime. | Construct adapters and pass them into app services at startup. |
 
 Start in the file that owns the behavior. A single operation may need only a new function. Keep field mapping at the boundary where meanings differ. A SQL row, native JSON payload and public HTTP response can each change independently. For a shared rule or identity, use one canonical domain definition. Trace the binary route, adapter, use case and all callers before changing its semantics.
 
