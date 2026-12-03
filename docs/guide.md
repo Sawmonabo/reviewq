@@ -38,7 +38,7 @@ curl -fsSL https://raw.githubusercontent.com/Sawmonabo/reviewq/main/install.sh |
 curl -fsSL https://raw.githubusercontent.com/Sawmonabo/reviewq/main/install.sh | sh -s -- --dry-run
 ```
 
-The installer puts everything in your own profile. It never uses sudo and refuses to run as root.
+The installer puts everything in your home folder. It never uses sudo and refuses to run as root.
 
 While the project has no release yet, the plain line builds the `main` branch from source and says so. A source build takes a few minutes, needs about 4 GB of free disk while it runs, and needs `git`, a C compiler and `make`. When one is missing, the installer prints the one package line to run and stops. Rust, Node and pnpm are fetched into a work folder when your machine lacks them, and deleted afterwards. If you already use rustup, the pinned Rust version is added to it instead.
 

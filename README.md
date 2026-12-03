@@ -42,7 +42,7 @@ curl -fsSL https://raw.githubusercontent.com/Sawmonabo/reviewq/main/install.sh |
 reviewq
 ```
 
-The first line installs ReviewQ into your own profile, without sudo. The second opens the dashboard. Run the first line again to update. The [guide](docs/guide.md#what-you-need) lists what you need and the install options.
+The first line installs ReviewQ into your home folder, without sudo. The second opens the dashboard. Run the first line again to update. The [guide](docs/guide.md#what-you-need) lists what you need and the install options.
 
 ## Your first review
 

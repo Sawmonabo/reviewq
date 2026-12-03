@@ -1,85 +1,80 @@
 # ReviewQ project layout
 
-The repository contains a Rust workspace, a Vite browser app and their checks. The layout below assigns each planned file to its first production use and its subsequent owner. SLICE implements a narrow working review inside these same paths. The full feature owner takes that implementation forward. Create a module when its first consumer lands. [Task graph and integration ownership](plans/roadmap.md)
+The repository holds a Rust workspace of ten crates, a Vite browser app and their checks. Who may use whom is in the [crate table](../crates/AGENTS.md), the one copy of that rule.
 
-## Existing scaffold
+```text
+.
+├── AGENTS.md, crates/AGENTS.md, web/AGENTS.md   repository, Rust and web rules
+├── Cargo.toml, Cargo.lock, rust-toolchain.toml, rustfmt.toml, clippy.toml, deny.toml
+├── .cargo/config.toml, .config/nextest.toml, .mbx.toml   build jobs, test slots, build cache
+├── Makefile                                     every check and build command
+├── crates/reviewq-*/                            the ten crates
+├── web/                                         the browser app, its tooling and tests
+├── docs/                                        guide, development notes and specifications
+├── scripts/with-tools.sh                        runs a command with the pinned toolchains
+├── install.sh                                   the one-line installer
+├── .github/workflows/                           CI and the release workflow
+└── LICENSE, NOTICE, README.md
+```
 
-| Path | Scope |
-| --- | --- |
-| `AGENTS.md`, `crates/AGENTS.md`, `web/AGENTS.md` | Repository rules, Rust import policy, browser ownership and interaction requirements |
-| `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`, `rustfmt.toml`, `.cargo/`, `.config/nextest.toml`, `.mbx.toml` | Pinned workspace, per-checkout build configuration, cache and test scheduling |
-| `Makefile`, `deny.toml` | Root check commands, and the crates permitted to use SQLite, the MCP library, the HTTP server and client, and the file watcher |
-| `crates/reviewq-*/` | Six libraries and the binary package, `reviewq-cli`. Each has its own Cargo manifest. The binary owns the existing CLI/version entry. |
-| `web/package.json`, `web/pnpm-lock.yaml`, `web/pnpm-workspace.yaml`, `web/tsconfig.json` | One browser dependency graph, frozen install and strict TS build |
-| `web/{vite.config,playwright.config,dependency-cruiser,eslint.config}.mjs`, `web/knip.json`, `web/.prettierrc.json` | Dev/build, browser test, import boundaries, lint, unused reachability and formatting |
-| `web/index.html`, `web/src/main.tsx`, `web/src/app/App.tsx`, `web/tests/` | Browser entry, application shell and initial browser checks |
+## Crates
 
-The integration writer changes workspace/member manifests, locks, shared module roots, command registries, route assembly and application composition on the current integration revision. Each leaf owner supplies concrete symbols, dependency features, auth/limits, first caller and focused check. Build and review the leaf with its registrations in an existing writer checkout. Merge them together. The downstream owner starts from the accepted revision and regenerates shared outputs from that tree when needed. [Integration procedure](plans/roadmap.md) · [Build tools](../Makefile)
+- **`reviewq-utils`** holds small helpers that know nothing of reviews: clock, files, hashing, process, text, waiting and small caches.
+- **`reviewq-platform`** talks to the machine: the browser, the terminal, systemd, WSL, desktop notifications and the user's folders. Its `assets/` hold the notification picture and the Windows helper script.
+- **`reviewq-protocol`** defines what crosses a boundary: the API types under `src/api/`, the agents' tool arguments and replies under `src/tools/`, IDs, events and the value lists the browser shares. Its `export-schema` program writes the JSON Schema the browser's types come from.
+- **`reviewq-store`** opens the SQLite file, hands out transactions, runs each owner's schema steps, journals changes and wakes subscribers. It also keeps side caches and the transcript search index. It names no feature's table.
+- **`reviewq-core`** holds the product: one folder per feature (`queue`, `changes`, `launch`, `sessions`, `transcripts`, `reports`, `actions`, `decisions`, `followups`, `notifications`, `settings`, `markdown`), each with its tables and queries, and the provider contracts in `src/providers/`. `Core` opens the store with every owner's schema steps.
+- **`reviewq-agents`** holds the two agent providers under `src/providers/` and the tools agents call: the reviewing and managing tools, the MCP server and the dispatcher that checks the caller. The management skill's one source is `assets/skills/reviewq-manage/SKILL.md`.
+- **`reviewq-git-hosting`** and **`reviewq-issue-trackers`** hold the GitLab and Jira providers: settings checks, lists, reads and the calls behind core's contracts.
+- **`reviewq-daemon`** is the service: start-up, which builds the providers and hands them to core, the HTTP routes under `src/http/`, the background jobs, the service descriptor, the agent key and the diagram renderer.
+- **`reviewq-cli`** builds the program `reviewq`: the command tree, the client of the running service, one file per command under `src/commands/`, the installer under `src/install/` and the hidden `internal` commands, including `build-release`, which writes the release folder. Its `assets/reviewq.service.in` is the user unit template.
 
-## Rust source
+A crate's tests read their data from its `tests/fixtures/` folder, such as the worked report in `crates/reviewq-core/tests/fixtures/worked.md`.
 
-Each package is directly under `crates/` in a directory that matches its package name. Each library has a `src/lib.rs` controlled by the integration writer for public exports. The allowed first-party dependency direction is exact.
+## Providers
 
-| Package | Allowed direct workspace dependencies | Main files and ownership |
-| --- | --- | --- |
-| `reviewq-protocol` | `reviewq-utils` | `src/{ids,reply,events,labelled,message_text,timestamp}.rs`, `src/bin/export-schema.rs` (CONTRACT). Named DTO leaves in `src/api/`: `queue,sessions,changes,transcripts` start with CONTRACT/SLICE, then QUEUE/HOST/SOURCES/HISTORY; `notifications,settings,actions,reports,followups,decisions,launch,tickets,system` belong to their feature owner. `src/tools/` holds the tools agents call. External Serde/Schemars imports are local to this boundary. |
-| `reviewq-core` | `reviewq-platform`, `reviewq-protocol`, `reviewq-store`, `reviewq-utils` | `src/{access,events}.rs` (CONTRACT). `sessions,queue,notifications` start with STORE; `sessions,transcripts,sources,queue` deliver the first slice then the named full feature. `settings.rs` (PREFS). `src/workflow/{actions,reports,report_evidence,followups}.rs` (ACTION, REPORT, FOLLOW). Application-owned inputs/ports define the atomic or provider work each use case needs. `src/changes/` holds the changes engine (files, patches, source windows, search, discussions, notes and approvals), which asks the Git host through the contract's change reads. `src/lib.rs` holds `Core`, which opens the store with every owner's schema steps; `src/sqlite/` implements the typed feature ports in SQL, with their schema in `src/sqlite/schema/`. |
-| `reviewq-store` | `reviewq-utils` | `src/{database,schema,events,cache,search_index,files}.rs` and the store's own `src/schema.sql` (STORE): the database file, its reader and writer, schema steps per owner, the change journal and topics, side caches and the transcript search index. It names no feature. |
-| `reviewq-git-hosting` | `reviewq-core`, `reviewq-protocol`, `reviewq-utils` | `src/gitlab.rs` and `src/gitlab/` (SOURCES): GitLab as a Git hosting provider, with its settings checks, merge request lists, and the GitLab calls behind the Git hosting contract's change reads. `src/lib.rs` lists the providers the build registers. |
-| `reviewq-issue-trackers` | `reviewq-core`, `reviewq-protocol`, `reviewq-utils` | `src/jira.rs` and `src/jira/` (SOURCES): Jira Cloud as an issue tracker provider, with its settings checks, board and sprint catalogs, issue pages, ticket reads and the wiki markup it converts to Markdown. `src/lib.rs` lists the providers the build registers. |
-| `reviewq-agents` | `reviewq-core`, `reviewq-platform`, `reviewq-protocol`, `reviewq-utils` | `src/providers/{codex,claude}/` (HOST): each agent's part of the agent contract, its sessions, readiness, terminal command and transcript format; `src/providers.rs` lists the agents the build registers. `src/{dispatcher,mcp,tools}.rs` and their folders: the tools agents call. The transcript reader is `reviewq-core/src/transcripts/`. |
-| `reviewq-cli` (the `reviewq` program) | `reviewq-core`, `reviewq-daemon`, `reviewq-git-hosting`, `reviewq-issue-trackers`, `reviewq-platform`, `reviewq-protocol`, `reviewq-store`, `reviewq-agents`, `reviewq-utils` | `src/main.rs` reads the command line and runs its command. `src/cli.rs` holds the command tree, `src/client.rs` the client of the running service, `src/commands/` the commands with a file of their own (`serve` hands its settled options to `reviewq-daemon`), `src/internal.rs` the hidden commands. `src/{install,service}.rs` (PACK). Actual CLI, native host plugins, local instance/process control and activation. |
+Each provider is a private module with its file and folder in its kind's crate:
 
-Business rules stay in their named domain/use-case modules. A new presentation or remote DTO can map onto an existing use case without a forwarding module in every crate. A shared `rusqlite::Connection` never escapes the store adapter. [Dependency bans](../deny.toml) · [Rust conventions](rust-conventions.md)
+- `crates/reviewq-agents/src/providers/codex/` and `crates/reviewq-agents/src/providers/claude/`, listed in `AGENT_PROVIDERS`;
+- `crates/reviewq-git-hosting/src/gitlab/`, listed in `GIT_HOSTING_PROVIDERS`;
+- `crates/reviewq-issue-trackers/src/jira/`, listed in `ISSUE_TRACKER_PROVIDERS`.
+
+An agent's folder also holds its release files: Codex's plugin and skill under `plugin/` and `skills/`, Claude Code's plugin under `plugin/`. Core knows each kind only through its contract in `crates/reviewq-core/src/providers/`.
+
+## Where SQL lives
+
+Each feature keeps its tables in its own `tables.sql` beside its code, such as `crates/reviewq-core/src/reports/tables.sql`, and writes its queries in its own files. The store's own tables are in `crates/reviewq-store/src/schema.sql`. A few tables are still created from `crates/reviewq-core/src/sqlite/schema/`. The tables and how they relate are in [persistence](specs/persistence.md).
 
 ## Browser source
 
-```text
-web/src/
-├── main.tsx                                  SLICE → SHELL · production entry
-├── app/
-│   ├── App.tsx, selection.ts                 SHELL · navigation and confirmed selection
-│   └── views/{QueueView,RunsView,AttentionView}.tsx    QUEUEUI
-├── api/
-│   ├── client.ts, events.ts                  SHELL · auth, scoped requests and global SSE
-│   ├── generated/                            CONTRACT · type modules written by `make types`
-│   └── <resource>.ts                         feature owner · typed operations near first use
-├── features/
-│   ├── queue/{queue-rows.ts,BulkLaunch.tsx}   QUEUEUI · row models, selection and launch
-│   ├── Archive.tsx, Notifications.tsx        QUEUEUI
-│   ├── Tickets.tsx                           REVIEWUI · reusable ticket panel
-│   ├── SettingsPane.tsx                      PREFUI
-│   └── review/
-│       ├── ReviewDrawer.tsx, DiscussionThread.tsx, Findings.tsx, Followups.tsx   REVIEWUI
-│       ├── changes/{Changes.tsx,patch-document.ts}     REVIEWUI · stable code and anchors
-│       ├── AgentPanel.tsx, Composer.tsx                CHATUI
-│       └── transcript/{Transcript.tsx,useHistory.ts,history-window.ts}           CHATUI
-├── components/                               reusable JSX and shared rich-content controls
-├── hooks/useScrollPosition.ts                shared reading anchor lifecycle
-├── lib/view-preferences.ts                   shared plain logic and versioned preferences
-└── styles/{base,tokens}.css                   SHELL · common layout and tokens
-```
+`web/src/main.tsx` starts the app. `web/src/app/` holds the shell, navigation and the queue views. `web/src/api/` holds the client, the live event stream and one module per API area; `web/src/api/generated/` holds the type modules `make types` writes, one per protocol area, which nobody edits by hand. `web/src/features/` holds one folder per feature (`review`, `launch`, `settings`, `tickets`, `notifications`), and `web/src/components/`, `web/src/hooks/` and `web/src/lib/` hold what several features share. `web/tests/browser/` holds the Playwright checks. The [web rules](../web/AGENTS.md) and the [React and TypeScript conventions](react-typescript-conventions.md) say where a new file goes.
 
-The first review owns the initial Changes, transcript, composer and drawer files, with the ownership transitions shown above at its gate. The shell composes features, including sharing Tickets and passing Agent/Composer into the drawer. Feature folders do not import another feature. Shared API never imports presentation. Feature-specific behavior and styles stay with their consumer. Generated TS declarations and runtime predicates both come from the Rust schema. [Browser conventions](react-typescript-conventions.md) · [Web import checker](../web/dependency-cruiser.mjs) · [Browser plans](plans/05-browser/shell.md)
+## Names
 
-## Contracts, host assets and evidence
+Use these words in code, tables, texts and documents. Do not coin another.
 
-| Path | Writer and role |
+| Word | Means |
 | --- | --- |
-| `web/src/api/generated/` | CONTRACT. `make types` writes the schema to `target/schema/api.schema.json` with `export-schema`, the browser types from it with `json2ts`, and `export-schema --browser-modules` splits them into one module per protocol area (`queue.ts`, `reports/table.ts`, …) with type imports between them; `make types-check` compares a fresh set without touching the checkout, so a changed, missing or extra module fails it. Regenerate whenever a registered type changes. |
-| `crates/reviewq-agents/src/providers/claude/tool_modules.rs` | CONTRACT. Writes the Claude plugin's tool modules, `hooks/tool-schema.js` and `hooks/tool-schema/`, from protocol's tool list when the release is built; they are not checked in. Its test holds every tool to one valid draft 2020-12 schema, the one the model, the service and `/mcp` share. |
-| `crates/reviewq-agents/src/providers/codex/{skills/reviewq/,plugin/}`, `crates/reviewq-agents/assets/skills/reviewq-manage/SKILL.md` | SLICE → HOST. Explicit in-terminal registration, the Codex plugin's local marketplace and the one source of the management skill, which each agent's release files copy into its plugin. |
-| `crates/reviewq-agents/src/providers/claude/plugin/` | HOST owns the installable Claude integration: its marketplace, the plugin's manifest and its hooks. The host loads its own component against its API; it does not import the React browser bundle. |
-| `crates/reviewq-core/tests/fixtures/` | FIXTURE's known output. |
-| `crates/reviewq-cli/src/install/build.rs`, `crates/reviewq-cli/assets/reviewq.service.in`, `crates/reviewq-platform/assets/notification.png` | PACK's deterministic release assembly. `reviewq internal build-release`, which `make package` runs, writes the release folder: the program, the web files, each agent's release files with their versions stamped, the unit template and the notification picture. |
-| `install.sh`, `scripts/with-tools.sh`, `.github/workflows/release.yml` | PACK's delivery. `install.sh` gets one bundle, from a release or by building a branch, and hands it to that bundle's `reviewq install`. `with-tools.sh` runs a command with the Rust, Node and pnpm this checkout pins, fetching what the machine lacks, for the installer's source build and the release workflow alike. The workflow publishes `make release-assets` on a pushed version tag. |
-| `.github/workflows/ci.yml` | Runs `make check` on every push to `main` and every pull request, for the README's CI badge. |
-| `README.md`, `docs/guide.md`, `docs/development.md` | What a person reads first: the product page, the beginner guide, and the page for people changing ReviewQ. |
-| `LICENSE`, `NOTICE` | ReviewQ's own licence and the notice a copy carries. `make release-assets` puts both in the release archive. |
-| `web/tests/browser/`, `crates/reviewq-cli/tests/` | Keep useful journey and service checks around actual entry points. Use disposable profiles and bounded inputs. Browser and release qualification reuse the same data. |
-| `docs/specs/`, `docs/plans/` | User behavior, interfaces and ownership, then one implementation brief per roadmap ID. |
-| `target/`, `web/dist/` | Compiled binaries and production browser assets. Release bundle includes the matching executable, web assets and host integrations. |
+| agent | a coding agent ReviewQ launches or links: Codex or Claude Code (`AgentProvider`, `AgentSessionId`) |
+| the agent's home | the folder an agent keeps its own settings and transcripts in |
+| data directory | ReviewQ's own folder for its database and runtime files (`--data-dir`) |
+| Git hosting provider | where merge requests live: GitLab (`GitHostingProvider`) |
+| issue tracker | where tickets live: Jira (`IssueTrackerProvider`) |
+| session | an agent conversation ReviewQ registered, with its `SessionState` |
+| presence, polling | how ReviewQ learns that a Claude Code session is alive and what it holds |
+| plugin | the files an agent loads to reach ReviewQ |
+| transcript | an agent's own record of a conversation |
+| report | a review's findings and sections, in a draft state and then published versions |
+| reminder | the saved findings given back to a lead after its context is compacted |
+| stop check | the check that a lead does not end its turn with its review open |
+| readiness | whether a session can take a launch or a message |
+| launch queue | launches waiting to start, with their pending and retry states |
+| circuit breaker | the pause after repeated launch failures |
+| start socket | the systemd socket that starts ReviewQ from the browser's Start button |
+| schema steps | each owner's ordered list of table changes, recorded by owner and step number |
+
+Two words are not used. Never call what belongs to an agent "native": say "the agent's". Never call ReviewQ's folder or an agent's folder a "profile": say "data directory" and the agent's "home". A browser's, a terminal's or Codex's own profile keeps its word. The command `reviewq start-door` and the unit texts keep their names.
 
 ## Installed files
 
-The data root holds `reviewq.sqlite3`, the active bundle under `releases/`, its `current` link and any old-only fingerprinted files for the preceding web build under `previous-assets/`. The XDG config root holds machine-local startup options in `reviewq/runtime.json`, the private `reviewq/bridge.json` descriptor and the managed user unit. Live preferences and credentials are committed through SQLite. The state root holds profile/activation locks, recoverable install journal, verified backups and bounded diagnostics. OS user credentials protect these data. Each host keeps its own transcripts and conversations. An uninstall removes owned installation entries individually and preserves private review data. [Exact paths, defaults and ownership](specs/operations.md) · [SQLite schema](specs/persistence.md)
+The data directory, `~/.local/share/reviewq` by default, holds `reviewq.sqlite3`, the active bundle under `releases/`, its `current` link and any old-only fingerprinted files for the preceding web build under `previous-assets/`. The config folder `~/.config/reviewq` holds the startup options in `runtime.json` and the private `bridge.json` descriptor; the user units are in `~/.config/systemd/user`. Live preferences and credentials are kept in SQLite. The state folder `~/.local/state/reviewq` holds the install lock, the install record and journal, and bounded diagnostics. Each agent keeps its own transcripts in its home. An uninstall removes the installed entries one by one and keeps the review data. [Exact paths, defaults and ownership](specs/operations.md) · [Tables](specs/persistence.md)
