@@ -1,6 +1,8 @@
 //! What an agent can do, declared once in its descriptor, so that no reader asks which agent a
 //! session belongs to.
 
+pub use reviewq_protocol::providers::DeliveredMessages;
+
 /// The abilities that differ between agents. Each field answers one question a reader would
 /// otherwise answer by naming the agent.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -33,15 +35,6 @@ pub enum Delivery {
     Direct,
     /// The agent's plugin asks for the message and ReviewQ leases it.
     Polling,
-}
-
-/// Which copy of a delivered message the browser shows first.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum DeliveredMessages {
-    /// The receipt shows over the transcript's copy, and pending rows show in every state.
-    ReceiptFirst,
-    /// The transcript's copy shows, and pending rows show only when uncertain or rejected.
-    TranscriptFirst,
 }
 
 /// How an agent's questions are answered.

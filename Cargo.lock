@@ -2127,6 +2127,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "jiff",
+ "percent-encoding",
  "reviewq-agents",
  "reviewq-core",
  "reviewq-platform",

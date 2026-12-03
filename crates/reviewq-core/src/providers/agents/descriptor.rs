@@ -3,6 +3,8 @@
 
 use crate::providers::agents::capabilities::AgentCapabilities;
 
+pub use reviewq_protocol::providers::Preselect;
+
 /// An agent's declared data. Every value is fixed when ReviewQ is built.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct AgentDescriptor {
@@ -36,13 +38,6 @@ pub struct AgentMark {
     pub path: &'static str,
     pub stroke_width: f32,
     pub round_caps: bool,
-}
-
-/// A browser choice that can select an agent at first.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum Preselect {
-    Launch,
-    Register,
 }
 
 /// Where the agent keeps its own files: the folder its environment variable names, or this

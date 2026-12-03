@@ -17,6 +17,7 @@ use reviewq_protocol::api::{
 };
 use reviewq_protocol::events::{Invalidation, ResetEvent};
 use reviewq_protocol::ids::numbers::EventCursor;
+use reviewq_protocol::providers::ProviderLists;
 use reviewq_protocol::tools::deadlines::LONG;
 use reviewq_protocol::{Failure, Success};
 use schemars::{JsonSchema, generate::SchemaSettings, transform::RemoveRefSiblings};
@@ -213,6 +214,8 @@ fn registry() -> Result<Registry, Box<dyn Error>> {
     registry.request::<settings::SaveSettings>("settings", "SaveSettings")?;
     registry.request::<settings::CheckoutSkillsRequest>("settings", "CheckoutSkillsRequest")?;
     registry.response::<settings::CheckoutSkillsResponse>("settings", "CheckoutSkillsResponse")?;
+
+    registry.response::<Success<ProviderLists>>("providers", "ProviderListsResponse")?;
 
     registry.response::<system::SystemFactsResponse>("system", "SystemFactsResponse")?;
     registry.request::<system::LoginStartRequest>("system", "LoginStartRequest")?;

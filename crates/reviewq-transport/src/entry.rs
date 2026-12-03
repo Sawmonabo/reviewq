@@ -18,7 +18,7 @@ use reviewq_protocol::ids::numbers::EventCursor;
 use reviewq_protocol::reply::Success;
 use serde::Serialize;
 use tokio::sync::{Notify, Semaphore, watch};
-use tower_http::services::{ServeDir, ServeFile};
+use tower_http::services::ServeDir;
 
 pub use diagrams::DrawingRenderer;
 
@@ -38,6 +38,7 @@ mod launch;
 mod mcp;
 mod messages;
 mod pages;
+mod provider_lists;
 mod questions;
 mod refresh;
 mod settings;
@@ -159,6 +160,7 @@ pub fn router(store: Arc<dyn Store>, runtime: ServiceRuntime<'_>) -> Result<Rout
     }
     let api = Router::new()
         .route("/status", get(status))
+        .route("/providers", get(provider_lists::lists))
         .route("/drawings/{reference}", get(diagrams::read))
         .route("/control/review", post(control_ops::review))
         .route(
@@ -286,9 +288,7 @@ pub fn router(store: Arc<dyn Store>, runtime: ServiceRuntime<'_>) -> Result<Rout
         router.nest_service("/assets", assets)
     };
     Ok(router
-        .fallback_service(
-            ServeDir::new(web).not_found_service(ServeFile::new(web.join("index.html"))),
-        )
+        .fallback_service(provider_lists::web_folder(web, &entry.core))
         .layer(tower_http::timeout::RequestBodyTimeoutLayer::new(
             Duration::from_secs(30),
         ))

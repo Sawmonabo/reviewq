@@ -4,13 +4,17 @@
 use std::borrow::Cow;
 use std::time::Duration;
 
+use reviewq_protocol::ids::ProviderId;
+use reviewq_protocol::providers::{self as lists, ProviderLists};
 use url::Url;
 
 use crate::error::{ProblemKind, ProviderProblem};
-use crate::providers::agents::registry::AgentRegistry;
+use crate::providers::agents::registry::{AgentRegistry, RegisteredAgent};
 use crate::providers::agents::transcript::TranscriptFormat;
-use crate::providers::connections::VerifiedAccount;
+use crate::providers::connections::{SettingsField, VerifiedAccount};
+use crate::providers::git_hosting::descriptor::GitHostingDescriptor;
 use crate::providers::git_hosting::registry::GitHostingRegistry;
+use crate::providers::issue_trackers::descriptor::IssueTrackerDescriptor;
 use crate::providers::issue_trackers::registry::IssueTrackerRegistry;
 use crate::sessions::identity::HostProvider;
 use crate::transcripts::file::Formats;
@@ -22,19 +26,22 @@ pub mod git_hosting;
 pub mod http;
 pub mod issue_trackers;
 
-/// The built providers of all three kinds, which core features look a provider up in, and
-/// each agent's transcript file format.
+/// The built providers of all three kinds, which core features look a provider up in, each
+/// agent's transcript file format, and what the browser is told about them.
 pub struct Registries {
     agents: AgentRegistry,
     git_hosting: GitHostingRegistry,
     issue_trackers: IssueTrackerRegistry,
     transcript_formats: Formats,
+    /// Built once here: no provider is added, removed or changed after start-up.
+    lists: ProviderLists,
 }
 
 impl Registries {
-    /// Holds the three registries and the transcript formats. `Internal` when providers of two
-    /// kinds share an ID, since one notifications column holds both agent and Git hosting
-    /// sources: ReviewQ does not start.
+    /// Holds the three registries and the transcript formats, and builds the provider lists.
+    /// `Internal` when providers of two kinds share an ID, since one notifications column holds
+    /// both agent and Git hosting sources, or when an agent's ID is not a provider ID: ReviewQ
+    /// does not start.
     pub fn new(
         agents: AgentRegistry,
         git_hosting: GitHostingRegistry,
@@ -57,11 +64,23 @@ impl Registries {
             }
             ids.push(id);
         }
+        let lists = ProviderLists {
+            agents: agents.iter().map(agent_info).collect::<Result<_>>()?,
+            git_hosting: git_hosting
+                .iter()
+                .map(|provider| git_hosting_info(provider.descriptor()))
+                .collect::<Result<_>>()?,
+            issue_trackers: issue_trackers
+                .iter()
+                .map(|provider| issue_tracker_info(provider.descriptor()))
+                .collect::<Result<_>>()?,
+        };
         Ok(Self {
             agents,
             git_hosting,
             issue_trackers,
             transcript_formats,
+            lists,
         })
     }
 
@@ -80,6 +99,12 @@ impl Registries {
     /// The format of `agent`'s own transcript files, whether or not the agent is set up here.
     pub fn transcript_format(&self, agent: HostProvider) -> &'static dyn TranscriptFormat {
         (self.transcript_formats)(agent)
+    }
+
+    /// What the browser is told about every provider: each descriptor's listed values and each
+    /// agent's `recovers_lost_session`, without the values only core reads.
+    pub fn provider_lists(&self) -> &ProviderLists {
+        &self.lists
     }
 }
 
@@ -146,4 +171,95 @@ pub fn safe_label(value: &str, max: usize) -> Result<String, Error> {
         return Err(Error::Unavailable);
     }
     Ok(value.to_owned())
+}
+
+fn agent_info(agent: &RegisteredAgent) -> Result<lists::AgentProviderInfo> {
+    let descriptor = agent.provider.descriptor();
+    Ok(lists::AgentProviderInfo {
+        id: provider_id(descriptor.id)?,
+        name: descriptor.name.to_owned(),
+        short_name: descriptor.short_name.to_owned(),
+        mark: lists::Mark {
+            path: descriptor.mark.path.to_owned(),
+            stroke_width: descriptor.mark.stroke_width,
+            round_caps: descriptor.mark.round_caps,
+        },
+        command_prefix: descriptor.command_prefix.to_owned(),
+        preselected_for: descriptor.preselected_for.to_vec(),
+        sentence_order: descriptor.sentence_order,
+        add_on: descriptor.add_on.to_owned(),
+        capabilities: lists::AgentCapabilityInfo {
+            delivered_messages: descriptor.capabilities.delivered_messages,
+            recovers_lost_session: agent.recovers_lost_session,
+        },
+    })
+}
+
+fn git_hosting_info(descriptor: &GitHostingDescriptor) -> Result<lists::GitHostingProviderInfo> {
+    let (one, many) = descriptor.update_label;
+    Ok(lists::GitHostingProviderInfo {
+        id: provider_id(descriptor.id)?,
+        name: descriptor.name.to_owned(),
+        summary: descriptor.summary.to_owned(),
+        logo: descriptor.logo.to_owned(),
+        fields: fields_info(descriptor.fields),
+        merge_request_link: lists::LinkRule {
+            schemes: descriptor
+                .merge_request_link
+                .schemes
+                .iter()
+                .map(|&scheme| scheme.to_owned())
+                .collect(),
+            path_pattern: descriptor.merge_request_link.path_pattern.to_owned(),
+            placeholder: descriptor.merge_request_link.placeholder.to_owned(),
+        },
+        report_column: descriptor.report_column.to_owned(),
+        update_label: lists::CountLabel {
+            one: one.to_owned(),
+            many: many.to_owned(),
+        },
+        changes_suffix: descriptor.changes_suffix.to_owned(),
+        profile_link: lists::ProfileLink {
+            path: descriptor.profile_link.path.to_owned(),
+            username_pattern: descriptor.profile_link.username_pattern.to_owned(),
+        },
+    })
+}
+
+fn issue_tracker_info(
+    descriptor: &IssueTrackerDescriptor,
+) -> Result<lists::IssueTrackerProviderInfo> {
+    Ok(lists::IssueTrackerProviderInfo {
+        id: provider_id(descriptor.id)?,
+        name: descriptor.name.to_owned(),
+        short_name: descriptor.short_name.to_owned(),
+        summary: descriptor.summary.to_owned(),
+        logo: descriptor.logo.to_owned(),
+        fields: fields_info(descriptor.fields),
+    })
+}
+
+fn fields_info(fields: &[SettingsField]) -> Vec<lists::SettingsFieldInfo> {
+    fields
+        .iter()
+        .map(|field| lists::SettingsFieldInfo {
+            key: field.key.to_owned(),
+            label: field.label.to_owned(),
+            input: field.input,
+            placeholder: field.placeholder.map(str::to_owned),
+            choices: field
+                .choices
+                .iter()
+                .map(|choice| lists::FieldChoice {
+                    value: choice.value.to_owned(),
+                    label: choice.label.to_owned(),
+                })
+                .collect(),
+            default: field.default.map(str::to_owned),
+        })
+        .collect()
+}
+
+fn provider_id(id: &str) -> Result<ProviderId> {
+    ProviderId::new(id).map_err(|_| Error::Internal)
 }
