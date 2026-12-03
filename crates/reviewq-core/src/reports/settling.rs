@@ -16,6 +16,7 @@ use rusqlite::Connection;
 use super::closing::{MAX_RECOMPOSES, new_version, uncommented, update_facts};
 use super::delivery_failures::{self, Noted};
 use super::passes::findings_saved;
+use super::passes::{self, EFFECTIVE_STATE};
 use super::rules::{SettleFacts, Settlement, settle as settlement};
 use super::{
     CommitKind, FailureRecord, PassId, PublishCommit, PublishOutcome, Reports, capitalized,
@@ -27,7 +28,6 @@ use crate::notifications::publish;
 use crate::queue;
 use crate::rows::{parse, text};
 use crate::sqlite::hosts::claude::watch;
-use crate::sqlite::report_drafts::passes::{self, PASS_STATE};
 
 /// A session that is working, blocked or asking is not idle. Reads `review_active_sessions`,
 /// the same evidence the stage classifier reads, which keeps a Claude session's stored state
@@ -164,7 +164,7 @@ async fn publish_update(
             return Ok(());
         }
         let facts = update_facts(&snapshot, None, None)?;
-        let version = match new_version(&snapshot, facts) {
+        let version = match new_version(&snapshot, facts)? {
             Ok(version) => version,
             Err(too_large) => {
                 return update_failed(reports, run, sequence, too_large.to_string()).await;
@@ -249,7 +249,7 @@ fn candidates(db: &Connection) -> Result<Vec<SettleCandidate>, Error> {
         "WITH candidates(run_id) AS (
            SELECT run_id FROM report_drafts WHERE sequence>published_sequence
            UNION SELECT run_id FROM review_passes WHERE state<>'closed')
-         SELECT x.run_id, coalesce(l.sequence, 0), p.pass_id, {PASS_STATE},
+         SELECT x.run_id, coalesce(l.sequence, 0), p.pass_id, {EFFECTIVE_STATE},
            (SELECT count(*) FROM report_draft_findings f WHERE f.run_id=x.run_id AND f.state='active'),
            (p.pass_id IS NULL OR p.lead_started_at_ms IS NOT NULL)
              AND EXISTS(SELECT 1 FROM sessions s WHERE s.session_key=r.lead_session_key

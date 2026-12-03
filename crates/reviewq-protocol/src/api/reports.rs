@@ -232,7 +232,7 @@ pub struct ReportRevision {
 }
 
 /// The lead's conclusion on one selected discussion of a follow-up batch.
-#[derive(Debug, serde::Deserialize, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[derive(schemars::JsonSchema)]
 pub struct DiscussionAssessment {
@@ -245,7 +245,7 @@ pub struct DiscussionAssessment {
     pub next_action: NextAction,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 #[derive(schemars::JsonSchema)]
 pub struct ArtifactStats {
@@ -255,7 +255,7 @@ pub struct ArtifactStats {
     pub max_line_bytes: SafeCount,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 #[derive(schemars::JsonSchema)]
 pub struct ReportReference {
@@ -263,7 +263,7 @@ pub struct ReportReference {
     pub sha256: ReportHash,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 #[derive(schemars::JsonSchema)]
 pub struct ReportSummary {
@@ -506,7 +506,7 @@ pub struct FindingDetails {
     pub evidence: FindingBasis,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 #[derive(schemars::JsonSchema)]
 pub struct FindingDisposition {

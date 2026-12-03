@@ -4,6 +4,7 @@
 use std::future::Future;
 use std::sync::Arc;
 
+use reviewq_protocol::api::reports::ArtifactStats;
 use reviewq_protocol::api::reports::table::PreparedTable;
 use reviewq_protocol::ids::ReportHash;
 
@@ -28,7 +29,6 @@ pub(crate) use table_cache::State;
 pub(crate) use text::displayed_document;
 pub use text::{MAX_DISCUSSION_TEXT_SOURCE_BYTES, discussion_text, displayed_markdown};
 
-use crate::reports::ArtifactStats;
 use crate::{Core, Error};
 
 mod display;
@@ -93,9 +93,9 @@ impl Markdown<'_> {
 /// Refuses a Markdown text over 1 MiB, over 10,000 lines or with a line over
 /// `MAX_MARKDOWN_LINE_BYTES`, from its counts.
 pub(crate) fn require_markdown_budget(stats: &ArtifactStats) -> Result<(), Error> {
-    if stats.byte_length > MAX_MARKDOWN_BYTES
-        || stats.line_count > MAX_MARKDOWN_LINES
-        || stats.max_line_bytes > MAX_MARKDOWN_LINE_BYTES as u64
+    if stats.byte_length.get() > MAX_MARKDOWN_BYTES
+        || stats.line_count.get() > MAX_MARKDOWN_LINES
+        || stats.max_line_bytes.get() > MAX_MARKDOWN_LINE_BYTES as u64
     {
         return Err(Error::PayloadTooLarge);
     }

@@ -3,7 +3,7 @@
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use reviewq_protocol::api::reports::DisplayFallback;
+use reviewq_protocol::api::reports::{DisplayFallback, ReportReference};
 use reviewq_protocol::ids::{ReportHash, RunId};
 use reviewq_protocol::tools::deadlines::LONG;
 use reviewq_store::Cache;
@@ -14,7 +14,8 @@ use sha2::{Digest, Sha256};
 use tokio::runtime::Handle;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
 
-use super::super::versions::{Version, authorized_version, read_artifact_bytes, read_markdown};
+use super::super::artifacts::read_artifact_bytes;
+use super::super::versions::{Version, authorized_version, read_markdown};
 use super::spans::{self, SPAN_COLUMNS, WINDOW_BYTES};
 use super::{Failure, MAX_AGE_MS, publish};
 use crate::Core;
@@ -29,7 +30,7 @@ use crate::markdown::{
 };
 use crate::reports::{
     DISPLAY_INDEX_FORMAT, DisplayWindow, DisplayWindowPosition, DisplayWindowState,
-    ReportReference, build_report_display_index,
+    build_report_display_index,
 };
 
 const MAX_WINDOW_READS: usize = 8;
@@ -127,10 +128,10 @@ impl Core {
                 })
                 .await?
         };
-        validate_position(position, version.summary.stats.byte_length)?;
+        validate_position(position, version.summary.stats.byte_length.get())?;
         let key = IndexKey {
             artifact: version.artifact_id,
-            hash: reference.hash.clone(),
+            hash: reference.sha256.clone(),
         };
         let cache_read = CacheRead {
             builds: self.0.reports.builds.clone(),
@@ -645,11 +646,11 @@ fn prepare_blocks(
             DisplayFallback::InvalidBoundary,
         ))
     };
-    if u64::from(spans.byte_length) != stats.byte_length
-        || u64::from(spans.scalar_length) != stats.total_code_points
-        || u64::from(end) > stats.byte_length
+    if u64::from(spans.byte_length) != stats.byte_length.get()
+        || u64::from(spans.scalar_length) != stats.total_code_points.get()
+        || u64::from(end) > stats.byte_length.get()
         || spans.total_blocks < spans.blocks.len() as u32
-        || u64::from(spans.total_blocks) > stats.line_count
+        || u64::from(spans.total_blocks) > stats.line_count.get()
         || spans
             .blocks
             .windows(2)
@@ -696,8 +697,8 @@ fn prepare_blocks(
         });
     }
     if utf16 != spans.utf16_end
-        || scalar > stats.total_code_points
-        || (u64::from(end) == stats.byte_length && scalar != stats.total_code_points)
+        || scalar > stats.total_code_points.get()
+        || (u64::from(end) == stats.byte_length.get() && scalar != stats.total_code_points.get())
     {
         return invalid();
     }

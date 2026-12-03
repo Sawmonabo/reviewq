@@ -29,7 +29,7 @@ pub mod followups;
 pub mod launch;
 pub mod markdown;
 pub mod notifications;
-mod page_fit;
+pub mod page_fit;
 pub mod providers;
 pub mod queue;
 mod receipts;

@@ -5,13 +5,16 @@
 use std::fmt::{self, Display, Formatter, Write};
 
 use jiff::Timestamp;
+use reviewq_protocol::api::reports::ArtifactStats;
+use reviewq_protocol::ids::numbers::SafeCount;
 use reviewq_protocol::ids::{FindingId, ReportHash};
 use sha2::{Digest, Sha256};
 use url::Url;
 
 use super::layout::FixedSection;
+use crate::Error;
 use crate::markdown::fenced_code;
-use crate::reports::{ArtifactStats, LineStats};
+use crate::reports::LineStats;
 use crate::reports::{CardSpan, Composed, SectionSpan, Span};
 
 /// Characters that open or close inline Markdown, escaped where text must read as written:
@@ -164,22 +167,24 @@ impl Output {
         self.sections.push(SectionSpan { title, span });
     }
 
-    /// The text with its digest, statistics and spans.
-    pub(super) fn finish(self) -> Composed {
+    /// The text with its digest, statistics and spans. `Internal` for a count past the
+    /// largest exact JSON integer.
+    pub(super) fn finish(self) -> Result<Composed, Error> {
         let sha256 = ReportHash::from_sha256(Sha256::digest(self.text.as_bytes()).into());
         let (line_count, max_line_bytes) = self.lines.finish();
-        Composed {
+        let count = |value: u64| SafeCount::new(value).ok_or(Error::Internal);
+        Ok(Composed {
             stats: ArtifactStats {
-                byte_length: self.text.len() as u64,
-                total_code_points: self.scalars,
-                line_count,
-                max_line_bytes,
+                byte_length: count(self.text.len() as u64)?,
+                total_code_points: count(self.scalars)?,
+                line_count: count(line_count)?,
+                max_line_bytes: count(max_line_bytes)?,
             },
             sha256,
             text: self.text,
             cards: self.cards,
             sections: self.sections,
-        }
+        })
     }
 }
 

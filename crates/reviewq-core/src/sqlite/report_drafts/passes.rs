@@ -1,239 +1,26 @@
-//! Review passes: opened inside the launch confirmation, the batch delivery and the first
-//! record write, held by `wait_for_user`, reopened by the lead's next turn, ended by a
-//! successor batch or archiving. Also the stop gate, the read-back and the Codex stop hook's
-//! report.
+//! What stays of the pass statements until the stop check, the read-back and sessions' activity
+//! writer move: the stop gate, the read-back, the Codex stop hook's report, and the two writes
+//! the stored activity of a run's lead makes on its pass.
 
-use reviewq_protocol::api::notifications::NotificationSource;
-use reviewq_protocol::api::reports::{CallerRole, PassKind, PassState};
-use reviewq_protocol::events::ResourceKey;
-use reviewq_protocol::ids::{ReviewId, RunId, TurnId};
-use reviewq_protocol::tools::Tool;
+use reviewq_protocol::api::reports::CallerRole;
+use reviewq_protocol::ids::RunId;
 use reviewq_protocol::tools::reviewing::results::FindingLine;
-use reviewq_store::WriteTransaction;
 use reviewq_utils::clock::unix_millis;
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, params};
 
 use super::caller;
 use crate::Error;
-use crate::followups::{frozen, hold_executing_batch};
-use crate::hosts::identity::HostProvider;
-use crate::notifications::Observation;
-use crate::notifications::{publish, record_notification};
-use crate::providers::agents::provider::CallerLookup;
-use crate::queue;
-use crate::reports::record_rows::LINE_COLUMNS;
-use crate::reports::records::{active_findings, sequence, unpublished};
+use crate::reports::passes::{current, describe, lead_seen, open_pass, resume_pass};
+use crate::reports::record_rows::{self, LINE_COLUMNS};
+use crate::reports::records::active_findings;
 use crate::reports::rules::{GateDecision, GateFacts, gate};
-use crate::reports::{
-    FrozenBatch, GateAnswer, GateRequest, HoldReceipt, HookSession, OpenPass, PassId, ReadBack,
-    ReportNotice,
+use crate::reports::{GateAnswer, GateRequest, HookSession, ReadBack};
+
+const RELEASE: GateAnswer = GateAnswer {
+    decision: GateDecision::Release { blocks: 0 },
+    pass: None,
+    active_findings: 0,
 };
-use crate::reports::{record_rows, refusals, tool_calls};
-use crate::rows::{parse, text};
-
-/// A pass's state as the lead sees it: a held pass reads as open once the lead's next input
-/// is newer than the hold, a started ReviewQ message or a new Claude turn. Writes that see a
-/// reopened pass store it (`reopen`). Uses the alias `p` for `review_passes`.
-pub(crate) const PASS_STATE: &str = "CASE WHEN p.state='waiting' AND (
-      EXISTS(SELECT 1 FROM runs r JOIN messages m ON m.run_id=r.run_id AND m.session_key=r.lead_session_key
-             WHERE r.run_id=p.run_id AND m.state='started' AND m.updated_at_ms>p.held_at_ms)
-      OR EXISTS(SELECT 1 FROM runs r JOIN claude_companions c ON c.session_key=r.lead_session_key
-             WHERE r.run_id=p.run_id AND p.held_turn_id IS NOT NULL AND c.turn_id<>p.held_turn_id))
-    THEN 'open' ELSE p.state END";
-
-/// The hold reason that frees an executing batch's slot once the lead is idle.
-const INPUT_REQUIRED: &str = "followup_native_input_required";
-
-/// The run's pass that is not closed, as `PASS_STATE` reads it.
-pub(crate) struct PassRow {
-    pub(crate) id: PassId,
-    pub(crate) kind: PassKind,
-    pub(crate) state: PassState,
-    /// The draft sequence when it opened.
-    pub(crate) opened_sequence: i64,
-    /// The ordinal of the run's last accepted tool call when it opened.
-    pub(crate) opened_call: i64,
-    pub(crate) batch: Option<String>,
-    gate_turn: Option<String>,
-    stop_blocks: u8,
-    /// The question the last `wait_for_user` stored: the one a waiting pass waits on, or, once
-    /// the lead's next turn reopened the pass, the one it asked before.
-    question: Option<String>,
-}
-
-pub(crate) fn current(db: &Connection, run: &str) -> Result<Option<PassRow>, Error> {
-    let sql = format!(
-        "SELECT p.pass_id, p.kind, {PASS_STATE}, p.opened_sequence, p.batch_id, p.stop_turn_id,
-           p.stop_blocks, p.opened_call, p.question
-         FROM review_passes p WHERE p.run_id=?1 AND p.state<>'closed'"
-    );
-    let mut statement = db.prepare_cached(&sql)?;
-    let mut rows = statement.query([run])?;
-    let Some(row) = rows.next()? else {
-        return Ok(None);
-    };
-    let state = text(row, 2)?
-        .parse::<PassState>()
-        .map_err(|_| Error::Internal)?;
-    Ok(Some(PassRow {
-        id: PassId::try_from(row.get::<_, i64>(0)?).map_err(|_| Error::Internal)?,
-        kind: text(row, 1)?
-            .parse::<PassKind>()
-            .map_err(|_| Error::Internal)?,
-        state,
-        opened_sequence: row.get(3)?,
-        batch: row.get(4)?,
-        gate_turn: row.get(5)?,
-        stop_blocks: u8::try_from(row.get::<_, i64>(6)?).map_err(|_| Error::Internal)?,
-        opened_call: row.get(7)?,
-        question: row.get(8)?,
-    }))
-}
-
-pub(crate) fn current_id(db: &Connection, run: &str) -> Result<Option<i64>, Error> {
-    Ok(db
-        .prepare_cached("SELECT pass_id FROM review_passes WHERE run_id=?1 AND state<>'closed'")?
-        .query_row([run], |row| row.get(0))
-        .optional()?)
-}
-
-/// The run's pass that is not closed, with its frozen batch.
-pub(crate) fn open_pass(db: &Connection, run: &str) -> Result<Option<OpenPass>, Error> {
-    current(db, run)?.map(|row| describe(db, &row)).transpose()
-}
-
-pub(crate) fn describe(db: &Connection, row: &PassRow) -> Result<OpenPass, Error> {
-    let batch = match &row.batch {
-        Some(batch) => {
-            let manifest = frozen(db, batch)?;
-            let mut discussion_ids: Vec<String> = Vec::new();
-            for member in manifest.observations {
-                if !discussion_ids.contains(&member.discussion_id) {
-                    discussion_ids.push(member.discussion_id);
-                }
-            }
-            Some(FrozenBatch {
-                id: manifest.batch_id,
-                checked_sha: parse(&manifest.source_sha)?,
-                target_sha: manifest.target_sha.as_deref().map(parse).transpose()?,
-                discussion_ids,
-            })
-        }
-        None => None,
-    };
-    Ok(OpenPass {
-        id: row.id,
-        kind: row.kind,
-        state: row.state,
-        batch,
-        question: row.question.clone(),
-    })
-}
-
-/// Opens the full-review pass of a record write, unless the run already has a pass that is
-/// not closed.
-pub(crate) fn open_for_record(
-    db: &Connection,
-    run: &str,
-    opened_sequence: u64,
-    time: i64,
-) -> Result<(), Error> {
-    db.prepare_cached(&format!(
-        "INSERT INTO review_passes(run_id, kind, state, opened_sequence, opened_call,
-           lead_started_at_ms)
-         VALUES(?1, ?2, 'open', ?3, {}, ?4) ON CONFLICT DO NOTHING",
-        tool_calls::last_ordinal("?1")
-    ))?
-    .execute(params![
-        run,
-        PassKind::FullReview.as_str(),
-        i64::try_from(opened_sequence).map_err(|_| Error::Internal)?,
-        time
-    ])?;
-    Ok(())
-}
-
-/// The open time when the lead of the run in `run` is already stored as working or blocked,
-/// else NULL: a lead seen in its turn before the pass opened has started the pass. A lead
-/// still idle, as registration left it, has not. `time` names the open time's parameter.
-fn started_at_open(run: &str, time: &str) -> String {
-    format!(
-        "(SELECT {time} FROM runs r JOIN sessions s ON s.session_key=r.lead_session_key
-          WHERE r.run_id={run} AND s.host_activity IN ('working','blocked'))"
-    )
-}
-
-/// Opens the full-review pass of a launch that just became confirmed. Inside the launch's
-/// confirmation transaction; opens nothing when the launch is not confirmed or bound to a run.
-pub(crate) fn open_for_launch(db: &Connection, launch: &str, time: i64) -> Result<(), Error> {
-    let started = started_at_open("l.run_id", "?3");
-    let call = tool_calls::last_ordinal("l.run_id");
-    db.prepare_cached(&format!(
-        "INSERT INTO review_passes(run_id, kind, state, opened_sequence, opened_call,
-           lead_started_at_ms)
-         SELECT l.run_id, ?2, 'open',
-           coalesce((SELECT sequence FROM report_drafts s WHERE s.run_id=l.run_id), 0), {call}, {started}
-         FROM launch_attempts l WHERE l.id=?1 AND l.state='confirmed' AND l.run_id IS NOT NULL
-         ON CONFLICT DO NOTHING"
-    ))?
-    .execute(params![launch, PassKind::FullReview.as_str(), time])?;
-    Ok(())
-}
-
-/// Opens the selected-thread pass of a batch the lead just started, and ends the pass of the
-/// predecessor batch whose records it takes over. Inside the delivery's transaction.
-pub(crate) fn open_for_batch(
-    db: &Connection,
-    review: &ReviewId,
-    batch: &str,
-    time: i64,
-) -> Result<(), Error> {
-    db.prepare_cached(
-        "UPDATE review_passes SET state='closed'
-         WHERE run_id=(SELECT run_id FROM followup_batches WHERE review_id=?1 AND batch_id=?2)
-           AND kind='selected_threads' AND state<>'closed'",
-    )?
-    .execute(params![review.as_str(), batch])?;
-    let started = started_at_open("b.run_id", "?4");
-    let call = tool_calls::last_ordinal("b.run_id");
-    db.prepare_cached(&format!(
-        "INSERT INTO review_passes(run_id, kind, state, review_id, batch_id, opened_sequence,
-           opened_call, lead_started_at_ms)
-         SELECT b.run_id, ?3, 'open', b.review_id, b.batch_id,
-           coalesce((SELECT sequence FROM report_drafts s WHERE s.run_id=b.run_id), 0), {call}, {started}
-         FROM followup_batches b WHERE b.review_id=?1 AND b.batch_id=?2 AND b.state='executing'
-         ON CONFLICT DO NOTHING"
-    ))?
-    .execute(params![
-        review.as_str(),
-        batch,
-        PassKind::SelectedThreads.as_str(),
-        time
-    ])?;
-    Ok(())
-}
-
-/// Ends every pass of a review that is no longer open. Inside the refresh that saw it end.
-pub(crate) fn end_for_review(db: &Connection, review: &ReviewId) -> Result<(), Error> {
-    db.prepare_cached(
-        "UPDATE review_passes SET state='closed'
-         WHERE state<>'closed' AND run_id IN (SELECT run_id FROM runs WHERE review_id=?1)",
-    )?
-    .execute([review.as_str()])?;
-    Ok(())
-}
-
-/// A lead call or a lead stop request on `run`: the lead has started a turn for the open
-/// pass, and a held pass reopens when this is a turn other than the one that held it.
-pub(crate) fn lead_seen(
-    db: &Connection,
-    run: &str,
-    turn: Option<&TurnId>,
-    time: i64,
-) -> Result<(), Error> {
-    mark_started(db, run, time)?;
-    reopen(db, run, turn, false)
-}
 
 /// The run's lead started a turn, as its stored activity shows: the open pass records that
 /// its lead started, and a held pass reopens. Inside the transaction that stores the lead's
@@ -241,7 +28,7 @@ pub(crate) fn lead_seen(
 /// holding turn is a change only once the lead was seen out of that turn.
 pub(crate) fn lead_started(db: &Connection, run: &str, time: i64) -> Result<(), Error> {
     mark_started(db, run, time)?;
-    reopen(db, run, None, true)
+    resume_pass(db, run, None, true)
 }
 
 /// The open pass records that its lead started, once: the lead started a turn, called, or
@@ -254,190 +41,6 @@ pub(crate) fn mark_started(db: &Connection, run: &str, time: i64) -> Result<(), 
     .execute(params![run, time])?;
     Ok(())
 }
-
-/// Stores the reopening of a held pass: the lead's stored activity started a new turn
-/// (`input`), its next input is newer than the hold, or it calls in a turn other than the one
-/// that held it. The pass keeps the question it asked, so what it owes can name it. A batch
-/// still waiting for the lead keeps its slot again.
-pub(crate) fn reopen(
-    db: &Connection,
-    run: &str,
-    turn: Option<&TurnId>,
-    input: bool,
-) -> Result<(), Error> {
-    let sql = format!(
-        "UPDATE review_passes AS p SET state='open', held_turn_id=NULL
-         WHERE p.run_id=?1 AND p.state<>'closed' AND p.state='waiting'
-           AND (?3 OR (?2 IS NOT NULL AND p.held_turn_id IS NOT NULL AND ?2<>p.held_turn_id)
-             OR {PASS_STATE}='open')
-         RETURNING review_id, batch_id"
-    );
-    let reopened = db
-        .prepare_cached(&sql)?
-        .query_row(params![run, turn.map(|turn| turn.as_str()), input], |row| {
-            Ok((
-                row.get::<_, Option<String>>(0)?,
-                row.get::<_, Option<String>>(1)?,
-            ))
-        })
-        .optional()?;
-    if let Some((Some(review), Some(batch))) = reopened {
-        db.prepare_cached(
-            "UPDATE followup_batches SET hold_reason=NULL WHERE review_id=?1 AND batch_id=?2
-               AND state='executing' AND holds_slot=1 AND hold_reason=?3",
-        )?
-        .execute(params![review, batch, INPUT_REQUIRED])?;
-    }
-    Ok(())
-}
-
-/// `wait_for_user`: holds the open pass until the lead's next turn and raises the question once
-/// per hold. The call proves its turn is running, so the lead is stored as working unless it
-/// already is or is blocked; the host's later sight of the same turn is then no change and
-/// cannot reopen the hold. A repeat while the pass still waits keeps the hold and updates its
-/// question.
-pub(crate) fn hold(
-    tx: &mut WriteTransaction<'_>,
-    provider: HostProvider,
-    lookup: &CallerLookup,
-    question: &str,
-) -> Result<Option<HoldReceipt>, Error> {
-    let db = &**tx;
-    let caller = refusals::caller(db, provider, lookup, Tool::WaitForUser)?;
-    if let Some((stored, _)) = tool_calls::replay(db, &caller, Tool::WaitForUser, RUN_TARGET)? {
-        return tool_calls::hold_from(&stored);
-    }
-    let lead = &caller.lead;
-    let run = lead.run_id().as_str();
-    let time = unix_millis().ok_or(Error::Internal)?;
-    lead_seen(db, run, caller.turn.as_ref(), time)?;
-    let working = lead_working(db, run)?;
-    let receipt = match current(db, run)? {
-        None => None,
-        Some(row) => {
-            let held_at: i64 = db
-                .prepare_cached(
-                    "UPDATE review_passes SET question=?4,
-                       held_turn_id=CASE WHEN state='waiting' THEN coalesce(held_turn_id, ?2) ELSE ?2 END,
-                       held_at_ms=CASE WHEN state='waiting' THEN held_at_ms ELSE ?3 END,
-                       state='waiting'
-                     WHERE pass_id=?1 RETURNING held_at_ms",
-                )?
-                .query_row(
-                    params![
-                        row.id.get(),
-                        caller.turn.as_ref().map(|turn| turn.as_str()),
-                        time,
-                        question
-                    ],
-                    |row| row.get(0),
-                )?;
-            if let Some(batch) = &row.batch {
-                hold_executing_batch(db, batch)?;
-            }
-            Some((
-                HoldReceipt {
-                    pass: row.kind,
-                    unpublished: unpublished(db, run)?,
-                },
-                format!("{}:{}:{held_at}", Tool::WaitForUser.as_str(), row.id.get()),
-            ))
-        }
-    };
-    let (receipt, occurrence) = receipt.unzip();
-    let result = tool_calls::hold_json(receipt.as_ref());
-    tool_calls::store(
-        db,
-        &caller,
-        Tool::WaitForUser,
-        RUN_TARGET,
-        sequence(db, run)?,
-        &result,
-    )?;
-    if let Some(hold) = occurrence {
-        let notice = ReportNotice::NeedsInput;
-        let occurrence = notice.occurrence(&hold);
-        let notification = record_notification(
-            db,
-            Observation {
-                source: NotificationSource::Report,
-                occurrence_id: occurrence.clone(),
-                kind: notice.kind(),
-                review: lead.review_id().clone(),
-                run: Some(lead.run_id().clone()),
-                session: Some(lead.session_key().clone()),
-                event_ref: Some(occurrence),
-                label: notice.label().to_owned(),
-                occurred_at_ms: time,
-                desktop_episode: None,
-            },
-        )?;
-        let (review, run) = (lead.review_id().clone(), lead.run_id().clone());
-        publish(tx, notification.as_slice())?;
-        queue::advance(tx)?;
-        crate::events::record(
-            tx,
-            &[
-                ResourceKey::Queue,
-                ResourceKey::Followup(Some(review.clone())),
-                ResourceKey::Review(Some(review)),
-                ResourceKey::Run(Some(run)),
-            ],
-        )?;
-    } else if working {
-        queue::advance(tx)?;
-        crate::events::record(
-            tx,
-            &[
-                ResourceKey::Queue,
-                ResourceKey::Run(Some(lead.run_id().clone())),
-            ],
-        )?;
-    }
-    Ok(receipt)
-}
-
-/// The lead's own accepted record write proves its turn is running, so a stored `idle` or
-/// `failed` state, observed before the call, says nothing now: it becomes unknown, through the
-/// one activity writer, until the host reports the lead again. Unknown rather than working,
-/// because a change to working starts a turn and would reopen a hold made earlier in this
-/// same turn. A lead stored as working, blocked or unknown is left alone. Returns whether the
-/// stored activity changed.
-pub(crate) fn lead_calling(db: &Connection, run: &str) -> Result<bool, Error> {
-    let lead: Option<String> = db
-        .prepare_cached(
-            "SELECT s.session_key FROM runs r JOIN sessions s ON s.session_key=r.lead_session_key
-             WHERE r.run_id=?1 AND s.host_activity IN ('idle','failed')",
-        )?
-        .query_row([run], |row| row.get(0))
-        .optional()?;
-    match lead {
-        Some(session) => crate::sqlite::hosts::record_activity(db, &session, None, false),
-        None => Ok(false),
-    }
-}
-
-/// Stores the run's lead as working, through the one activity writer, unless it is already
-/// working or blocked. Returns whether the stored activity changed.
-fn lead_working(db: &Connection, run: &str) -> Result<bool, Error> {
-    let lead: Option<(String, bool)> = db
-        .prepare_cached(
-            "SELECT s.session_key, s.host_questions FROM runs r
-             JOIN sessions s ON s.session_key=r.lead_session_key
-             WHERE r.run_id=?1 AND coalesce(s.host_activity, '') NOT IN ('working','blocked')",
-        )?
-        .query_row([run], |row| Ok((row.get(0)?, row.get(1)?)))
-        .optional()?;
-    match lead {
-        Some((session, questions)) => {
-            crate::sqlite::hosts::record_activity(db, &session, Some("working"), questions)
-        }
-        None => Ok(false),
-    }
-}
-
-/// The target `wait_for_user` and `submit_review` store: the run, since neither names a record.
-pub(crate) const RUN_TARGET: &str = "run";
 
 /// The release of a stop request that needs no write: one from a session that is not a run's
 /// lead, when it is Claude's or Codex's stop hook report is already stored. `None` when the
@@ -454,12 +57,6 @@ pub(crate) fn released(
         _ => Some(RELEASE),
     })
 }
-
-const RELEASE: GateAnswer = GateAnswer {
-    decision: GateDecision::Release { blocks: 0 },
-    pass: None,
-    active_findings: 0,
-};
 
 /// Answers one stop request and, for Codex, stores that its stop hook reported.
 pub(crate) fn answer(db: &Connection, request: &GateRequest) -> Result<GateAnswer, Error> {

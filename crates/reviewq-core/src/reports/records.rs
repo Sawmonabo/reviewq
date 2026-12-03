@@ -17,6 +17,7 @@ use reviewq_store::WriteTransaction;
 use reviewq_utils::clock::unix_millis;
 use rusqlite::{Connection, OptionalExtension};
 
+use super::passes;
 use super::rules::record_opens_pass;
 use super::tool_calls::{self, NEW_FINDING, finding_target, note_target};
 use super::{
@@ -28,7 +29,6 @@ use crate::Error;
 use crate::hosts::identity::HostProvider;
 use crate::providers::agents::provider::{CallerLookup, ToolCaller};
 use crate::queue;
-use crate::sqlite::report_drafts::passes;
 
 /// The session a host hook names: the stop gate and the read-back after compaction. A hook
 /// always speaks for the session's own agent, never for a subagent, so only a run's lead

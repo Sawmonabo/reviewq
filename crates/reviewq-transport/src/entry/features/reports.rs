@@ -20,6 +20,7 @@ use axum::response::Response;
 use futures_util::stream::try_unfold;
 use reviewq_core::Error;
 use reviewq_core::markdown::attach;
+use reviewq_core::page_fit::fit_page;
 use reviewq_core::reports::{
     self as app, ContextKey, ContextPosition, ContextRequest, FindingSelection, HistoryPosition,
     PageLimit,
@@ -204,7 +205,7 @@ pub(super) async fn history(
         .read_history(actor, parse(&run)?, after, limit)
         .await?;
     let data = stored.value;
-    Ok(encode_page(
+    Ok(page_reply(
         &data.items,
         data.more,
         stored.cursor,
@@ -246,9 +247,9 @@ pub(super) async fn context(
         .map(|cursor| {
             let page: ContextCursor = core.decode_cursor(scope.as_bytes(), cursor)?;
             Ok::<_, Error>(ContextPosition {
-                report: app::ReportReference {
+                report: dto::ReportReference {
                     receipt_id: parse(&page.receipt)?,
-                    hash: parse(&page.hash)?,
+                    sha256: parse(&page.hash)?,
                 },
                 disposition_version: Revision::try_from(page.revision)
                     .map_err(|_| Error::CursorExpired)?,
@@ -279,7 +280,7 @@ pub(super) async fn context(
         )
         .await?;
     let data = stored.value;
-    Ok(encode_page(
+    Ok(page_reply(
         &data.items,
         data.more,
         stored.cursor,
@@ -342,7 +343,7 @@ pub(super) async fn source(
     let stored = entry
         .core
         .reports()
-        .read_version(actor.clone(), run.clone(), Some(receipt.clone()), false)
+        .read_version(actor.clone(), run.clone(), Some(receipt), false)
         .await?;
     let report = stored.value.report.ok_or(Error::NotFound)?;
     let etag = format!("\"{}\"", report.reference.sha256);
@@ -354,10 +355,7 @@ pub(super) async fn source(
     }
     let len = report.stats.byte_length.get();
     let receipt_value = report.reference.receipt_id.to_string();
-    let reference = app::ReportReference {
-        receipt_id: receipt,
-        hash: report.reference.sha256,
-    };
+    let reference = report.reference;
     let body = Body::from_stream(try_unfold((0_u64, len), move |(ordinal, remaining)| {
         let (entry, actor, run, reference) =
             (entry.clone(), actor.clone(), run.clone(), reference.clone());
@@ -391,15 +389,16 @@ pub(super) async fn source(
         .map_err(|_| Error::Internal.into())
 }
 
-fn encode_page<'a, T, K, D: Serialize>(
+/// The JSON reply of the longest prefix of `items`, halved until it fits in `PAGE_BYTES`, with
+/// a cursor after its last item when more items follow it.
+fn page_reply<'a, T, K, D: Serialize>(
     items: &'a [(T, K)],
     has_more: bool,
     watermark: EventCursor,
     encode_cursor: impl Fn(&K) -> Result<PageCursor, Error>,
     project: impl Fn(Page<&'a T>) -> D,
 ) -> Result<Response, Error> {
-    let mut length = items.len();
-    loop {
+    let build = |length: usize| {
         let prefix = &items[..length];
         let next = if has_more || length < items.len() {
             Some(encode_cursor(
@@ -410,17 +409,11 @@ fn encode_page<'a, T, K, D: Serialize>(
         };
         let projection =
             Page::new(prefix.iter().map(|row| &row.0).collect(), next).ok_or(Error::Internal)?;
-        let body = serde_json::to_vec(&success(project(projection), watermark)?)
-            .map_err(|_| Error::Internal)?;
-        if body.len() <= PAGE_BYTES {
-            return Response::builder()
-                .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(body))
-                .map_err(|_| Error::Internal);
-        }
-        if length <= 1 {
-            return Err(Error::PayloadTooLarge);
-        }
-        length /= 2;
-    }
+        serde_json::to_vec(&success(project(projection), watermark)?).map_err(|_| Error::Internal)
+    };
+    let body = fit_page(items.len(), build, |body| Ok(body.len() <= PAGE_BYTES))?;
+    Response::builder()
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(body))
+        .map_err(|_| Error::Internal)
 }

@@ -163,7 +163,7 @@ pub struct NoteRecord {
 
 /// The result of `submit_review`:
 /// `{receiptId,sha256,result,new,updated,retired,carried,bySubagents}`.
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SubmitReceipt {
     /// The published version, or for an `unchanged` selected-thread result the current one.

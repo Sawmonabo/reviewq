@@ -3,32 +3,32 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
-use reviewq_protocol::api::reports::VersionKind;
+use reviewq_protocol::api::reports::{
+    DiscussionAssessment, FindingDisposition, ReportSummary, VersionKind,
+};
 use reviewq_protocol::ids::numbers::{RecordRevision, Revision};
 use reviewq_protocol::ids::provider::MergeRequestIid;
 use reviewq_protocol::ids::{FindingId, GitSha, ReceiptId, ReportHash, RunId, TicketKey, TurnId};
 use reviewq_protocol::tools::Tool;
+use reviewq_protocol::tools::reviewing::results::SubmitReceipt;
 use reviewq_utils::clock::unix_millis;
 use rusqlite::{Connection, OptionalExtension, params};
 use sha2::{Digest, Sha256};
 
+use super::passes::{self, PassRow, RUN_TARGET};
 use super::record_rows::{
     self, FINDING_COLUMNS, FINDING_WIDTH, NOTE_COLUMNS, finding_id, section_order,
 };
 use super::records::sequence;
 use super::refusals;
 use super::tool_calls::{self, submit_from};
-use super::{
-    Assessment, FindingDisposition, FindingRecord, MAX_TICKET_LINKS, NoteRecord, OpenPass, PassId,
-    ReportLinks, ReportSummary, SubmitReceipt,
-};
+use super::{FindingRecord, MAX_TICKET_LINKS, NoteRecord, OpenPass, PassId, ReportLinks};
 use crate::Error;
 use crate::hosts::identity::{HostProvider, LeadTarget};
 use crate::providers::agents::provider::{CallerLookup, ToolCaller};
 use crate::providers::git_hosting::MrIdentity;
 use crate::queue;
 use crate::rows::{parse, parsed_optional, stored, text};
-use crate::sqlite::report_drafts::passes::{self, PassRow, RUN_TARGET};
 
 /// What `submit_review` reads before composing.
 pub enum ClosingRead {
@@ -71,7 +71,7 @@ pub struct LastClosing {
     pub sequence: Revision,
     /// The assessments it closed a selected-thread pass with, so a repeat of them is told
     /// apart from assessments without a pass.
-    pub assessments: Vec<Assessment>,
+    pub assessments: Vec<DiscussionAssessment>,
 }
 
 /// Everything composing and the closing checks read, from one read transaction.

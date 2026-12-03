@@ -23,7 +23,7 @@ use crate::Error;
 use crate::hosts::identity::HostProvider;
 use crate::providers::agents::provider::CallerLookup;
 use crate::rows::{parse, stored, text};
-use crate::sqlite::report_drafts::passes;
+use crate::sqlite::report_drafts::passes::lines;
 
 /// Budget of one `read_draft` page: the sum of the UTF-8 bytes of the text fields of the
 /// records on it. A page holds whole records within the budget, and always at least one: a
@@ -206,7 +206,7 @@ fn read(
         .optional()?;
     Ok(DraftPage {
         receipt: receipt.as_deref().map(parse).transpose()?,
-        pass: passes::open_pass(db, run.as_str())?,
+        pass: super::passes::open_pass(db, run.as_str())?,
         entries,
         next,
     })
@@ -227,7 +227,7 @@ fn window(sizes: &[usize], start: usize) -> usize {
 }
 
 fn short(db: &Connection, run: &RunId, start: usize) -> Result<Page, Error> {
-    let lines = passes::lines(db, run, "f.finding")?;
+    let lines = lines(db, run, "f.finding")?;
     let mut notes = note_index(db, run, None)?;
     notes.sort_by_key(|note| note.order);
     let sizes: Vec<usize> = lines

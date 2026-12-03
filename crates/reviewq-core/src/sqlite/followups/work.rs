@@ -1,4 +1,5 @@
 use futures_util::future::BoxFuture;
+use reviewq_protocol::api::reports::ReportReference;
 use reviewq_protocol::events::ResourceKey;
 use reviewq_protocol::ids::numbers::Revision;
 use reviewq_protocol::ids::{ReviewId, RunId};
@@ -15,7 +16,6 @@ use crate::followups::{
     settle_idle_batch,
 };
 use crate::queue;
-use crate::reports::ReportReference;
 use crate::rows::{parse, stored, text};
 use crate::sessions::readiness::SelectedNote;
 use crate::settings;
@@ -192,7 +192,7 @@ pub(crate) fn baseline(
         return Ok((
             Some(ReportReference {
                 receipt_id: parse(text(row, 0)?)?,
-                hash: parse(text(row, 1)?)?,
+                sha256: parse(text(row, 1)?)?,
             }),
             stored::<_, i64>(row.get(2)?)?,
         ));

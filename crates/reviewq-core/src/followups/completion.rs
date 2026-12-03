@@ -3,14 +3,14 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use reviewq_protocol::api::reports::FindingConclusion;
+use reviewq_protocol::api::reports::{DiscussionAssessment, FindingConclusion};
 use reviewq_protocol::ids::FindingId;
 use reviewq_protocol::tools::field_errors::FieldError;
 use rusqlite::{Connection, params};
 
 use crate::Error;
 use crate::reports::findings::retires_finding;
-use crate::reports::{Assessment, FindingEdit, ReportEdits};
+use crate::reports::{FindingEdit, ReportEdits};
 use crate::sqlite::followups::work::FrozenManifest;
 
 /// The finding IDs one "Include" error names before counting the rest.
@@ -59,7 +59,7 @@ fn tracked(manifest: &FrozenManifest) -> BTreeMap<&str, BTreeSet<&str>> {
 /// One assessment per batch discussion, each covering the finding IDs its discussion tracks.
 pub(crate) fn assessment_errors(
     manifest: &FrozenManifest,
-    declared: &[Assessment],
+    declared: &[DiscussionAssessment],
 ) -> Vec<FieldError> {
     let expected = tracked(manifest);
     let mut assessed = BTreeSet::new();
@@ -81,10 +81,14 @@ pub(crate) fn assessment_errors(
             ));
             continue;
         }
+        // A finding ID has one spelling, so comparing parsed IDs compares the text.
         let missing: Vec<&str> = ids
             .iter()
             .copied()
-            .filter(|id| !assessment.finding_ids.iter().any(|actual| actual == id))
+            .filter(|id| {
+                !id.parse::<FindingId>()
+                    .is_ok_and(|id| assessment.finding_ids.contains(&id))
+            })
             .collect();
         if !missing.is_empty() {
             // Name a bounded number of IDs so one error stays small.
@@ -119,7 +123,7 @@ pub(crate) fn edit_errors(
     run: &str,
     manifest: &FrozenManifest,
     edits: &ReportEdits,
-    assessments: &[Assessment],
+    assessments: &[DiscussionAssessment],
 ) -> Result<Vec<FieldError>, Error> {
     let tracked = tracked(manifest);
     let tracks = |discussion: &str, finding: &str| {
@@ -135,20 +139,21 @@ pub(crate) fn edit_errors(
     for edit in &edits.findings {
         let finding = edit.finding_id.as_str();
         // A label that is not a finding ID names no published finding.
-        let known = match finding.parse::<FindingId>() {
-            Ok(id) => existing.query_row(
+        let id = finding.parse::<FindingId>().ok();
+        let known = match id {
+            Some(id) => existing.query_row(
                 params![run, manifest.report_receipt_id, id.number()],
                 |row| row.get(0),
             )?,
-            Err(_) => false,
+            None => false,
         };
         if known {
             findings.insert(finding);
         }
         for discussion in linked(&tracked, edit) {
             let covered = assessments.iter().any(|assessment| {
-                assessment.discussion_id == discussion
-                    && assessment.finding_ids.iter().any(|id| id == finding)
+                assessment.discussion_id.as_str() == discussion
+                    && id.is_some_and(|id| assessment.finding_ids.contains(&id))
             });
             let message = if !tracked.contains_key(discussion) {
                 format!(
@@ -199,7 +204,7 @@ fn conclusion_errors(
     tracked: &BTreeMap<&str, BTreeSet<&str>>,
     edits: &ReportEdits,
     findings: &BTreeSet<&str>,
-    assessments: &[Assessment],
+    assessments: &[DiscussionAssessment],
 ) -> Vec<FieldError> {
     let retired: BTreeSet<&str> = edits
         .findings
@@ -247,10 +252,11 @@ mod tests {
     use std::collections::{BTreeMap, BTreeSet};
 
     use reviewq_protocol::api::followups::NextAction;
-    use reviewq_protocol::api::reports::FindingConclusion;
+    use reviewq_protocol::api::reports::{DiscussionAssessment, FindingConclusion};
     use reviewq_protocol::ids::numbers::RecordRevision;
+    use reviewq_protocol::ids::{DiscussionId, FindingId};
 
-    use crate::reports::{Assessment, FindingEdit, ReportEdits};
+    use crate::reports::{FindingEdit, ReportEdits};
 
     use super::conclusion_errors;
 
@@ -268,11 +274,11 @@ mod tests {
             }],
         };
         let assessment = |conclusion| {
-            vec![Assessment {
-                discussion_id: "D1".into(),
+            vec![DiscussionAssessment {
+                discussion_id: DiscussionId::new("D1").unwrap(),
                 conclusion,
                 reason: "F-01 is fixed; F-02 is still present.".into(),
-                finding_ids: vec!["F-01".into(), "F-02".into()],
+                finding_ids: vec![FindingId::new(1).unwrap(), FindingId::new(2).unwrap()],
                 next_action: NextAction::WaitingAuthor,
             }]
         };

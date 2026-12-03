@@ -2,6 +2,7 @@ use std::collections::BTreeSet;
 
 use futures_util::future::BoxFuture;
 use reviewq_protocol::api::queue::MergeRequestState;
+use reviewq_protocol::api::reports::ReportReference;
 use reviewq_protocol::ids::numbers::Revision;
 use reviewq_protocol::ids::{GitSha, TurnId};
 use reviewq_protocol::tools::Tool;
@@ -9,7 +10,6 @@ use reviewq_protocol::tools::Tool;
 use super::MonitoredReview;
 use crate::Error;
 use crate::providers::git_hosting::provider::ReviewListing;
-use crate::reports::ReportReference;
 use crate::reports::reminder::{PRIVATE_WORK, append_rule};
 use crate::sessions::MessageBody;
 use crate::sessions::identity::LeadTarget;
@@ -172,7 +172,7 @@ async fn prepare(
     if let Some(base) = &check.base {
         prompt.push_str(&format!(
             "\nAccepted baseline receipt {} (SHA-256 {}).",
-            base.receipt_id, base.hash
+            base.receipt_id, base.sha256
         ));
     }
     for member in &check.members {

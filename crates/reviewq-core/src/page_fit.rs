@@ -4,7 +4,7 @@ use crate::{Error, Result};
 
 /// The page of the first `count` items, with `count` halved from `len` until `fits` says the
 /// built page fits. A page of one item or none that does not fit answers `PayloadTooLarge`.
-pub(crate) fn fit_page<T>(
+pub fn fit_page<T>(
     len: usize,
     mut build: impl FnMut(usize) -> Result<T>,
     fits: impl Fn(&T) -> Result<bool>,

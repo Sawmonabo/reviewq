@@ -1,14 +1,13 @@
 //! The report display index: native source spans for a published version, kept in a side
 //! database beside the main one. Browser admission still uses its own validator.
 
-use reviewq_protocol::api::reports::DisplayFallback;
+use reviewq_protocol::api::reports::{DisplayFallback, ReportSummary};
 use reviewq_protocol::ids::{ReceiptId, RunId};
 use reviewq_utils::clock::unix_millis;
 use rusqlite::{Connection, TransactionBehavior, params};
 
 pub(super) use window::Builds;
 
-use super::ReportSummary;
 use super::versions::{read_markdown, version};
 use crate::markdown::{
     DisplayIndex, DisplayLayout, DisplayWindowBlock, HtmlRendering, display_index,
@@ -107,7 +106,7 @@ impl Core {
                 let source = read_markdown(tx, &version)?;
                 Ok(Some((
                     version.artifact_id,
-                    version.summary.reference.hash,
+                    version.summary.reference.sha256,
                     source,
                 )))
             })

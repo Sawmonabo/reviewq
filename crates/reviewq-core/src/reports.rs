@@ -7,12 +7,11 @@
 
 use std::sync::Arc;
 
-use reviewq_protocol::api::reports::{Coverage, FindingConclusion, Publication, Verdict};
-use reviewq_protocol::ids::{GitSha, ReceiptId, ReportHash, RunId, SubmissionId};
+use reviewq_protocol::ids::{RunId, SubmissionId};
 use reviewq_store::{Cache, CacheSpec, Schema};
 
-pub use closing::{ClosingSummary, SubmitReceipt, submit_review};
-pub use compose::links::{MAX_TICKET_LINKS, ReportLinks, web_link};
+pub use closing::submit_review;
+pub use compose::links::{MAX_TICKET_LINKS, ReportLinks, ticket_link, web_link};
 pub use compose::{CardSpan, Composed, SectionSpan, Span};
 pub(crate) use delivery_failures::unresolved_alerts;
 pub use delivery_failures::{FailureRecord, ReportFailureState};
@@ -150,16 +149,6 @@ impl State {
     }
 }
 
-/// The lead's conclusion on one selected discussion of a follow-up batch.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct Assessment {
-    pub discussion_id: String,
-    pub conclusion: FindingConclusion,
-    pub reason: String,
-    pub finding_ids: Vec<String>,
-    pub next_action: reviewq_protocol::api::followups::NextAction,
-}
-
 /// Counts lines and the longest line, in bytes without a line's trailing CR, as text is
 /// appended.
 #[derive(Default)]
@@ -193,45 +182,6 @@ impl LineStats {
             self.max.max(self.line),
         )
     }
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ArtifactStats {
-    pub byte_length: u64,
-    pub total_code_points: u64,
-    pub line_count: u64,
-    pub max_line_bytes: u64,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ReportReference {
-    pub receipt_id: ReceiptId,
-    pub hash: ReportHash,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ReportSummary {
-    pub reference: ReportReference,
-    pub parent_receipt_id: Option<ReceiptId>,
-    pub attention_receipt_id: ReceiptId,
-    pub reviewed_sha: Option<GitSha>,
-    pub revision_reason: Option<String>,
-    pub full_mr_reviewed_sha: Option<GitSha>,
-    pub coverage: Coverage,
-    pub coverage_source_sha: Option<GitSha>,
-    pub coverage_target_sha: Option<GitSha>,
-    pub verdict: Verdict,
-    pub finding_count: u64,
-    pub change_count: u64,
-    pub published_at_ms: i64,
-    pub stats: ArtifactStats,
-}
-
-#[derive(Clone)]
-pub struct FindingDisposition {
-    pub blocking: Option<bool>,
-    pub publication: Option<Publication>,
-    pub reason: String,
 }
 
 pub async fn send_feedback(

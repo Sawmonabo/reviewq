@@ -6,6 +6,7 @@ use std::sync::LazyLock;
 
 use reviewq_protocol::api::followups::{BatchState, HoldReason, MonitorState, ResultKind};
 use reviewq_protocol::api::queue::MergeRequestState;
+use reviewq_protocol::api::reports::DiscussionAssessment;
 use reviewq_protocol::events::ResourceKey;
 use reviewq_protocol::ids::numbers::Revision;
 use reviewq_protocol::ids::{ReviewId, RunId, SubmissionId};
@@ -18,7 +19,7 @@ use super::observations::transfer;
 use super::{ExecutingCheck, PendingCheck, PreparedCheck};
 use crate::Error;
 use crate::queue;
-use crate::reports::Assessment;
+use crate::reports::passes::open_for_batch;
 use crate::rows::{parse, stored};
 use crate::sessions::DeliveryOutcome;
 use crate::sessions::identity::LeadTarget;
@@ -30,7 +31,6 @@ use crate::sqlite::followups::work::{
     CODEX_CONTEXT_READY, ELIGIBLE, FrozenManifest, FrozenMember, FrozenOriginal, baseline, emit,
     free_slots, members,
 };
-use crate::sqlite::report_drafts::passes::open_for_batch;
 
 /// How long an automatic batch waits for more replies after its first one.
 const DEBOUNCE_MS: i64 = 60_000;
@@ -344,6 +344,22 @@ pub(crate) fn hold_executing_batch(db: &Connection, batch: &str) -> Result<(), E
     Ok(())
 }
 
+/// Lets the executing batch `batch` of `review` wait for its lead again once its held pass
+/// reopens: the hold for the user's input is cleared while the batch still keeps its slot. A
+/// batch held for another reason, or no longer executing, is left as it is, silently.
+pub(crate) fn resume_batch(db: &Connection, review: &str, batch: &str) -> Result<(), Error> {
+    db.prepare_cached(
+        "UPDATE followup_batches SET hold_reason=NULL WHERE review_id=?1 AND batch_id=?2
+               AND state='executing' AND holds_slot=1 AND hold_reason=?3",
+    )?
+    .execute(params![
+        review,
+        batch,
+        HoldReason::FollowupInputRequired.as_str()
+    ])?;
+    Ok(())
+}
+
 /// Reserves the checked pending batch for the lead: freezes its manifest, opens the successor
 /// for the members the manifest leaves out, admits the prompt and announces the batch. The
 /// batch, its eligibility, the settings, the lead, the report baseline and the members must
@@ -398,7 +414,7 @@ pub(crate) fn reserve_batch(
         source_sha: check.checked_head.to_string(),
         target_sha: None,
         report_receipt_id: base.as_ref().map(|base| base.receipt_id.to_string()),
-        report_hash: base.as_ref().map(|base| base.hash.to_string()),
+        report_hash: base.as_ref().map(|base| base.sha256.to_string()),
         disposition_version: version.get(),
         model: check.ready.model.clone(),
         effort: check.ready.effort.clone(),
@@ -573,7 +589,7 @@ pub(crate) fn complete_batch(
     tx: &mut WriteTransaction<'_>,
     lead: &LeadTarget,
     kind: ResultKind,
-    assessments: &[Assessment],
+    assessments: &[DiscussionAssessment],
     manifest: &FrozenManifest,
     receipt: &str,
     time: i64,
@@ -592,13 +608,13 @@ pub(crate) fn complete_batch(
         db.prepare_cached(
             "INSERT INTO followup_assessments(review_id,batch_id,discussion_id,conclusion,reason,next_action)
              VALUES(?1,?2,?3,?4,?5,?6)",
-        )?.execute(params![review,manifest.batch_id,assessment.discussion_id,assessment.conclusion.as_str(),
+        )?.execute(params![review,manifest.batch_id,assessment.discussion_id.as_str(),assessment.conclusion.as_str(),
              assessment.reason,assessment.next_action.as_str()])?;
         for finding in &assessment.finding_ids {
             db.prepare_cached(
                 "INSERT INTO followup_assessment_findings(review_id,batch_id,discussion_id,finding_id)
                  VALUES(?1,?2,?3,?4) ON CONFLICT DO NOTHING",
-            )?.execute(params![review,manifest.batch_id,assessment.discussion_id,finding])?;
+            )?.execute(params![review,manifest.batch_id,assessment.discussion_id.as_str(),finding.to_string()])?;
         }
     }
     let changed = db.execute(

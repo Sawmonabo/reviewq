@@ -9,9 +9,9 @@ use reviewq_protocol::tools::managing::FindingState;
 use rusqlite::{Connection, Row, params};
 
 use super::record_rows::{finding_id, locations};
-use super::versions::{count, current_receipt, read_count, reference, version};
+use super::versions::{count, current_receipt, read_count, version};
 use crate::Error;
-use crate::reports::{FindingDisposition, PageLimit, ReportReference};
+use crate::reports::PageLimit;
 use crate::rows::{parse, parsed_optional, text};
 use reviewq_protocol::api::reports::{FindingBasis, FindingLocation};
 
@@ -35,7 +35,7 @@ pub enum ContextKey {
 /// Where the next page starts: after `key`, on the version and disposition version the first
 /// page read.
 pub struct ContextPosition {
-    pub report: ReportReference,
+    pub report: dto::ReportReference,
     pub disposition_version: Revision,
     pub key: ContextKey,
 }
@@ -82,7 +82,7 @@ pub struct PublishedFinding {
     /// in the parent version.
     pub source: Option<dto::SourceRange>,
     pub details: Option<Box<FindingPreview>>,
-    pub disposition: Option<Box<FindingDisposition>>,
+    pub disposition: Option<Box<dto::FindingDisposition>>,
     pub retired: bool,
     pub outcome: Option<Box<FindingChange>>,
 }
@@ -125,11 +125,11 @@ pub(super) fn read<I>(
     } = request;
     let limit = limit.get();
     let selected = match (&receipt, &after) {
-        (Some(receipt), Some(page)) if receipt != &page.report.receipt_id => {
+        (Some(receipt), Some(page)) if receipt.as_str() != page.report.receipt_id.as_str() => {
             return Err(Error::CursorExpired);
         }
         (Some(receipt), _) => Some(receipt.clone()),
-        (None, Some(page)) => Some(page.report.receipt_id.clone()),
+        (None, Some(page)) => Some(parse(page.report.receipt_id.as_str())?),
         (None, None) => current_receipt(connection, run)?,
     };
     let Some(receipt) = selected else {
@@ -202,7 +202,7 @@ pub(super) fn read<I>(
         items.push(decode(collection, row)?);
     }
     Ok(ReportContextRows {
-        report: Some(reference(report)?),
+        report: Some(report),
         disposition_version,
         items,
         more,
@@ -314,7 +314,7 @@ pub(super) fn finding(
         disposition: row
             .get::<_, Option<String>>(10)?
             .map(|reason| {
-                Ok::<_, Error>(Box::new(FindingDisposition {
+                Ok::<_, Error>(Box::new(dto::FindingDisposition {
                     blocking: row.get(8)?,
                     publication: parsed_optional(row, 9)?,
                     reason,

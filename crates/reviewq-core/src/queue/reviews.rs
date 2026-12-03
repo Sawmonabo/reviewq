@@ -290,7 +290,7 @@ fn on_review_closed(
     inbox: &mut Vec<reviewq_protocol::ids::NotificationId>,
 ) -> Result<bool, Error> {
     let now = unix_millis().ok_or(Error::Internal)?;
-    crate::sqlite::report_drafts::passes::end_for_review(tx, review)?;
+    crate::reports::passes::close_for_archive(tx, review)?;
     let alerts = crate::reports::unresolved_alerts(tx, review, None)?;
     inbox.extend(crate::notifications::withdraw(tx, alerts)?);
     crate::followups::archive_monitor(tx, review, now)

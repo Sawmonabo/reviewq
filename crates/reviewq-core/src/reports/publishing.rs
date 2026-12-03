@@ -7,12 +7,14 @@ use reviewq_protocol::api::notifications::NotificationSource;
 use reviewq_protocol::events::ResourceKey;
 use reviewq_protocol::ids::{FindingId, ReceiptId, ReportHash, RunId};
 use reviewq_protocol::tools::Tool;
+use reviewq_protocol::tools::reviewing::results::SubmitReceipt;
 use reviewq_store::WriteTransaction;
 use reviewq_utils::clock::unix_millis;
 use rusqlite::{Connection, OptionalExtension, params};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
+use super::passes::{self, RUN_TARGET};
 use super::records::sequence;
 use super::snapshot::for_project;
 use super::tool_calls::{self, submit_json};
@@ -26,12 +28,11 @@ use crate::notifications::{publish, record_notification, withdraw};
 use crate::providers::agents::provider::ToolCaller;
 use crate::queue;
 use crate::reports::RevisionEvidence;
-use crate::reports::{Assessment, ClosingSummary, ReportNotice, SnapshotGuard, SubmitReceipt};
+use crate::reports::{ReportNotice, SnapshotGuard};
 use crate::rows::parse;
 use crate::sqlite::followups::work::FrozenManifest;
 use crate::sqlite::hosts::recovery::complete_turn;
-use crate::sqlite::report_drafts::passes::{self, RUN_TARGET};
-use reviewq_protocol::api::reports::{Coverage, Verdict, VersionKind};
+use reviewq_protocol::api::reports::{Coverage, DiscussionAssessment, Verdict, VersionKind};
 use reviewq_protocol::ids::GitSha;
 use reviewq_protocol::tools::field_errors::FieldError;
 
@@ -55,9 +56,11 @@ pub enum CommitKind {
 #[derive(Debug)]
 pub struct ClosingCommit {
     pub call: ToolCaller,
-    pub summary: ClosingSummary,
+    /// The call's acknowledgement, which a repeat of the call replays: it names the version
+    /// committed, or the current one when `version` is `None`.
+    pub ack: SubmitReceipt,
     /// Only in a selected-thread pass.
-    pub assessments: Vec<Assessment>,
+    pub assessments: Vec<DiscussionAssessment>,
     /// `None` for a selected-thread pass in which no record changed and the verdict equals the
     /// current version's, whose batch then completes `unchanged` against the current version,
     /// and for a call answered with the current version without a pass. The app decides both.
@@ -67,6 +70,8 @@ pub struct ClosingCommit {
 /// A composed version and its rows.
 #[derive(Debug)]
 pub struct NewVersion {
+    /// The receipt the version is stored under.
+    pub receipt: ReceiptId,
     pub facts: VersionFacts,
     pub composed: Composed,
     /// One entry per outcome recorded on this version, with its checked revision resolved.
@@ -188,15 +193,15 @@ fn update(
     version: NewVersion,
 ) -> Result<PublishOutcome, Error> {
     let time = unix_millis().ok_or(Error::Internal)?;
-    let (receipt, _) = store_version(tx, guard, &version, time)?;
+    store_version(tx, guard, &version, time)?;
     finish(
         tx,
         &guard.lead,
-        receipt.as_str(),
+        version.receipt.as_str(),
         time,
         version.facts.new_attention.then_some(ReportNotice::Ready),
     )?;
-    Ok(PublishOutcome::Published(receipt))
+    Ok(PublishOutcome::Published(version.receipt))
 }
 
 fn close(
@@ -207,47 +212,28 @@ fn close(
 ) -> Result<PublishOutcome, Error> {
     let ClosingCommit {
         call,
-        summary,
+        ack,
         assessments,
         version,
     } = closing;
     let time = unix_millis().ok_or(Error::Internal)?;
-    let run = guard.lead.run_id().as_str();
-    let (receipt, sha256, ready, outcome) = match &version {
+    let (receipt, ready, outcome) = match &version {
         Some(version) => {
-            let (receipt, sha256) = store_version(tx, guard, version, time)?;
+            store_version(tx, guard, version, time)?;
             let ready = version.facts.new_attention.then_some(ReportNotice::Ready);
-            (
-                receipt.clone(),
-                sha256,
-                ready,
-                PublishOutcome::Published(receipt),
-            )
+            let receipt = version.receipt.clone();
+            (receipt.clone(), ready, PublishOutcome::Published(receipt))
         }
         None => {
             let receipt = guard.head.clone().ok_or(Error::Conflict)?;
-            let sha256: String = tx
-                .prepare_cached(
-                    "SELECT a.sha256 FROM report_versions v JOIN artifacts a USING(artifact_id)
-                     WHERE v.run_id=?1 AND v.receipt_id=?2",
-                )?
-                .query_row(params![run, receipt.as_str()], |row| row.get(0))?;
             let ready =
                 manifest.map(|manifest| ReportNotice::FollowupReady(manifest.batch_id.clone()));
-            (receipt, parse(&sha256)?, ready, PublishOutcome::Unchanged)
+            (receipt, ready, PublishOutcome::Unchanged)
         }
     };
     if let Some(pass) = guard.pass {
-        tx.prepare_cached(
-            "UPDATE review_passes SET state='closed' WHERE pass_id=?1 AND state<>'closed'",
-        )?
-        .execute([pass.get()])?;
+        passes::close_for_publish(tx, pass)?;
     }
-    let ack = SubmitReceipt {
-        receipt: receipt.clone(),
-        sha256,
-        summary,
-    };
     tool_calls::store(
         tx,
         &call,
@@ -286,9 +272,9 @@ fn store_version(
     guard: &SnapshotGuard,
     version: &NewVersion,
     time: i64,
-) -> Result<(ReceiptId, ReportHash), Error> {
+) -> Result<(), Error> {
     let run = guard.lead.run_id().as_str();
-    let receipt: ReceiptId = parse(&Uuid::new_v4().to_string())?;
+    let receipt = &version.receipt;
     let artifact = Uuid::new_v4().to_string();
     let composed = &version.composed;
     super::artifacts::write(
@@ -362,7 +348,7 @@ fn store_version(
          ON CONFLICT(run_id) DO UPDATE SET published_sequence=excluded.published_sequence",
     )?
     .execute(params![run, guard.sequence.as_sqlite_integer()])?;
-    Ok((receipt, composed.sha256.clone()))
+    Ok(())
 }
 
 /// The version's finding, section and outcome rows. Each names the draft change row it was

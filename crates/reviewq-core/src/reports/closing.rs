@@ -7,29 +7,35 @@
 use std::cmp::Reverse;
 use std::fmt::{self, Display, Formatter};
 
+use reviewq_protocol::api::followups::ResultKind;
 use reviewq_protocol::api::reports::{
-    ClosingVerdict, Coverage, FailureKind, Publication, Verdict, VersionKind, VersionState,
+    ClosingVerdict, Coverage, DiscussionAssessment, FailureKind, PassKind, Publication,
+    ReportSummary, Verdict, VersionKind, VersionState,
 };
-use reviewq_protocol::ids::{FindingId, ReceiptId, ReportHash, ResourceId, RunId};
+use reviewq_protocol::ids::{FindingId, ReceiptId, ReportHash, RunId};
 use reviewq_protocol::tools::Tool;
 use reviewq_protocol::tools::field_errors::FieldError;
-use reviewq_protocol::tools::reviewing::{self, results};
+use reviewq_protocol::tools::reviewing::{self, results::SubmitReceipt};
+use uuid::Uuid;
 
 use super::compose::{self, checked_revision, recorded_outcome, state};
+use super::passes::FrozenBatch;
 use super::records::given;
 use super::refusals::root;
+use super::rules::{
+    ClosingError, ClosingFacts, ClosingPass, ClosingPlan, closing_plan, untouched_findings,
+};
 use super::sections::{missing, named};
+use super::versions::resource;
 use super::{
     ClosingCommit, ClosingRead, ClosingSnapshot, CommitKind, DraftSnapshot, FailureRecord,
-    NewVersion, PublishCommit, PublishOutcome, Reports, SnapshotFinding, SnapshotGuard,
-    VersionFacts,
+    FindingEdit, NewVersion, PublishCommit, PublishOutcome, ReportEdits, Reports, RevisionEvidence,
+    SnapshotFinding, SnapshotGuard, VersionFacts,
 };
 use crate::Error;
 use crate::hosts::identity::HostProvider;
 use crate::providers::agents::provider::{CallerLookup, ToolCaller};
-use crate::reports::rules::{ClosingError, ClosingFacts, closing_kind, untouched_findings};
-use crate::reports::{Assessment, FindingEdit, ReportEdits, ReportSummary, RevisionEvidence};
-use reviewq_protocol::api::followups::ResultKind;
+use crate::rows::parse;
 
 /// Recomposes after a stale snapshot before a publish gives up.
 pub(super) const MAX_RECOMPOSES: usize = 3;
@@ -45,31 +51,7 @@ struct ClosingCall {
     pub revision: Option<RevisionEvidence>,
     pub full_review: bool,
     /// Only in a selected-thread pass: one per selected discussion.
-    pub assessments: Vec<Assessment>,
-}
-
-/// The acknowledgement of a closing call.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct SubmitReceipt {
-    /// The version published, or the current one for an `unchanged` batch result.
-    pub receipt: ReceiptId,
-    /// That version's SHA-256.
-    pub sha256: ReportHash,
-    pub summary: ClosingSummary,
-}
-
-/// Everything in a closing acknowledgement except the version's identity, which the commit
-/// assigns.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ClosingSummary {
-    /// `Final` when a version was published, `Unchanged` when the batch result added none.
-    pub result: ResultKind,
-    pub new: Vec<FindingId>,
-    pub updated: Vec<FindingId>,
-    pub retired: Vec<FindingId>,
-    pub carried: u32,
-    /// Findings a subagent saved or changed since the parent version.
-    pub by_subagents: Vec<FindingId>,
+    pub assessments: Vec<DiscussionAssessment>,
 }
 
 /// What the user reads when the lead's closing call is refused.
@@ -118,20 +100,9 @@ pub async fn submit_review(
     provider: HostProvider,
     caller: CallerLookup,
     input: reviewing::SubmitReview,
-) -> Result<results::SubmitReceipt, Error> {
+) -> Result<SubmitReceipt, Error> {
     let input = closing_call(input)?;
-    let ack = close(reports, provider, caller, &input).await?;
-    let summary = ack.summary;
-    Ok(results::SubmitReceipt {
-        receipt_id: ResourceId::new(ack.receipt.as_str()).map_err(|_| Error::Internal)?,
-        sha256: ack.sha256,
-        result: summary.result,
-        new: summary.new,
-        updated: summary.updated,
-        retired: summary.retired,
-        carried: u64::from(summary.carried),
-        by_subagents: summary.by_subagents,
-    })
+    close(reports, provider, caller, &input).await
 }
 
 /// `submit_review`'s closing call, without the tool's input and reply shapes.
@@ -165,7 +136,10 @@ async fn close(
         let uncommented = uncommented_error(&closing.snapshot.findings);
         let answer = match uncommented {
             Some(_) => None,
-            None => repeated(&closing, input).or_else(|| restates_current(&closing, input)),
+            None => match repeated(&closing, input) {
+                Some(answer) => Some(answer),
+                None => restates_current(&closing, input)?,
+            },
         };
         let prepared = match answer {
             Some(answer) => answered(closing, answer),
@@ -174,20 +148,10 @@ async fn close(
         match reports.commit_publish(prepared.commit).await {
             Ok(PublishOutcome::Published(receipt)) => {
                 // The version is readable without its index, so a failure here is ignored.
-                let _ = reports.index_version(prepared.run, receipt.clone()).await;
-                return Ok(SubmitReceipt {
-                    receipt,
-                    sha256: prepared.sha256,
-                    summary: prepared.summary,
-                });
+                let _ = reports.index_version(prepared.run, receipt).await;
+                return Ok(prepared.ack);
             }
-            Ok(PublishOutcome::Unchanged) => {
-                return Ok(SubmitReceipt {
-                    receipt: prepared.current.ok_or(Error::Internal)?,
-                    sha256: prepared.sha256,
-                    summary: prepared.summary,
-                });
-            }
+            Ok(PublishOutcome::Unchanged) => return Ok(prepared.ack),
             Ok(PublishOutcome::Stale) => {}
             Ok(PublishOutcome::Invalid(errors)) => return Err(Error::InvalidFields(errors)),
             Err(Error::Conflict) => {
@@ -200,15 +164,13 @@ async fn close(
     Err(root(&kept_changing_for_agent()))
 }
 
-/// A closing call ready to commit, with what its acknowledgement and a refusal need.
+/// A closing call ready to commit, with its acknowledgement and what a refusal records.
 struct PreparedClosing {
     commit: PublishCommit,
     run: RunId,
-    /// The composed text's digest, or the current version's for an `unchanged` result.
-    sha256: ReportHash,
-    /// The current version, which an `unchanged` result names.
-    current: Option<ReceiptId>,
-    summary: ClosingSummary,
+    /// The version the commit publishes, or the current one for an `unchanged` result or a
+    /// call answered without a version, with that version's digest.
+    ack: SubmitReceipt,
     /// What a refused commit records.
     refusal: FailureRecord,
 }
@@ -223,7 +185,11 @@ fn repeated(closing: &ClosingSnapshot, input: &ClosingCall) -> Option<Answer> {
     let parent = snapshot.parent.as_ref()?;
     let unchanged = last.sequence == snapshot.guard.sequence
         && snapshot.pass.is_none()
-        && snapshot.guard.head.as_ref() == Some(&last.ack.receipt);
+        && snapshot
+            .guard
+            .head
+            .as_ref()
+            .is_some_and(|head| head.as_str() == last.ack.receipt_id.as_str());
     let restated = restates_version(&parent.summary, input)
         && (!input.full_review || parent.kind == VersionKind::FullReview)
         && (input.assessments.is_empty() || input.assessments == last.assessments);
@@ -238,23 +204,27 @@ fn repeated(closing: &ClosingSnapshot, input: &ClosingCall) -> Option<Answer> {
 /// version, and the call asks for no full review and states no verdict or revision other than
 /// the current version's. No version is written. A first version, a full review and a pass's
 /// close always compose.
-fn restates_current(closing: &ClosingSnapshot, input: &ClosingCall) -> Option<Answer> {
+fn restates_current(
+    closing: &ClosingSnapshot,
+    input: &ClosingCall,
+) -> Result<Option<Answer>, Error> {
     let snapshot = &closing.snapshot;
-    let parent = snapshot.parent.as_ref()?;
-    let receipt = snapshot.guard.head.clone()?;
+    let (Some(parent), Some(receipt)) = (&snapshot.parent, &snapshot.guard.head) else {
+        return Ok(None);
+    };
     let nothing_new = snapshot.pass.is_none()
         && !input.full_review
         && input.assessments.is_empty()
         && parent.sequence == snapshot.guard.sequence
         && restates_version(&parent.summary, input);
-    nothing_new.then(|| Answer {
-        ack: SubmitReceipt {
-            receipt,
-            sha256: parent.summary.reference.hash.clone(),
-            summary: closing_summary(snapshot, ResultKind::Unchanged),
-        },
+    if !nothing_new {
+        return Ok(None);
+    }
+    let sha256 = parent.summary.reference.sha256.clone();
+    Ok(Some(Answer {
+        ack: acknowledgement(snapshot, ResultKind::Unchanged, receipt, sha256)?,
         assessments: Vec::new(),
-    })
+    }))
 }
 
 /// `submit_review`'s input: `{sha}` is the exact commit and `{sha: null, reason}` an unknown
@@ -275,28 +245,14 @@ fn closing_call(input: reviewing::SubmitReview) -> Result<ClosingCall, Error> {
             })
             .transpose()?,
         full_review: input.full_review,
-        assessments: input
-            .assessments
-            .into_iter()
-            .map(|assessment| Assessment {
-                discussion_id: assessment.discussion_id.as_str().to_owned(),
-                conclusion: assessment.conclusion,
-                reason: assessment.reason,
-                finding_ids: assessment
-                    .finding_ids
-                    .iter()
-                    .map(ToString::to_string)
-                    .collect(),
-                next_action: assessment.next_action,
-            })
-            .collect(),
+        assessments: input.assessments,
     })
 }
 
 /// A closing call's answer without a new version, and the assessments its stored call keeps.
 struct Answer {
     ack: SubmitReceipt,
-    assessments: Vec<Assessment>,
+    assessments: Vec<DiscussionAssessment>,
 }
 
 /// `answer` as a closing commit that stores the call against the current version.
@@ -305,14 +261,7 @@ fn answered(closing: ClosingSnapshot, answer: Answer) -> PreparedClosing {
         caller, snapshot, ..
     } = closing;
     let Answer { ack, assessments } = answer;
-    prepared(
-        caller,
-        snapshot.guard,
-        ack.summary,
-        assessments,
-        None,
-        ack.sha256,
-    )
+    prepared(caller, snapshot.guard, ack, assessments, None)
 }
 
 /// Whether the call's verdict and revision, when given, equal the version's.
@@ -337,18 +286,28 @@ fn prepare_closing(
     let ClosingSnapshot {
         caller, snapshot, ..
     } = closing;
+    let pass = snapshot
+        .pass
+        .as_ref()
+        .map(|pass| match (pass.kind, &pass.batch) {
+            (PassKind::FullReview, _) => Ok(ClosingPass::FullReview),
+            (PassKind::SelectedThreads, Some(batch)) => Ok(ClosingPass::SelectedThreads(batch)),
+            // A selected-thread pass always names its batch (`review_passes`' check).
+            (PassKind::SelectedThreads, None) => Err(Error::Internal),
+        })
+        .transpose()?;
     let facts = ClosingFacts {
         has_version: snapshot.parent.is_some(),
-        pass: snapshot.pass.as_ref().map(|pass| pass.kind),
-        verdict: input.verdict.is_some(),
-        revision: input.revision.is_some(),
+        pass,
+        verdict: input.verdict,
+        revision: input.revision.as_ref(),
         full_review: input.full_review,
         assessments: !input.assessments.is_empty(),
     };
     // A call refused for its shape still hears about a missing comment, so a repeat of
     // assessments after their pass closed does not hide it.
-    let kind = match closing_kind(facts) {
-        Ok(kind) => kind,
+    let plan = match closing_plan(facts) {
+        Ok(plan) => plan,
         Err(errors) => {
             let errors = errors.into_iter().map(closing_error).chain(uncommented);
             return Err(Error::InvalidFields(errors.collect()));
@@ -357,50 +316,55 @@ fn prepare_closing(
     // The order matches the transport's sort by message, which decides what its cap keeps:
     // the notes error (`A full review…`) and the comment error (`Each finding…`) sort before
     // every untouched-finding error (`F-…`), so the cap never drops either.
-    let errors: Vec<_> = match kind {
-        VersionKind::FullReview => missing_notes_error(&snapshot)
+    let errors: Vec<_> = match plan {
+        ClosingPlan::FullReview { .. } => missing_notes_error(&snapshot)
             .into_iter()
             .chain(uncommented)
             .chain(untouched_errors(&snapshot))
             .collect(),
-        VersionKind::SelectedThreads => uncommented
+        ClosingPlan::SelectedThreads { batch } => uncommented
             .into_iter()
-            .chain(revision_errors(&snapshot, input))
+            .chain(revision_errors(batch, input))
             .collect(),
-        VersionKind::Update => uncommented.into_iter().collect(),
+        ClosingPlan::Update => uncommented.into_iter().collect(),
     };
     if !errors.is_empty() {
         return Err(Error::InvalidFields(errors));
     }
-    let facts = match kind {
-        VersionKind::FullReview => full_review_facts(&snapshot, input)?,
-        VersionKind::SelectedThreads => selected_threads_facts(&snapshot, input)?,
-        VersionKind::Update => update_facts(&snapshot, input.verdict, input.revision.clone())?,
+    let facts = match plan {
+        ClosingPlan::FullReview { verdict, revision } => {
+            full_review_facts(&snapshot, verdict, revision.clone())
+        }
+        ClosingPlan::SelectedThreads { batch } => {
+            selected_threads_facts(&snapshot, batch, input.verdict)?
+        }
+        ClosingPlan::Update => update_facts(&snapshot, input.verdict, input.revision.clone())?,
     };
     let parent = snapshot.parent.as_ref();
-    let unchanged = kind == VersionKind::SelectedThreads
+    let unchanged = matches!(plan, ClosingPlan::SelectedThreads { .. })
         && parent.is_some_and(|parent| {
             parent.sequence == snapshot.guard.sequence && parent.summary.verdict == facts.verdict
         });
-    let (result, version, sha256) = if unchanged {
-        let hash = parent
-            .map(|parent| parent.summary.reference.hash.clone())
+    let (ack, version) = if unchanged {
+        let receipt = snapshot.guard.head.as_ref().ok_or(Error::Internal)?;
+        let sha256 = parent
+            .map(|parent| parent.summary.reference.sha256.clone())
             .ok_or(Error::Internal)?;
-        (ResultKind::Unchanged, None, hash)
+        let ack = acknowledgement(&snapshot, ResultKind::Unchanged, receipt, sha256)?;
+        (ack, None)
     } else {
-        let version = new_version(&snapshot, facts)
+        let version = new_version(&snapshot, facts)?
             .map_err(|too_large| Error::InvalidFields(vec![too_large.field_error()]))?;
-        let hash = version.composed.sha256.clone();
-        (ResultKind::Final, Some(version), hash)
+        let sha256 = version.composed.sha256.clone();
+        let ack = acknowledgement(&snapshot, ResultKind::Final, &version.receipt, sha256)?;
+        (ack, Some(version))
     };
-    let summary = closing_summary(&snapshot, result);
     Ok(prepared(
         caller,
         snapshot.guard,
-        summary,
+        ack,
         input.assessments.clone(),
         version,
-        sha256,
     ))
 }
 
@@ -409,10 +373,9 @@ fn prepare_closing(
 fn prepared(
     caller: ToolCaller,
     guard: SnapshotGuard,
-    summary: ClosingSummary,
-    assessments: Vec<Assessment>,
+    ack: SubmitReceipt,
+    assessments: Vec<DiscussionAssessment>,
     version: Option<NewVersion>,
-    sha256: ReportHash,
 ) -> PreparedClosing {
     let run = caller.lead.run_id().clone();
     let refusal = FailureRecord {
@@ -423,21 +386,18 @@ fn prepared(
         sequence: guard.sequence,
         turn: caller.turn.clone(),
     };
-    let current = guard.head.clone();
     PreparedClosing {
         commit: PublishCommit {
             guard,
             kind: CommitKind::Closing(Box::new(ClosingCommit {
                 call: caller,
-                summary: summary.clone(),
+                ack: ack.clone(),
                 assessments,
                 version,
             })),
         },
         run,
-        sha256,
-        current,
-        summary,
+        ack,
         refusal,
     }
 }
@@ -465,10 +425,7 @@ fn closing_error(error: ClosingError) -> FieldError {
 
 /// A selected-thread pass reviews the frozen batch's checked SHA, so a stated revision must
 /// be that SHA.
-fn revision_errors(snapshot: &DraftSnapshot, input: &ClosingCall) -> Vec<FieldError> {
-    let Some(batch) = snapshot.pass.as_ref().and_then(|pass| pass.batch.as_ref()) else {
-        return Vec::new();
-    };
+fn revision_errors(batch: &FrozenBatch, input: &ClosingCall) -> Vec<FieldError> {
     match &input.revision {
         Some(RevisionEvidence::Exact(sha)) if *sha == batch.checked_sha => Vec::new(),
         Some(_) => vec![FieldError::new(
@@ -482,12 +439,15 @@ fn revision_errors(snapshot: &DraftSnapshot, input: &ClosingCall) -> Vec<FieldEr
     }
 }
 
-fn full_review_facts(snapshot: &DraftSnapshot, input: &ClosingCall) -> Result<VersionFacts, Error> {
-    let reviewed = input.revision.clone().ok_or(Error::Internal)?;
+fn full_review_facts(
+    snapshot: &DraftSnapshot,
+    verdict: Verdict,
+    reviewed: RevisionEvidence,
+) -> VersionFacts {
     let exact = reviewed.exact().cloned();
-    Ok(VersionFacts {
+    VersionFacts {
         kind: VersionKind::FullReview,
-        verdict: input.verdict.ok_or(Error::Internal)?,
+        verdict,
         coverage: Coverage::FullMr,
         coverage_source_sha: exact.clone(),
         coverage_target_sha: snapshot.cover.target_sha.clone(),
@@ -495,22 +455,18 @@ fn full_review_facts(snapshot: &DraftSnapshot, input: &ClosingCall) -> Result<Ve
         reviewed,
         checked_at_ms: snapshot.cover.read_at_ms,
         new_attention: true,
-    })
+    }
 }
 
 fn selected_threads_facts(
     snapshot: &DraftSnapshot,
-    input: &ClosingCall,
+    batch: &FrozenBatch,
+    verdict: Option<Verdict>,
 ) -> Result<VersionFacts, Error> {
     let parent = snapshot.parent.as_ref().ok_or(Error::Internal)?;
-    let batch = snapshot
-        .pass
-        .as_ref()
-        .and_then(|pass| pass.batch.as_ref())
-        .ok_or(Error::Internal)?;
     Ok(VersionFacts {
         kind: VersionKind::SelectedThreads,
-        verdict: input.verdict.unwrap_or(parent.summary.verdict),
+        verdict: verdict.unwrap_or(parent.summary.verdict),
         reviewed: RevisionEvidence::Exact(batch.checked_sha.clone()),
         coverage: Coverage::SelectedThreads,
         coverage_source_sha: Some(batch.checked_sha.clone()),
@@ -564,14 +520,15 @@ fn parent_reviewed(summary: &ReportSummary) -> RevisionEvidence {
     }
 }
 
-/// Composes the version and its changes, or refuses text over `MAX_COMPOSED_BYTES`.
+/// Composes the version and its changes under a new receipt, or refuses text over
+/// `MAX_COMPOSED_BYTES`.
 pub(super) fn new_version(
     snapshot: &DraftSnapshot,
     facts: VersionFacts,
-) -> Result<NewVersion, TooLarge> {
-    let composed = compose::compose(&snapshot.cover, &facts, &snapshot.findings, &snapshot.notes);
+) -> Result<Result<NewVersion, TooLarge>, Error> {
+    let composed = compose::compose(&snapshot.cover, &facts, &snapshot.findings, &snapshot.notes)?;
     if composed.text.len() > MAX_COMPOSED_BYTES {
-        return Err(TooLarge::of(snapshot, composed.text.len()));
+        return Ok(Err(TooLarge::of(snapshot, composed.text.len())));
     }
     let changes = ReportEdits {
         findings: snapshot
@@ -590,17 +547,26 @@ pub(super) fn new_version(
             })
             .collect(),
     };
-    Ok(NewVersion {
+    Ok(Ok(NewVersion {
+        receipt: parse(&Uuid::new_v4().to_string())?,
         facts,
         composed,
         changes,
-    })
+    }))
 }
 
-/// The acknowledgement's lists: each finding by its state against the parent version and the
-/// findings subagents saved or changed.
-fn closing_summary(snapshot: &DraftSnapshot, result: ResultKind) -> ClosingSummary {
-    let mut summary = ClosingSummary {
+/// The acknowledgement of a closing call that names `receipt`, whose text has `sha256`: each
+/// finding by its state against the parent version, and the findings subagents saved or
+/// changed.
+fn acknowledgement(
+    snapshot: &DraftSnapshot,
+    result: ResultKind,
+    receipt: &ReceiptId,
+    sha256: ReportHash,
+) -> Result<SubmitReceipt, Error> {
+    let mut ack = SubmitReceipt {
+        receipt_id: resource(receipt)?,
+        sha256,
         result,
         new: Vec::new(),
         updated: Vec::new(),
@@ -611,17 +577,17 @@ fn closing_summary(snapshot: &DraftSnapshot, result: ResultKind) -> ClosingSumma
     for finding in &snapshot.findings {
         let id = finding.record.id;
         match state(finding) {
-            Some(VersionState::New) => summary.new.push(id),
-            Some(VersionState::Updated) => summary.updated.push(id),
-            Some(VersionState::Retired) => summary.retired.push(id),
-            Some(VersionState::Carried) => summary.carried += 1,
+            Some(VersionState::New) => ack.new.push(id),
+            Some(VersionState::Updated) => ack.updated.push(id),
+            Some(VersionState::Retired) => ack.retired.push(id),
+            Some(VersionState::Carried) => ack.carried += 1,
             None => {}
         }
         if finding.by_subagent {
-            summary.by_subagents.push(id);
+            ack.by_subagents.push(id);
         }
     }
-    summary
+    Ok(ack)
 }
 
 /// Composed text over `MAX_COMPOSED_BYTES`, with the largest records to shorten.

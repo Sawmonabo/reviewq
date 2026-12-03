@@ -4,12 +4,14 @@ use std::os::unix::fs::PermissionsExt;
 
 use reviewq_protocol::api::notifications::{InboxView, NotificationKind};
 use reviewq_protocol::api::reports::{
-    ClosingVerdict, Coverage, Descriptor, DispositionPatch, DispositionRequest, FailureKind,
-    FindingConclusion, NoteSection, PassKind, ReportDeliveryState, ReportRevision, Severity,
-    Verdict, VersionKind,
+    ArtifactStats, ClosingVerdict, Coverage, Descriptor, DiscussionAssessment, DispositionPatch,
+    DispositionRequest, FailureKind, FindingConclusion, NoteSection, PassKind, ReportDeliveryState,
+    ReportRevision, Severity, Verdict, VersionKind,
 };
-use reviewq_protocol::ids::numbers::{RecordRevision, Revision};
-use reviewq_protocol::ids::{FindingId, GitSha, ReportHash, RunId};
+use reviewq_protocol::ids::numbers::{RecordRevision, Revision, SafeCount};
+use reviewq_protocol::ids::{
+    DiscussionId, FindingId, GitSha, ReceiptId, ReportHash, ResourceId, RunId,
+};
 use reviewq_protocol::tools::managing::FindingState;
 use reviewq_protocol::tools::reviewing::SubmitReview;
 use reviewq_protocol::tools::reviewing::results::SubmitReceipt as SubmitReply;
@@ -25,13 +27,13 @@ use crate::actor::Actor;
 use crate::hosts::identity::HostProvider::Claude;
 use crate::queue::ManagementFilter;
 use crate::reports::{
-    ArtifactStats, Assessment, Collection, ContextRequest, FindingSelection, PageLimit,
-    PublishedFinding, ReportEdits, RevisionEvidence,
+    CardSpan, ClosingCommit, ClosingRead, ClosingSnapshot, CommitKind, Composed, FailureRecord,
+    FindingAssessment, FindingOutcome, FindingPatch, NewVersion, PublishCommit, PublishOutcome,
+    RecordWrite, ReportLinks, SectionSpan, Span, VersionFacts,
 };
 use crate::reports::{
-    CardSpan, ClosingCommit, ClosingRead, ClosingSnapshot, ClosingSummary, CommitKind, Composed,
-    FailureRecord, FindingAssessment, FindingOutcome, FindingPatch, NewVersion, PublishCommit,
-    PublishOutcome, RecordWrite, ReportLinks, SectionSpan, Span, VersionFacts,
+    Collection, ContextRequest, FindingSelection, PageLimit, PublishedFinding, ReportEdits,
+    RevisionEvidence,
 };
 use crate::reports::{settle_due, submit_review};
 use reviewq_protocol::api::followups::{NextAction, ResultKind};
@@ -184,16 +186,21 @@ fn publish_is_conditional() {
             (cover.tickets.as_slice(), cover.thread_notes.get("D1")),
             (["RQ-41".parse().unwrap()].as_slice(), Some(&"9001".into()))
         );
+        // An unchanged result names the current version.
+        let current = selected.snapshot.parent.as_ref().unwrap();
+        let sha256 = current.summary.reference.sha256.clone();
+        let head = selected.snapshot.guard.head.as_ref().unwrap();
+        let ack = acknowledgement(ResultKind::Unchanged, head, sha256);
         let commit = PublishCommit {
             guard: selected.snapshot.guard,
             kind: CommitKind::Closing(Box::new(ClosingCommit {
                 call: selected.caller,
-                summary: summary(ResultKind::Unchanged),
-                assessments: vec![Assessment {
-                    discussion_id: "D1".into(),
+                ack,
+                assessments: vec![DiscussionAssessment {
+                    discussion_id: DiscussionId::new("D1").unwrap(),
                     conclusion: FindingConclusion::StillPresent,
                     reason: "The retry still builds a fresh key.".into(),
-                    finding_ids: vec!["F-01".into()],
+                    finding_ids: vec![FindingId::new(1).unwrap()],
                     next_action: NextAction::Review,
                 }],
                 version: None,
@@ -318,8 +325,11 @@ async fn closing(store: &Core, id: &str) -> ClosingSnapshot {
     }
 }
 
-fn summary(result: ResultKind) -> ClosingSummary {
-    ClosingSummary {
+/// A closing acknowledgement with empty lists, naming `receipt` with `sha256`.
+fn acknowledgement(result: ResultKind, receipt: &ReceiptId, sha256: ReportHash) -> SubmitReply {
+    SubmitReply {
+        receipt_id: ResourceId::new(receipt.as_str()).unwrap(),
+        sha256,
         result,
         new: Vec::new(),
         updated: Vec::new(),
@@ -357,20 +367,24 @@ fn full_review(closing: ClosingSnapshot) -> PublishCommit {
         title: "Verification and limits".into(),
         span: span(&text, start),
     }];
+    let count = |value: usize| SafeCount::new(value as u64).unwrap();
     let stats = ArtifactStats {
-        byte_length: text.len() as u64,
-        total_code_points: text.chars().count() as u64,
-        line_count: text.lines().count() as u64,
-        max_line_bytes: text.lines().map(str::len).max().unwrap_or(0) as u64,
+        byte_length: count(text.len()),
+        total_code_points: count(text.chars().count()),
+        line_count: count(text.lines().count()),
+        max_line_bytes: count(text.lines().map(str::len).max().unwrap_or(0)),
     };
     let sha: GitSha = SHA.parse().unwrap();
+    let sha256 = ReportHash::from_sha256(Sha256::digest(text.as_bytes()).into());
+    let receipt: ReceiptId = uuid::Uuid::new_v4().to_string().parse().unwrap();
     PublishCommit {
         guard: closing.snapshot.guard,
         kind: CommitKind::Closing(Box::new(ClosingCommit {
             call: closing.caller,
-            summary: summary(ResultKind::Final),
+            ack: acknowledgement(ResultKind::Final, &receipt, sha256.clone()),
             assessments: Vec::new(),
             version: Some(NewVersion {
+                receipt,
                 facts: VersionFacts {
                     kind: VersionKind::FullReview,
                     verdict: Verdict::RequestChanges,
@@ -383,7 +397,7 @@ fn full_review(closing: ClosingSnapshot) -> PublishCommit {
                     new_attention: true,
                 },
                 composed: Composed {
-                    sha256: ReportHash::from_sha256(Sha256::digest(text.as_bytes()).into()),
+                    sha256,
                     stats,
                     cards,
                     sections,
@@ -454,7 +468,7 @@ async fn select_thread(store: &Core, receipt: &str) {
                  VALUES('batch','review','run','claude:lead',1,'executing',?1,?2,1,?3,1,1,'submission','turn-1',0,0)",
                 rusqlite::params![SHA, receipt, manifest],
             )?;
-            crate::sqlite::report_drafts::passes::open_for_batch(tx, &"review".parse().unwrap(), "batch", 0)
+            crate::reports::passes::open_for_batch(tx, &"review".parse().unwrap(), "batch", 0)
         })
         .await
         .unwrap();

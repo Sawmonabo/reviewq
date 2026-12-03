@@ -1,6 +1,7 @@
 //! Composes a version's text from a snapshot's cover facts, findings and notes and the
 //! version's own facts, in one pass that records each card's and section's span as it
-//! writes. Fields were checked when saved, so composing cannot fail. The only parsing is
+//! writes. Fields were checked when saved, so composing fails only on a count past the largest
+//! exact JSON integer. The only parsing is
 //! `markdown::shift_headings`, which parses each Markdown field to find its headings, and
 //! `markdown::fenced_code`, which finds the fenced code a proposed comment's quote keeps as
 //! written. A span runs from its heading to the end of its last line, without the line
@@ -20,14 +21,16 @@ use output::{
 };
 use std::ops::Range;
 
-use reviewq_protocol::api::reports::{FindingBasisKind, NoteSection, Severity, VersionState};
+use reviewq_protocol::api::reports::{
+    ArtifactStats, FindingBasisKind, NoteSection, Severity, VersionState,
+};
 use reviewq_protocol::ids::{FindingId, GitSha, ReportHash};
 use url::Url;
 
 use super::{
-    ArtifactStats, CoverFacts, FindingOutcome, NoteRecord, SnapshotFinding, VersionFacts,
-    default_category,
+    CoverFacts, FindingOutcome, NoteRecord, SnapshotFinding, VersionFacts, default_category,
 };
+use crate::Error;
 use crate::markdown::shift_headings;
 use crate::reports::RevisionEvidence;
 use crate::reports::rules::version_state;
@@ -85,13 +88,14 @@ pub struct Span {
 /// Composes the version `facts` describes from the snapshot's cover facts, findings (in ID
 /// order) and notes (fixed sections in layout order, then extra notes in the order first
 /// saved). Returns the text with one span per active finding's card and per section, its
-/// SHA-256 and its line statistics. Never fails: every field was checked when it was saved.
+/// SHA-256 and its line statistics. Every field was checked when it was saved, so the only
+/// failure is `Internal` for a count past the largest exact JSON integer.
 pub(super) fn compose(
     cover: &CoverFacts,
     facts: &VersionFacts,
     findings: &[SnapshotFinding],
     notes: &[NoteRecord],
-) -> Composed {
+) -> Result<Composed, Error> {
     let report = Report {
         cover,
         facts,

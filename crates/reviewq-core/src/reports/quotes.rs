@@ -3,7 +3,8 @@
 use reviewq_protocol::api::reports::{OffsetUnit, QuoteResolution};
 use rusqlite::Connection;
 
-use super::versions::{Version, count, raw, read_count};
+use super::artifacts::raw;
+use super::versions::{Version, count, read_count};
 use crate::Error;
 use crate::markdown::require_markdown_budget;
 
@@ -35,7 +36,7 @@ pub(super) fn resolve(
         }
         let chunk = raw(row, 2)?;
         bytes += chunk.len() as u64;
-        if bytes > stats.byte_length {
+        if bytes > stats.byte_length.get() {
             return Err(Error::Internal);
         }
         let chunk = str::from_utf8(chunk).map_err(|_| Error::Internal)?;
@@ -55,7 +56,7 @@ pub(super) fn resolve(
             first = Some(scalars - carried_scalars + window[..index].chars().count() as u64);
         }
         scalars += chunk.chars().count() as u64;
-        if bytes < stats.byte_length {
+        if bytes < stats.byte_length.get() {
             // Keep only enough complete UTF-8 scalars for a later match that
             // crosses this chunk boundary. It cannot duplicate an earlier hit.
             let keep_from = window.ceil_char_boundary(window.len().saturating_sub(text.len() - 1));
@@ -64,7 +65,7 @@ pub(super) fn resolve(
             carried_scalars = carry.chars().count() as u64;
         }
     }
-    if bytes != stats.byte_length || scalars != stats.total_code_points {
+    if bytes != stats.byte_length.get() || scalars != stats.total_code_points.get() {
         return Err(Error::Internal);
     }
     Ok(match first {

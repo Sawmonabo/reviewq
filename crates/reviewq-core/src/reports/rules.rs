@@ -5,10 +5,13 @@
 //! no I/O and read no clock, so the store applies them inside its transactions and the app
 //! applies them to a snapshot.
 
-use reviewq_protocol::api::reports::{CallerRole, PassKind, PassState, VersionKind, VersionState};
+use reviewq_protocol::api::reports::{CallerRole, PassState, Verdict, VersionState};
 use reviewq_protocol::ids::FindingId;
 use reviewq_protocol::ids::numbers::RecordRevision;
 use reviewq_protocol::tools::Tool;
+
+use super::passes::FrozenBatch;
+use super::snapshot::RevisionEvidence;
 
 /// Blocks the stop gate allows in one stop sequence. The next stop request of that sequence
 /// lets the turn end.
@@ -73,19 +76,41 @@ pub enum Settlement {
 
 /// What a `submit_review` call states and finds.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct ClosingFacts {
+pub struct ClosingFacts<'a> {
     /// The run has a published version.
     pub has_version: bool,
-    /// The kind of the run's open or waiting pass. A waiting pass can still be closed.
-    pub pass: Option<PassKind>,
-    /// The call gave a verdict.
-    pub verdict: bool,
-    /// The call gave a revision.
-    pub revision: bool,
+    /// The run's open or waiting pass. A waiting pass can still be closed.
+    pub pass: Option<ClosingPass<'a>>,
+    /// The verdict the call gave.
+    pub verdict: Option<Verdict>,
+    /// The revision the call gave.
+    pub revision: Option<&'a RevisionEvidence>,
     /// The call set `fullReview` to true.
     pub full_review: bool,
     /// The call gave at least one assessment.
     pub assessments: bool,
+}
+
+/// The run's open or waiting pass, as a closing call closes it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ClosingPass<'a> {
+    FullReview,
+    /// A selected-thread pass, with the batch it froze.
+    SelectedThreads(&'a FrozenBatch),
+}
+
+/// The version a closing call publishes, with what deciding it proved.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ClosingPlan<'a> {
+    /// A full review, which every first version is, with the call's verdict and revision.
+    FullReview {
+        verdict: Verdict,
+        revision: &'a RevisionEvidence,
+    },
+    /// The close of a selected-thread pass, which reviews the batch's checked SHA.
+    SelectedThreads { batch: &'a FrozenBatch },
+    /// An update of a run with a version and no pass.
+    Update,
 }
 
 /// A closing call the lead corrects in its turn. Each names one input field.
@@ -166,40 +191,42 @@ pub fn settle(facts: SettleFacts) -> Settlement {
     }
 }
 
-/// The kind of version a closing call publishes, or every error in it. A run with no version
-/// gets a full review whatever pass is open, so a review with no findings can publish. Then
-/// an open pass decides. With no pass, `fullReview` asks for a full review and otherwise the
-/// call publishes an update.
-pub fn closing_kind(facts: ClosingFacts) -> Result<VersionKind, Vec<ClosingError>> {
-    let selected = match facts.pass {
-        Some(PassKind::SelectedThreads) => true,
-        Some(PassKind::FullReview) | None => false,
+/// The version a closing call publishes, or every error in it. A run with no version gets a
+/// full review whatever pass is open, so a review with no findings can publish. Then an open
+/// pass decides. With no pass, `fullReview` asks for a full review and otherwise the call
+/// publishes an update. A full review needs the call's verdict and revision.
+pub fn closing_plan(facts: ClosingFacts<'_>) -> Result<ClosingPlan<'_>, Vec<ClosingError>> {
+    let batch = match facts.pass {
+        Some(ClosingPass::SelectedThreads(batch)) => Some(batch),
+        Some(ClosingPass::FullReview) | None => None,
     };
     let mut errors = Vec::new();
-    if selected && facts.full_review {
+    if batch.is_some() && facts.full_review {
         errors.push(ClosingError::FullReviewInSelectedThreads);
     }
-    if !selected && facts.assessments {
+    if batch.is_none() && facts.assessments {
         errors.push(ClosingError::AssessmentsWithoutSelectedThreads);
     }
-    let kind = match (facts.has_version, facts.pass) {
-        (false, _) => VersionKind::FullReview,
-        (true, Some(pass)) => version_kind(pass),
-        (true, None) if facts.full_review => VersionKind::FullReview,
-        (true, None) => VersionKind::Update,
+    let plan = match (facts.has_version, batch) {
+        (true, Some(batch)) => Some(ClosingPlan::SelectedThreads { batch }),
+        (true, None) if facts.pass.is_none() && !facts.full_review => Some(ClosingPlan::Update),
+        _ => None,
     };
-    if kind == VersionKind::FullReview {
-        if !facts.verdict {
-            errors.push(ClosingError::MissingVerdict);
+    let plan = plan.or_else(|| match (facts.verdict, facts.revision) {
+        (Some(verdict), Some(revision)) => Some(ClosingPlan::FullReview { verdict, revision }),
+        (verdict, revision) => {
+            if verdict.is_none() {
+                errors.push(ClosingError::MissingVerdict);
+            }
+            if revision.is_none() {
+                errors.push(ClosingError::MissingRevision);
+            }
+            None
         }
-        if !facts.revision {
-            errors.push(ClosingError::MissingRevision);
-        }
-    }
-    if errors.is_empty() {
-        Ok(kind)
-    } else {
-        Err(errors)
+    });
+    match plan {
+        Some(plan) if errors.is_empty() => Ok(plan),
+        _ => Err(errors),
     }
 }
 
@@ -228,14 +255,6 @@ pub fn version_state(
         (Some(_), true) => Some(VersionState::Retired),
         (Some(parent), false) if parent == current_revision => Some(VersionState::Carried),
         (Some(_), false) => Some(VersionState::Updated),
-    }
-}
-
-/// The kind of version that closes a pass of this kind on a run that already has one.
-const fn version_kind(kind: PassKind) -> VersionKind {
-    match kind {
-        PassKind::FullReview => VersionKind::FullReview,
-        PassKind::SelectedThreads => VersionKind::SelectedThreads,
     }
 }
 

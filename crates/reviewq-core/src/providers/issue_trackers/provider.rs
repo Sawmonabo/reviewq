@@ -63,7 +63,7 @@ pub trait IssueTrackerProvider: Send + Sync {
     fn is_key(&self, text: &str) -> bool;
 
     /// The ticket's web link on `site`.
-    fn ticket_link(&self, site: &str, key: &TicketKey) -> String;
+    fn ticket_link(&self, site: &str, key: &TicketKey) -> Result<String>;
 }
 
 /// A board-filtered issue with provider-verified fields.

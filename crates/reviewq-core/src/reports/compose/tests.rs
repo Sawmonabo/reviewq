@@ -9,11 +9,11 @@ use reviewq_protocol::ids::provider::MergeRequestIid;
 
 use super::*;
 use crate::markdown::DisplayIndex;
+use crate::reports::build_report_display_index;
 use crate::reports::{
     Author, FindingFields, FindingRecord, NoteKey, ParentFinding, ReportLinks, Span,
 };
-use crate::reports::{FindingDisposition, build_report_display_index};
-use reviewq_protocol::api::reports::{FindingBasis, FindingLocation};
+use reviewq_protocol::api::reports::{FindingBasis, FindingDisposition, FindingLocation};
 
 /// The expected text, written by hand from the spec's composed layout.
 const WORKED: &str = include_str!("../../../tests/fixtures/worked.md");
@@ -354,7 +354,7 @@ fn composed_worked_set_matches() {
         checked_at_ms: 1_795_615_387_250,
         new_attention: true,
     };
-    let composed = compose(&cover, &facts, &worked_findings(), &worked_notes());
+    let composed = compose(&cover, &facts, &worked_findings(), &worked_notes()).unwrap();
     assert_eq!(composed.text, WORKED);
 
     // A note F-01 names for its comment to reply to wins over its monitored thread, D9's note
@@ -370,7 +370,7 @@ fn composed_worked_set_matches() {
         1,
     );
     assert!(WORKED.contains(&monitored) && expected != WORKED);
-    let replied = compose(&cover, &facts, &named, &worked_notes());
+    let replied = compose(&cover, &facts, &named, &worked_notes()).unwrap();
     assert_eq!(replied.text, expected);
 
     let sections = line_starts("## ");
@@ -414,6 +414,7 @@ fn composed_worked_set_matches() {
     let mut raised = worked_findings();
     raised[3].record.fields.severity = Severity::P0;
     let raised_ids: Vec<String> = compose(&cover, &facts, &raised, &worked_notes())
+        .unwrap()
         .cards
         .iter()
         .map(|card| card.id.to_string())
@@ -424,14 +425,17 @@ fn composed_worked_set_matches() {
         assert_slices(&card.span, block_from(*start, &ends), &card.id.to_string());
     }
 
-    assert_eq!(composed.stats.byte_length, WORKED.len() as u64);
+    assert_eq!(composed.stats.byte_length.get(), WORKED.len() as u64);
     assert_eq!(
-        composed.stats.total_code_points,
+        composed.stats.total_code_points.get(),
         WORKED.chars().count() as u64
     );
-    assert_eq!(composed.stats.line_count, WORKED.lines().count() as u64);
     assert_eq!(
-        composed.stats.max_line_bytes,
+        composed.stats.line_count.get(),
+        WORKED.lines().count() as u64
+    );
+    assert_eq!(
+        composed.stats.max_line_bytes.get(),
         WORKED.lines().map(str::len).max().unwrap_or(0) as u64
     );
     assert!(

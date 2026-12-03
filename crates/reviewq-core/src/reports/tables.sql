@@ -274,7 +274,7 @@ CREATE UNIQUE INDEX review_pass_current ON review_passes(run_id) WHERE state <> 
 
 -- One row per run whose idle lead would let settling decide something: a pass that reads as
 -- open, or no pass and records changed after the published version. The CASE is the pass's
--- state as the lead sees it, `PASS_STATE` in `sqlite/report_drafts/passes.rs`; keep both equal.
+-- state as the lead sees it, `EFFECTIVE_STATE` in `reports/passes.rs`; keep both equal.
 CREATE VIEW report_settle_waiting AS
 SELECT u.run_id FROM runs u
 WHERE EXISTS(SELECT 1 FROM review_passes p WHERE p.run_id = u.run_id AND p.state <> 'closed'

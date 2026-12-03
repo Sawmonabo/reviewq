@@ -1,5 +1,5 @@
 //! The web addresses a composed report links to, and the one copy of the Git hosting link
-//! rules the provider's `link` also uses. Each is built with the `url` crate from the origins
+//! rules the provider's `link` also uses and of the ticket link the issue tracker uses. Each is built with the `url` crate from the origins
 //! ReviewQ stores, so every path segment is percent-encoded.
 
 use reviewq_protocol::ids::provider::MergeRequestIid;
@@ -54,9 +54,7 @@ impl ReportLinks {
 
     /// `{site}/browse/{key}`, or `None` when no issue tracker site is stored.
     pub(super) fn ticket(&self, key: &TicketKey) -> Option<Url> {
-        self.ticket_site
-            .as_ref()
-            .map(|site| appended(site, ["browse", key.as_str()]))
+        self.ticket_site.as_ref().map(|site| ticket(site, key))
     }
 
     /// The file at `path` in commit `sha`, at `line` when given.
@@ -94,6 +92,12 @@ pub fn web_link(origin: &GitHostingOrigin, target: LinkTarget<'_>) -> Result<Url
     })
 }
 
+/// The web address of ticket `key` on the issue tracker `site`, by the same rule as a
+/// report's ticket links. Fails with `Internal` when `site` is not a URL that can hold a path.
+pub fn ticket_link(site: &str, key: &TicketKey) -> Result<Url, Error> {
+    Ok(ticket(&base(site)?, key))
+}
+
 /// `origin` parsed, or `Internal` when it is not a URL that can hold a path.
 fn base(origin: &str) -> Result<Url, Error> {
     Url::parse(origin)
@@ -117,6 +121,11 @@ fn note_in(merge_request: &Url, note: &str) -> Url {
     let mut url = merge_request.clone();
     url.set_fragment(Some(&format!("note_{note}")));
     url
+}
+
+/// `{site}/browse/{key}`.
+fn ticket(site: &Url, key: &TicketKey) -> Url {
+    appended(site, ["browse", key.as_str()])
 }
 
 /// `{project}/-/commit/{sha}`.

@@ -9,9 +9,7 @@ use reviewq_core::Error;
 use reviewq_core::markdown::{
     DisplayBlockKind, MAX_WINDOW_JSON_BYTES, attach, project_block, project_layout, remove_tables,
 };
-use reviewq_core::reports::{
-    DISPLAY_INDEX_FORMAT, DisplayWindowPosition, DisplayWindowState, ReportReference,
-};
+use reviewq_core::reports::{DISPLAY_INDEX_FORMAT, DisplayWindowPosition, DisplayWindowState};
 use reviewq_protocol::api::reports as dto;
 use reviewq_protocol::ids::{PageCursor, RunId};
 use serde::{Deserialize, Serialize};
@@ -49,13 +47,13 @@ pub(in crate::entry) async fn read(
     let actor = entry.auth.browser_actor(&headers, false)?;
     let font = diagrams::client_font(&headers);
     let run: RunId = parse(&run)?;
-    let report = ReportReference {
+    let report = dto::ReportReference {
         receipt_id: parse(&receipt)?,
-        hash: parse(&query.sha256)?,
+        sha256: parse(&query.sha256)?,
     };
     let scope = format!(
         "report-window-blocks\0{run}\0{}\0{}\0{DISPLAY_INDEX_FORMAT}\0",
-        report.receipt_id, report.hash,
+        report.receipt_id, report.sha256,
     );
     if let Some(table_end) = query.table_byte_end
         && !query
@@ -106,7 +104,7 @@ pub(in crate::entry) async fn read(
                 let mut display = diagrams::observe(
                     &entry,
                     &actor,
-                    Owner::report(&run, report.receipt_id.as_str(), &report.hash),
+                    Owner::report(&run, report.receipt_id.as_str(), &report.sha256),
                     &block.markdown,
                     font.as_ref(),
                 );

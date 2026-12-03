@@ -167,7 +167,7 @@ fn pass_hold_and_start_follow_lead_activity() {
                        'run','claude:lead','confirmed',0,0)",
                     [SHA],
                 )?;
-                crate::sqlite::report_drafts::passes::open_for_launch(tx, "launch", 0)
+                crate::reports::passes::open_for_launch(tx, "launch", 0)
             })
             .await
             .unwrap();

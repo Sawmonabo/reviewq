@@ -3,7 +3,7 @@ use std::sync::Arc;
 use axum::Json;
 use axum::extract::State;
 use axum::http::HeaderMap;
-use reviewq_core::reports::ReportReference;
+use reviewq_protocol::api::reports::ReportReference;
 use reviewq_protocol::api::reports::table::ReportTableResponse;
 use reviewq_protocol::ids::RunId;
 use serde::Deserialize;
@@ -30,7 +30,7 @@ pub(in crate::entry) async fn read(
     let run: RunId = parse(&run)?;
     let reference = ReportReference {
         receipt_id: parse(&receipt)?,
-        hash: parse(&query.sha256)?,
+        sha256: parse(&query.sha256)?,
     };
     let stored = entry
         .core

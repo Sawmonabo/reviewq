@@ -28,7 +28,7 @@ impl Reports<'_> {
     ) -> Result<Option<HoldReceipt>, Error> {
         self.core
             .store()
-            .write(move |tx| passes::hold(tx, provider, &caller, &question))
+            .write(move |tx| crate::reports::passes::hold_pass(tx, provider, &caller, &question))
             .await
     }
 

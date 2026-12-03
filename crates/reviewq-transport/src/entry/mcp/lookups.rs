@@ -10,9 +10,10 @@ use reviewq_core::Error;
 use reviewq_core::actor::Actor;
 use reviewq_core::queue::resolve::{self as targets, ResolvedReview, resolve};
 use reviewq_core::reports::{
-    self as app, Collection, ContextKey, ContextPosition, ContextRequest, FindingSelection,
-    HistoryPosition, PageLimit, PublishedFinding,
+    Collection, ContextKey, ContextPosition, ContextRequest, FindingSelection, HistoryPosition,
+    PageLimit, PublishedFinding,
 };
+use reviewq_protocol::api::reports::ReportReference;
 use reviewq_protocol::api::transcripts::Direction;
 use reviewq_protocol::ids::numbers::Revision;
 use reviewq_protocol::ids::{ReceiptId, RunId, SessionKey};
@@ -64,9 +65,9 @@ pub(super) async fn findings(
         .map(|token| {
             let page: FindingsCursor = core.decode_cursor(purpose.as_bytes(), token)?;
             Ok::<_, Error>(ContextPosition {
-                report: app::ReportReference {
+                report: ReportReference {
                     receipt_id: parse(&page.receipt)?,
-                    hash: parse(&page.hash)?,
+                    sha256: parse(&page.hash)?,
                 },
                 disposition_version: Revision::try_from(page.revision)
                     .map_err(|_| Error::CursorExpired)?,

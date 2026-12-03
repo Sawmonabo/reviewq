@@ -2,7 +2,8 @@
 
 use std::ops::Range;
 
-use reviewq_protocol::api::reports::DisplayFallback;
+use reviewq_protocol::api::reports::{ArtifactStats, DisplayFallback};
+use reviewq_protocol::ids::numbers::SafeCount;
 use reviewq_protocol::ids::{ReportHash, RunId, SessionKey};
 
 use super::content::ContentReference;
@@ -15,7 +16,6 @@ use crate::markdown::{
     Builder, DisplayIndex, DisplayLayout, DisplayWindowBlock, HtmlRendering, MAX_INDEXED_BYTES,
     TablePage, build_display_index, require_markdown_budget,
 };
-use crate::reports::ArtifactStats;
 
 pub const MAX_INDEX_BYTES: usize = 1024 * 1024;
 pub const MAX_WINDOW_BYTES: u64 = 64 * 1024;
@@ -500,13 +500,16 @@ fn admitted(text: &str) -> bool {
         lines += 1;
         maximum = maximum.max(line.strip_suffix('\r').unwrap_or(line).len());
     }
-    require_markdown_budget(&ArtifactStats {
-        byte_length: text.len() as u64,
-        total_code_points: 0,
-        line_count: lines,
-        max_line_bytes: maximum as u64,
-    })
-    .is_ok()
+    // A count past the largest exact JSON integer is far over the budget.
+    let stats = || {
+        Some(ArtifactStats {
+            byte_length: SafeCount::new(text.len() as u64)?,
+            total_code_points: SafeCount::new(0)?,
+            line_count: SafeCount::new(lines)?,
+            max_line_bytes: SafeCount::new(maximum as u64)?,
+        })
+    };
+    stats().is_some_and(|stats| require_markdown_budget(&stats).is_ok())
 }
 
 fn decode(bytes: Vec<u8>) -> Result<String, Error> {

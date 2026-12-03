@@ -1,10 +1,12 @@
 //! The stored result of each accepted reviewing tool call, keyed by provider, agent session and call
 //! ID, so a repeat of the call returns it unchanged.
 
-use reviewq_protocol::api::reports::PassKind;
+use reviewq_protocol::api::followups::NextAction;
+use reviewq_protocol::api::reports::{DiscussionAssessment, PassKind};
 use reviewq_protocol::ids::numbers::Revision;
-use reviewq_protocol::ids::{AgentSessionId, FindingId, RunId};
+use reviewq_protocol::ids::{AgentSessionId, DiscussionId, FindingId, RunId};
 use reviewq_protocol::tools::Tool;
+use reviewq_protocol::tools::reviewing::results::SubmitReceipt;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 
@@ -12,10 +14,8 @@ use super::record_rows::{finding_id, from_json, note_key, note_title};
 use crate::Error;
 use crate::hosts::identity::HostProvider;
 use crate::providers::agents::provider::ToolCaller;
-use crate::reports::Assessment;
-use crate::reports::{ClosingSummary, HoldReceipt, NoteKey, RecordReceipt, SubmitReceipt};
+use crate::reports::{HoldReceipt, NoteKey, RecordReceipt};
 use crate::rows::{parse, stored};
-use reviewq_protocol::api::followups::NextAction;
 
 /// The runs that accepted a tool call from `session`, a session of `provider`: at most two.
 pub fn runs_called_from(
@@ -194,29 +194,30 @@ pub(crate) fn hold_from(value: &Value) -> Result<Option<HoldReceipt>, Error> {
 }
 
 /// A closing acknowledgement with the assessments it closed a selected-thread pass with.
-pub(crate) fn submit_json(ack: &SubmitReceipt, assessments: &[Assessment]) -> Value {
-    let summary = &ack.summary;
+pub(crate) fn submit_json(ack: &SubmitReceipt, assessments: &[DiscussionAssessment]) -> Value {
     let ids = |ids: &[FindingId]| ids.iter().map(|id| id.number()).collect::<Vec<_>>();
     json!({
-        "receipt": ack.receipt.as_str(),
+        "receipt": ack.receipt_id.as_str(),
         "sha256": ack.sha256.as_str(),
-        "result": summary.result.to_string(),
-        "new": ids(&summary.new),
-        "updated": ids(&summary.updated),
-        "retired": ids(&summary.retired),
-        "carried": summary.carried,
-        "bySubagents": ids(&summary.by_subagents),
+        "result": ack.result.to_string(),
+        "new": ids(&ack.new),
+        "updated": ids(&ack.updated),
+        "retired": ids(&ack.retired),
+        "carried": ack.carried,
+        "bySubagents": ids(&ack.by_subagents),
         "assessments": assessments.iter().map(|assessment| json!({
-            "discussionId": assessment.discussion_id,
+            "discussionId": assessment.discussion_id.as_str(),
             "conclusion": assessment.conclusion.to_string(),
             "reason": assessment.reason,
-            "findingIds": assessment.finding_ids,
+            "findingIds": assessment.finding_ids.iter().map(ToString::to_string).collect::<Vec<_>>(),
             "nextAction": assessment.next_action.to_string(),
         })).collect::<Vec<_>>(),
     })
 }
 
-pub(crate) fn submit_from(value: &Value) -> Result<(SubmitReceipt, Vec<Assessment>), Error> {
+pub(crate) fn submit_from(
+    value: &Value,
+) -> Result<(SubmitReceipt, Vec<DiscussionAssessment>), Error> {
     let ids = |value: &Value| -> Result<Vec<FindingId>, Error> {
         list(value)?
             .iter()
@@ -224,27 +225,25 @@ pub(crate) fn submit_from(value: &Value) -> Result<(SubmitReceipt, Vec<Assessmen
             .collect()
     };
     let ack = SubmitReceipt {
-        receipt: parse(string(&value["receipt"])?)?,
+        receipt_id: parse(string(&value["receipt"])?)?,
         sha256: parse(string(&value["sha256"])?)?,
-        summary: ClosingSummary {
-            result: parse(string(&value["result"])?)?,
-            new: ids(&value["new"])?,
-            updated: ids(&value["updated"])?,
-            retired: ids(&value["retired"])?,
-            carried: count(&value["carried"])?,
-            by_subagents: ids(&value["bySubagents"])?,
-        },
+        result: parse(string(&value["result"])?)?,
+        new: ids(&value["new"])?,
+        updated: ids(&value["updated"])?,
+        retired: ids(&value["retired"])?,
+        carried: u64::from(count(&value["carried"])?),
+        by_subagents: ids(&value["bySubagents"])?,
     };
     let assessments = list(&value["assessments"])?
         .iter()
         .map(|item| {
-            Ok(Assessment {
-                discussion_id: string(&item["discussionId"])?.to_owned(),
+            Ok(DiscussionAssessment {
+                discussion_id: parse::<DiscussionId>(string(&item["discussionId"])?)?,
                 conclusion: parse(string(&item["conclusion"])?)?,
                 reason: string(&item["reason"])?.to_owned(),
                 finding_ids: list(&item["findingIds"])?
                     .iter()
-                    .map(|id| Ok(string(id)?.to_owned()))
+                    .map(|id| parse(string(id)?))
                     .collect::<Result<_, Error>>()?,
                 next_action: parse::<NextAction>(string(&item["nextAction"])?)?,
             })

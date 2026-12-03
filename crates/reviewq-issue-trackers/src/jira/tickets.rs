@@ -9,6 +9,7 @@ use reviewq_core::providers::issue_trackers::provider::{
     CommentOrder, TicketComment, TicketCommentPage, TicketDetail, TicketIdentity, TicketOpening,
 };
 use reviewq_core::providers::safe_label;
+use reviewq_core::reports::ticket_link;
 use reviewq_protocol::ids::TicketKey;
 use serde::Deserialize;
 use serde_json::Value;
@@ -250,10 +251,7 @@ impl Jira {
         {
             return Err(Error::CursorExpired);
         }
-        let url = self
-            .site
-            .join(&format!("browse/{key}"))
-            .map_err(|_| Error::Internal)?;
+        let url = ticket_link(self.site.as_str(), key)?;
         let mut comments = Vec::with_capacity(page.comments.len());
         let mut ids = HashSet::with_capacity(page.comments.len());
         for item in page.comments {

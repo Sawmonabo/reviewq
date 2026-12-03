@@ -6,9 +6,8 @@ use axum::Json;
 use axum::extract::State;
 use axum::http::HeaderMap;
 use reviewq_core::Error;
-use reviewq_core::reports::ReportReference;
 use reviewq_core::sessions::MessageBody;
-use reviewq_protocol::api::reports::{QuoteResolveRequest, ResolvedQuote};
+use reviewq_protocol::api::reports::{QuoteResolveRequest, ReportReference, ResolvedQuote};
 use reviewq_protocol::reply::Success;
 
 use crate::entry::error::{ApiBytes, ApiPath as Path};
@@ -26,7 +25,7 @@ pub(in crate::entry) async fn resolve(
         serde_json::from_slice(&bytes).map_err(|_| Error::InvalidRequest)?;
     let reference = ReportReference {
         receipt_id: parse(&receipt)?,
-        hash: parse(input.sha256.as_str())?,
+        sha256: parse(input.sha256.as_str())?,
     };
     let stored = entry
         .core

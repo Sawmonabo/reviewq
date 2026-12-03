@@ -2,13 +2,15 @@
 
 use reviewq_protocol::api::reports::table::{ReportTable, ReportTableContent, ReportTableRange};
 use reviewq_protocol::api::reports::{
-    self as dto, OffsetUnit, ReportDelivery, ReportSection, ReportView, ResolvedQuote, VersionKind,
+    ArtifactStats, OffsetUnit, ReportDelivery, ReportReference, ReportSection, ReportSummary,
+    ReportView, ResolvedQuote, VersionKind,
 };
 use reviewq_protocol::ids::numbers::{Revision, SafeCount};
 use reviewq_protocol::ids::{ReceiptId, ResourceId, RunId};
 use reviewq_protocol::timestamp::Timestamp;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
+use super::artifacts::{read_artifact_bytes, section_text};
 use crate::Error;
 use crate::actor::{Actor, ActorScope};
 use crate::events::{Snapshot, snapshot};
@@ -16,8 +18,8 @@ use crate::hosts::MessageBody;
 use crate::markdown::{project_table, require_markdown_budget};
 use crate::queue;
 use crate::reports::{
-    ArtifactStats, ContextRequest, DisplayWindowPosition, DisplayWindowState, MAX_SECTION_SCALARS,
-    PageLimit, PublishedFinding, ReportContextRows, ReportReference, ReportSummary, Reports,
+    ContextRequest, DisplayWindowPosition, DisplayWindowState, MAX_SECTION_SCALARS, PageLimit,
+    PublishedFinding, ReportContextRows, Reports,
 };
 use crate::rows::{parse, parsed_optional, text};
 
@@ -57,7 +59,7 @@ pub struct HistoryPosition {
 /// A page of a run's versions, newest first, each with the position the page after it starts
 /// from, and what the run's report stands at.
 pub struct ReportHistoryRows {
-    pub items: Vec<(dto::ReportSummary, HistoryPosition)>,
+    pub items: Vec<(ReportSummary, HistoryPosition)>,
     /// Whether older versions follow the last item.
     pub more: bool,
     pub current_receipt_id: Option<ResourceId>,
@@ -107,7 +109,7 @@ impl Reports<'_> {
                 snapshot(
                     tx,
                     ReportView {
-                        report: Some(summary(version.summary)?),
+                        report: Some(version.summary),
                         delivery: read_delivery(tx, &run)?,
                         markdown: body,
                         display: None,
@@ -124,13 +126,13 @@ impl Reports<'_> {
         run: RunId,
         report: ReportReference,
         position: DisplayWindowPosition,
-    ) -> Result<Snapshot<(dto::ReportSummary, DisplayWindowState)>, Error> {
+    ) -> Result<Snapshot<(ReportSummary, DisplayWindowState)>, Error> {
         let window = self
             .core
             .report_display_window(actor, run, report, position)
             .await?;
         Ok(Snapshot {
-            value: (summary(window.value.report)?, window.value.state),
+            value: (window.value.report, window.value.state),
             cursor: window.cursor,
         })
     }
@@ -151,8 +153,8 @@ impl Reports<'_> {
                 snapshot(
                     tx,
                     ResolvedQuote {
-                        receipt_id: resource(&report.receipt_id)?,
-                        sha256: report.hash,
+                        receipt_id: report.receipt_id,
+                        sha256: report.sha256,
                         result,
                     },
                 )
@@ -302,14 +304,12 @@ impl Reports<'_> {
             .read_version(
                 actor.clone(),
                 run.clone(),
-                Some(reference.receipt_id.clone()),
+                Some(parse(reference.receipt_id.as_str())?),
                 false,
             )
             .await?;
         let report = authorized.value.report.ok_or(Error::NotFound)?;
-        if report.reference.receipt_id.as_str() != reference.receipt_id.as_str()
-            || report.reference.sha256 != reference.hash
-        {
+        if report.reference != reference {
             return Err(Error::PreconditionFailed);
         }
         let byte_length = report.stats.byte_length.get();
@@ -323,7 +323,7 @@ impl Reports<'_> {
         if let Some(index) = self
             .core
             .markdown()
-            .table_pages(reference.hash.clone(), byte_length, |ordinal| {
+            .table_pages(reference.sha256.clone(), byte_length, |ordinal| {
                 let (actor, run, reference) = (actor.clone(), run.clone(), reference.clone());
                 async move { self.read_chunk(actor, run, reference, ordinal).await }
             })
@@ -362,8 +362,8 @@ impl Reports<'_> {
         }
         Ok(Snapshot {
             value: ReportTable {
-                receipt_id: resource(&reference.receipt_id)?,
-                sha256: reference.hash,
+                receipt_id: reference.receipt_id,
+                sha256: reference.sha256,
                 table_start,
                 table_end,
                 range,
@@ -392,7 +392,7 @@ impl Reports<'_> {
                 params![run.as_str(), report.receipt_id.as_str(), ordinal],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             ).optional()?.ok_or(Error::NotFound)?;
-                if hash != report.hash.as_str() {
+                if hash != report.sha256.as_str() {
                     return Err(Error::PreconditionFailed);
                 }
                 Ok(chunk)
@@ -416,7 +416,7 @@ impl Reports<'_> {
             .store()
             .read(move |tx| {
                 let version = authorized_version(tx, &actor, &run, &report)?;
-                if bytes.end > version.summary.stats.byte_length {
+                if bytes.end > version.summary.stats.byte_length.get() {
                     return Err(Error::CursorExpired);
                 }
                 let part = read_artifact_bytes(tx, &version.artifact_id, bytes.start, bytes.end)?;
@@ -522,8 +522,8 @@ pub(crate) fn authorized_version(
     reference: &ReportReference,
 ) -> Result<Version, Error> {
     authorize_run(connection, actor, run)?;
-    let version = version(connection, run, &reference.receipt_id)?;
-    if version.summary.reference.hash != reference.hash {
+    let version = version(connection, run, &parse(reference.receipt_id.as_str())?)?;
+    if version.summary.reference.sha256 != reference.sha256 {
         return Err(Error::PreconditionFailed);
     }
     Ok(version)
@@ -548,35 +548,24 @@ fn decode_version(row: &Row<'_>) -> Result<Version, Error> {
             .map_err(|_| Error::Internal)?,
         draft_sequence: Revision::try_from(row.get::<_, i64>(20)?).map_err(|_| Error::Internal)?,
         checked_at_ms: row.get(21)?,
-        summary: ReportSummary {
-            reference: ReportReference {
-                receipt_id: parse(text(row, 0)?)?,
-                hash: parse(text(row, 1)?)?,
-            },
-            parent_receipt_id: parsed_optional(row, 2)?,
-            attention_receipt_id: parse(text(row, 3)?)?,
-            reviewed_sha: parsed_optional(row, 4)?,
-            revision_reason: row.get(5)?,
-            full_mr_reviewed_sha: parsed_optional(row, 6)?,
-            coverage: parse(text(row, 7)?)?,
-            coverage_source_sha: parsed_optional(row, 17)?,
-            coverage_target_sha: parsed_optional(row, 18)?,
-            verdict: parse(text(row, 8)?)?,
-            finding_count: read_count(row, 9)?,
-            change_count: read_count(row, 10)?,
-            published_at_ms: row.get(11)?,
-            stats: decode_stats(row, 13)?,
-        },
+        summary: decode_summary(row)?,
     })
 }
 
 /// One row of `VERSION_SELECT` as the version list shows it, with its place in the list.
-fn history_row(row: &Row<'_>) -> Result<(dto::ReportSummary, HistoryPosition), Error> {
-    let receipt = text(row, 0)?;
-    let published_at_ms = row.get(11)?;
-    let summary = dto::ReportSummary {
-        reference: dto::ReportReference {
-            receipt_id: parse(receipt)?,
+fn history_row(row: &Row<'_>) -> Result<(ReportSummary, HistoryPosition), Error> {
+    let position = HistoryPosition {
+        published_at_ms: row.get(11)?,
+        receipt_id: parse(text(row, 0)?)?,
+    };
+    Ok((decode_summary(row)?, position))
+}
+
+/// A row of `VERSION_SELECT` as a reply carries the version.
+fn decode_summary(row: &Row<'_>) -> Result<ReportSummary, Error> {
+    Ok(ReportSummary {
+        reference: ReportReference {
+            receipt_id: parse(text(row, 0)?)?,
             sha256: parse(text(row, 1)?)?,
         },
         parent_receipt_id: parsed_optional(row, 2)?,
@@ -590,52 +579,13 @@ fn history_row(row: &Row<'_>) -> Result<(dto::ReportSummary, HistoryPosition), E
         verdict: parse(text(row, 8)?)?,
         finding_count: count(read_count(row, 9)?)?,
         change_count: count(read_count(row, 10)?)?,
-        published_at: published_at(published_at_ms)?,
-        stats: dto::ArtifactStats {
+        published_at: published_at(row.get(11)?)?,
+        stats: ArtifactStats {
             byte_length: count(read_count(row, 13)?)?,
             total_code_points: count(read_count(row, 14)?)?,
             line_count: count(read_count(row, 15)?)?,
             max_line_bytes: count(read_count(row, 16)?)?,
         },
-    };
-    let position = HistoryPosition {
-        published_at_ms,
-        receipt_id: parse(receipt)?,
-    };
-    Ok((summary, position))
-}
-
-/// A version's facts as a reply carries them.
-fn summary(value: ReportSummary) -> Result<dto::ReportSummary, Error> {
-    let stats = value.stats;
-    Ok(dto::ReportSummary {
-        reference: reference(value.reference)?,
-        parent_receipt_id: value.parent_receipt_id.as_ref().map(resource).transpose()?,
-        attention_receipt_id: resource(&value.attention_receipt_id)?,
-        reviewed_sha: value.reviewed_sha,
-        revision_reason: value.revision_reason,
-        full_mr_reviewed_sha: value.full_mr_reviewed_sha,
-        coverage: value.coverage,
-        coverage_source_sha: value.coverage_source_sha,
-        coverage_target_sha: value.coverage_target_sha,
-        verdict: value.verdict,
-        finding_count: count(value.finding_count)?,
-        change_count: count(value.change_count)?,
-        published_at: published_at(value.published_at_ms)?,
-        stats: dto::ArtifactStats {
-            byte_length: count(stats.byte_length)?,
-            total_code_points: count(stats.total_code_points)?,
-            line_count: count(stats.line_count)?,
-            max_line_bytes: count(stats.max_line_bytes)?,
-        },
-    })
-}
-
-/// A version's receipt and hash as a reply carries them.
-pub(super) fn reference(value: ReportReference) -> Result<dto::ReportReference, Error> {
-    Ok(dto::ReportReference {
-        receipt_id: resource(&value.receipt_id)?,
-        sha256: value.hash,
     })
 }
 
@@ -656,80 +606,12 @@ pub(crate) fn read_count(row: &Row<'_>, column: usize) -> Result<u64, Error> {
     u64::try_from(row.get::<_, i64>(column)?).map_err(|_| Error::Internal)
 }
 
-fn decode_stats(row: &Row<'_>, start: usize) -> Result<ArtifactStats, Error> {
-    Ok(ArtifactStats {
-        byte_length: read_count(row, start)?,
-        total_code_points: read_count(row, start + 1)?,
-        line_count: read_count(row, start + 2)?,
-        max_line_bytes: read_count(row, start + 3)?,
-    })
-}
-
 pub(crate) fn read_markdown(connection: &Connection, version: &Version) -> Result<String, Error> {
     let stats = &version.summary.stats;
     require_markdown_budget(stats)?;
-    let range = read_artifact_bytes(connection, &version.artifact_id, 0, stats.byte_length)?;
+    let length = stats.byte_length.get();
+    let range = read_artifact_bytes(connection, &version.artifact_id, 0, length)?;
     String::from_utf8(range.bytes).map_err(|_| Error::Internal)
-}
-
-pub(crate) struct ArtifactBytes {
-    pub(crate) bytes: Vec<u8>,
-    pub(crate) first_scalar: Option<u64>,
-}
-
-/// Copy only a byte range, using the leading chunk's indexed byte key for both coordinates.
-pub(crate) fn read_artifact_bytes(
-    connection: &Connection,
-    artifact: &str,
-    start: u64,
-    end: u64,
-) -> Result<ArtifactBytes, Error> {
-    if start > end {
-        return Err(Error::Internal);
-    }
-    let mut result = Vec::with_capacity((end - start) as usize);
-    if start == end {
-        return Ok(ArtifactBytes {
-            bytes: result,
-            first_scalar: None,
-        });
-    }
-    let mut first_scalar = None;
-    let mut statement = connection.prepare_cached(
-        "SELECT byte_start, scalar_start, raw FROM artifact_chunks
-         WHERE artifact_id=?1 AND byte_start >= (
-             SELECT byte_start FROM artifact_chunks WHERE artifact_id=?1 AND byte_start<=?2
-             ORDER BY byte_start DESC LIMIT 1
-         ) AND byte_start<?3 ORDER BY byte_start",
-    )?;
-    let mut rows = statement.query(params![artifact, start as i64, end as i64])?;
-    let mut next = start;
-    while let Some(row) = rows.next()? {
-        let offset = read_count(row, 0)?;
-        let bytes = raw(row, 2)?;
-        let skip = next.checked_sub(offset).ok_or(Error::Internal)?;
-        // Only the first chunk may start before the next expected byte.
-        if skip >= bytes.len() as u64 || (!result.is_empty() && skip != 0) {
-            return Err(Error::Internal);
-        }
-        if result.is_empty() {
-            let chunk_scalar = read_count(row, 1)?;
-            // A byte address inside an encoded scalar is not a valid block start.
-            first_scalar = str::from_utf8(&bytes[..skip as usize])
-                .ok()
-                .and_then(|prefix| chunk_scalar.checked_add(prefix.chars().count() as u64));
-        }
-        let take = (end - next).min(bytes.len() as u64 - skip);
-        result.extend_from_slice(&bytes[skip as usize..(skip + take) as usize]);
-        next += take;
-    }
-    if next != end {
-        return Err(Error::Internal);
-    }
-    Ok(ArtifactBytes {
-        bytes: result,
-        first_scalar,
-    })
 }
 
 fn section(
@@ -738,61 +620,16 @@ fn section(
     offset: u64,
     characters: u32,
 ) -> Result<ReportSection, Error> {
-    let total = source.stats.total_code_points;
+    let total = source.stats.total_code_points.get();
     let (text, end) = section_text(connection, source.artifact_id, total, offset, characters)?;
     Ok(ReportSection {
-        report: reference(source.reference)?,
+        report: source.reference,
         text,
         offset: count(offset)?,
         next_offset: (end < total).then_some(end).map(count).transpose()?,
         total_code_points: count(total)?,
         offset_unit: OffsetUnit::UnicodeCodepoints,
     })
-}
-
-fn section_text(
-    connection: &Connection,
-    artifact: &str,
-    total: u64,
-    offset: u64,
-    characters: u32,
-) -> Result<(String, u64), Error> {
-    if offset > total {
-        return Err(Error::RangeNotSatisfiable);
-    }
-    let end = (offset + u64::from(characters)).min(total);
-    let mut text = String::new();
-    if offset < end {
-        let first = connection.query_row(
-            "SELECT ordinal FROM artifact_chunks WHERE artifact_id=?1 AND scalar_start<=?2
-             ORDER BY scalar_start DESC LIMIT 1",
-            params![artifact, offset as i64],
-            |row| row.get::<_, i64>(0),
-        )?;
-        let mut statement = connection.prepare_cached(
-            "SELECT scalar_start, raw FROM artifact_chunks
-             WHERE artifact_id=?1 AND ordinal>=?2 AND scalar_start<?3 ORDER BY ordinal",
-        )?;
-        let mut rows = statement.query(params![artifact, first, end as i64])?;
-        let mut next = offset;
-        while let Some(row) = rows.next()? {
-            let start = read_count(row, 0)?;
-            let chunk = std::str::from_utf8(raw(row, 1)?).map_err(|_| Error::Internal)?;
-            let skip = next.checked_sub(start).ok_or(Error::Internal)? as usize;
-            for scalar in chunk.chars().skip(skip).take((end - next) as usize) {
-                text.push(scalar);
-                next += 1;
-            }
-        }
-        if next != end {
-            return Err(Error::Internal);
-        }
-    }
-    Ok((text, end))
-}
-
-pub(crate) fn raw<'row>(row: &'row Row<'_>, column: usize) -> Result<&'row [u8], Error> {
-    row.get_ref(column)?.as_blob().map_err(|_| Error::Internal)
 }
 
 /// Check an accepted report attachment and its exact Unicode scalar selection in the admission transaction.
@@ -802,14 +639,14 @@ pub(crate) fn authorize_feedback(
     reference: &crate::hosts::ReportRef,
 ) -> Result<Option<ReceiptId>, Error> {
     let stored = version(connection, run, &reference.receipt_id)?;
-    if stored.summary.reference.hash != reference.report_hash {
+    if stored.summary.reference.sha256 != reference.report_hash {
         return Err(Error::PreconditionFailed);
     }
     if let Some(quote) = &reference.quote {
         let (slice, _) = section_text(
             connection,
             &stored.artifact_id,
-            stored.summary.stats.total_code_points,
+            stored.summary.stats.total_code_points.get(),
             quote.offset(),
             quote.length() as u32,
         )?;

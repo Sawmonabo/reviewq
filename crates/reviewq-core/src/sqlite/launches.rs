@@ -339,7 +339,7 @@ impl LaunchStore for Core {
                       updated_at_ms=max(updated_at_ms,?5) WHERE id=?1 AND state='uncertain'",
                     params![value.id.as_str(), bytes(native.profile()), native.native_id().as_str(), job, time],
                 )?;
-                crate::sqlite::report_drafts::passes::open_for_launch(tx, value.id.as_str(), time)?;
+                crate::reports::passes::open_for_launch(tx, value.id.as_str(), time)?;
                 crate::events::record(tx, &[ResourceKey::Review(Some(review))])?;
                 snapshot(tx, receipt_by_id(tx, &value.id)?)
             }).await
@@ -382,7 +382,7 @@ impl LaunchStore for Core {
                 )?;
                 let value = receipt_by_id(tx, &id)?;
                 if changed != 0 {
-                    crate::sqlite::report_drafts::passes::open_for_launch(tx, id.as_str(), time)?;
+                    crate::reports::passes::open_for_launch(tx, id.as_str(), time)?;
                     crate::events::record(tx, &[ResourceKey::Review(Some(value.review.clone()))])?;
                 }
                 snapshot(tx, value)
