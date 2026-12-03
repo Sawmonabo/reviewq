@@ -6,7 +6,9 @@ use std::path::PathBuf;
 use std::sync::Weak;
 
 use futures_util::future::BoxFuture;
+use reviewq_protocol::ids::TurnId;
 use reviewq_protocol::tools::Tool;
+use reviewq_protocol::tools::calls::StopCheckReply;
 use reviewq_store::WriteTransaction;
 use rusqlite::Transaction;
 use serde_json::value::RawValue;
@@ -22,8 +24,8 @@ use crate::providers::agents::installer::InstallContext;
 use crate::providers::agents::provider::TranscriptAnchor;
 use crate::sessions::readiness::ReadyWorkflow;
 use crate::sessions::{
-    AgentWrite, DeliveryClaim, HeldQuestion, HookContext, LeaseAck, LeaseOffer, LeaseOutcome,
-    LeaseSend, PermissionChange, PermissionPresence, PolledMessage, PresenceEvent,
+    AgentWrite, DeliveryClaim, HeldQuestion, HookContext, HookSession, LeaseAck, LeaseOffer,
+    LeaseOutcome, LeaseSend, PermissionChange, PermissionPresence, PolledMessage, PresenceEvent,
     PresenceGeneration, PresenceReply, PresenceReport, PresenceSteps, ProvenSubagent, TurnResult,
 };
 use crate::transcripts::TranscriptSession;
@@ -31,8 +33,9 @@ use crate::{Core, Result, WeakCore};
 
 /// What an agent is built with.
 pub struct AgentServices {
-    /// Core while it is open, which implements `SessionCallbacks`, `Presence`, `Polling` and
-    /// `QuestionCallbacks`. An agent upgrades it for each request and keeps only this.
+    /// Core while it is open, which implements `SessionCallbacks`, `Presence`, `Polling`,
+    /// `QuestionCallbacks` and `ReportCallbacks`. An agent upgrades it for each request and
+    /// keeps only this.
     pub core: WeakCore,
     /// The one way in for a tool call, which start-up and the router hold.
     pub tools: Weak<dyn ToolDispatch>,
@@ -207,4 +210,21 @@ pub trait QuestionCallbacks: Send + Sync {
         address: HeldQuestion,
         invalidate: bool,
     ) -> BoxFuture<'_, Result<()>>;
+}
+
+/// What an agent's hooks ask of the session's review: whether a turn may end, and the
+/// reminder after compaction.
+pub trait ReportCallbacks: Send + Sync {
+    /// May this conversation's turn end? `turn` is the turn that is ending, when the hook names
+    /// it, and `stop_hook_active` says this stop follows a block. `StopCheckReply::block(text)`
+    /// keeps the turn open with the text the model reads.
+    fn stop_check(
+        &self,
+        session: HookSession,
+        turn: Option<TurnId>,
+        stop_hook_active: bool,
+    ) -> BoxFuture<'_, Result<StopCheckReply>>;
+
+    /// The reminder after compaction; `None` when the conversation leads no run.
+    fn reminder(&self, session: HookSession) -> BoxFuture<'_, Result<Option<String>>>;
 }

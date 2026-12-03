@@ -5,6 +5,7 @@
 //! A conversation that leads no run is let go by a read alone. Only a lead's request writes: it
 //! records that the lead was seen and stores the block count for the turn on the pass.
 
+use futures_util::future::BoxFuture;
 use reviewq_protocol::api::reports::CallerRole;
 use reviewq_protocol::ids::TurnId;
 use reviewq_protocol::tools::Tool;
@@ -15,39 +16,47 @@ use rusqlite::{Connection, params};
 use super::Reports;
 use super::passes::{OpenPass, current, describe, findings_saved, lead_seen, owed};
 use super::records::active_findings;
-use super::rules::{self, GateDecision, GateFacts};
-use crate::Error;
+use super::reminder::reminder;
+use super::rules::{self, StopDecision, StopFacts};
+use crate::providers::agents::services::ReportCallbacks;
 use crate::sessions::HookSession;
+use crate::{Core, Error};
 
 /// The answer for a conversation that leads no run.
 const RELEASE: Checked = Checked {
-    decision: GateDecision::Release { blocks: 0 },
+    decision: StopDecision::Release { blocks: 0 },
     pass: None,
     active_findings: 0,
 };
 
 /// What the check decided and what the block text names.
 struct Checked {
-    decision: GateDecision,
+    decision: StopDecision,
     pass: Option<OpenPass>,
     active_findings: u32,
 }
 
-/// Answers the stop hook of `session`'s agent: a block with the text the agent shows the model,
-/// or a release. `turn` is the turn that is ending, when the hook names it, and
-/// `stop_hook_active` says this stop follows a block. A conversation that leads no run is
-/// released.
-pub async fn stop_check(
-    reports: &Reports<'_>,
-    session: HookSession,
-    turn: Option<TurnId>,
-    stop_hook_active: bool,
-) -> Result<StopCheckReply, Error> {
-    let checked = check(reports, session, turn, stop_hook_active).await?;
-    Ok(block_text(&checked).map_or_else(StopCheckReply::allow, StopCheckReply::block))
+impl ReportCallbacks for Core {
+    /// Answers the stop hook of `session`'s agent: a block with the text the agent shows the
+    /// model, or a release. A conversation that leads no run is released.
+    fn stop_check(
+        &self,
+        session: HookSession,
+        turn: Option<TurnId>,
+        stop_hook_active: bool,
+    ) -> BoxFuture<'_, Result<StopCheckReply, Error>> {
+        Box::pin(async move {
+            let checked = check(&self.reports(), session, turn, stop_hook_active).await?;
+            Ok(block_text(&checked).map_or_else(StopCheckReply::allow, StopCheckReply::block))
+        })
+    }
+
+    fn reminder(&self, session: HookSession) -> BoxFuture<'_, Result<Option<String>, Error>> {
+        Box::pin(async move { reminder(&self.reports(), session).await })
+    }
 }
 
-/// Applies `rules::gate` to the stored facts and stores the decision's block count for the
+/// Applies `rules::stop_decision` to the stored facts and stores the decision's block count for the
 /// turn on the pass. A run's lead is checked in one write; any other conversation, including
 /// one in no run, is released by the read before it.
 async fn check(
@@ -103,7 +112,7 @@ fn answer(
              FROM sessions s WHERE s.session_key=?1",
         )?
         .query_row([session.as_str()], |row| row.get(0))?;
-    let decision = rules::gate(GateFacts {
+    let decision = rules::stop_decision(StopFacts {
         role: CallerRole::Lead,
         pass: row.as_ref().map(|row| row.state),
         pending_question,
@@ -112,7 +121,7 @@ fn answer(
     });
     let pass = match &row {
         Some(row) => {
-            let (GateDecision::Release { blocks } | GateDecision::Block { blocks }) = decision;
+            let (StopDecision::Release { blocks } | StopDecision::Block { blocks }) = decision;
             db.prepare_cached(
                 "UPDATE review_passes SET stop_turn_id=?2, stop_blocks=?3 WHERE pass_id=?1",
             )?
@@ -132,7 +141,7 @@ fn answer(
 /// reopened: how many findings are saved, what each of the two calls does, and that one of
 /// them is owed before the turn ends. `None` for a release.
 fn block_text(checked: &Checked) -> Option<String> {
-    let GateDecision::Block { .. } = checked.decision else {
+    let StopDecision::Block { .. } = checked.decision else {
         return None;
     };
     let owed = checked.pass.as_ref().map_or_else(

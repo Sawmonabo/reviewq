@@ -1,6 +1,5 @@
 //! The task list Claude Code keeps beside a lead's transcript, one file per task.
 
-use std::fs::File;
 use std::io::Read;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
@@ -9,9 +8,9 @@ use std::sync::atomic::AtomicBool;
 use reviewq_core::Error;
 use reviewq_core::providers::agents::identity::AgentBinding;
 use reviewq_core::transcripts::PlanTask;
-use reviewq_core::transcripts::file::{Cancel, FileSource};
+use reviewq_core::transcripts::file::{Cancel, FileSource, OpenKind, open_root, open_under};
 use reviewq_protocol::api::transcripts::PlanTaskStatus;
-use rustix::fs::{self, Dir, Mode, OFlags, ResolveFlags};
+use rustix::fs::Dir;
 use serde::Deserialize;
 
 const MAX_FILE: u64 = 16 * 1024;
@@ -45,16 +44,12 @@ pub(super) fn read(
     if exact.hyphenated().to_string() != session || exact.is_nil() {
         return Err(Error::Unavailable);
     }
-    let root = open_path(binding.identity().agent_home().as_path())?;
-    let dir = match fs::openat2(
-        root,
-        Path::new("tasks").join(session),
-        OFlags::DIRECTORY | OFlags::RDONLY | OFlags::CLOEXEC,
-        Mode::empty(),
-        ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS | ResolveFlags::NO_MAGICLINKS,
-    ) {
-        Ok(dir) => File::from(dir),
-        Err(rustix::io::Errno::NOENT) => return Ok(None),
+    let root =
+        open_root(binding.identity().agent_home().as_path()).map_err(|_| Error::Unavailable)?;
+    let folder = Path::new("tasks").join(session);
+    let dir = match open_under(&root, &folder, OpenKind::Directory) {
+        Ok(Some(dir)) => dir,
+        Ok(None) => return Ok(None),
         Err(_) => return Err(Error::Unavailable),
     };
     let owner = rustix::process::getuid().as_raw();
@@ -86,15 +81,10 @@ pub(super) fn read(
         if tasks.len() >= MAX_TASKS {
             return Err(Error::PayloadTooLarge);
         }
-        let file = File::from(
-            fs::openat(
-                &dir,
-                item.file_name(),
-                OFlags::RDONLY | OFlags::NONBLOCK | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-                Mode::empty(),
-            )
-            .map_err(|_| Error::Unavailable)?,
-        );
+        // The name is one part, so beneath the folder it names only the folder's own entry.
+        let file = open_under(&dir, Path::new(name), OpenKind::File)
+            .map_err(|_| Error::Unavailable)?
+            .ok_or(Error::Unavailable)?;
         let first = file.metadata().map_err(|_| Error::Unavailable)?;
         if !first.is_file() || first.uid() != owner || first.len() > MAX_FILE {
             return Err(Error::Unavailable);
@@ -151,16 +141,4 @@ fn changed(a: &std::fs::Metadata, b: &std::fs::Metadata) -> bool {
         b.ctime(),
         b.ctime_nsec(),
     )
-}
-
-fn open_path(path: &Path) -> Result<File, Error> {
-    fs::openat2(
-        fs::CWD,
-        path,
-        OFlags::DIRECTORY | OFlags::RDONLY | OFlags::CLOEXEC,
-        Mode::empty(),
-        ResolveFlags::NO_SYMLINKS | ResolveFlags::NO_MAGICLINKS,
-    )
-    .map(File::from)
-    .map_err(|_| Error::Unavailable)
 }

@@ -6,32 +6,34 @@ use reviewq_utils::clock::unix_millis;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::{
-    CLAIM_MS, ClaimKind, DeliveryClaim, DeliveryOutcome, DeliveryWork, RecoverableDeliveryState,
-    SCHEDULE_FROM, by_id, dispatch_work, emit_delivery, matching_claim, outcome, outcome_label,
-    recoverable_label, registered_lead, send_authorized,
+    CLAIM_MS, ClaimKind, DeliveryClaim, DeliveryOutcome, DeliveryState, DeliveryWork,
+    SCHEDULE_FROM, by_id, dispatch_work, emit_delivery, matching_claim, outcome, registered_lead,
+    send_authorized,
 };
 use crate::Error;
 use crate::sessions::questions::agent_questions;
 use crate::sessions::readiness;
 use crate::sessions::session_state::sends_directly;
 
+/// Claims the message for one attempt when it is still in `expected`, one of
+/// `DeliveryState::PENDING`, and due.
 pub(in crate::sessions) fn claim(
     tx: &mut WriteTransaction<'_>,
     delivery_id: DeliveryId,
-    expected: RecoverableDeliveryState,
+    expected: DeliveryState,
 ) -> Result<Option<DeliveryClaim>, Error> {
     let Some(delivery) = by_id(tx, &delivery_id)? else {
         return Ok(None);
     };
-    let prior = recoverable_label(expected);
+    let prior = expected.as_str();
     let time = unix_millis().ok_or(Error::Internal)?;
-    if outcome_label(&delivery.receipt.outcome) != prior
+    if delivery.receipt.outcome.state() != expected
         || delivery.due_at_ms.is_none_or(|due| due > time)
     {
         return Ok(None);
     }
     let target = registered_lead(tx, &delivery)?;
-    let address = format!("SELECT 1 {SCHEDULE_FROM} AND o.delivery_id=?2");
+    let address = format!("SELECT 1 {} AND o.delivery_id=?2", SCHEDULE_FROM.as_str());
     if tx
         .prepare_cached(&address)?
         .query_row(
@@ -47,7 +49,7 @@ pub(in crate::sessions) fn claim(
         return Ok(None);
     }
     let (kind, state, work) = match expected {
-        RecoverableDeliveryState::Queued => {
+        DeliveryState::Queued => {
             let guard = readiness::read_guard(tx, &delivery_id)?;
             let authorized =
                 readiness::workflow_authorized(tx, &target, &delivery, guard.as_ref())?;
@@ -86,13 +88,13 @@ pub(in crate::sessions) fn claim(
             }
             (
                 ClaimKind::Dispatch,
-                "dispatching",
+                DeliveryState::Dispatching.as_str(),
                 dispatch_work(tx, &delivery, target.target())?,
             )
         }
         // An attempt ReviewQ sends itself that was cut off before its send was authorized sent
         // nothing, as after a restart, so it is dispatched again rather than read back.
-        RecoverableDeliveryState::Dispatching
+        DeliveryState::Dispatching
             if sends_directly(tx, target.session_key().as_str())?
                 && !send_authorized(tx, &delivery_id)? =>
         {
@@ -102,7 +104,7 @@ pub(in crate::sessions) fn claim(
                 dispatch_work(tx, &delivery, target.target())?,
             )
         }
-        RecoverableDeliveryState::Dispatching | RecoverableDeliveryState::Uncertain => (
+        DeliveryState::Dispatching | DeliveryState::Uncertain => (
             ClaimKind::Reconcile,
             prior,
             DeliveryWork::Reconcile {
@@ -110,6 +112,8 @@ pub(in crate::sessions) fn claim(
                 latest_only: delivery.input_deadline_ms.is_some_and(|end| time < end),
             },
         ),
+        // Only a pending message is claimed; every caller passes one of `PENDING`.
+        DeliveryState::Started | DeliveryState::Rejected => return Err(Error::Internal),
     };
     let fence = delivery.fence.checked_add(1).ok_or(Error::Internal)?;
     let changed = tx.execute(

@@ -8,6 +8,7 @@ use reviewq_store::WriteTransaction;
 use rusqlite::params;
 
 use crate::Error;
+use crate::rows::listed;
 use crate::sessions::DeliveryOutcome;
 
 /// A started or rejected retry: the action no longer waits on the submission. An action already
@@ -75,13 +76,4 @@ pub(crate) fn apply_retry_delivery(
         DeliveryOutcome::Queued | DeliveryOutcome::Dispatching => 0,
     };
     Ok(changed != 0)
-}
-
-/// The states as an SQL list of their texts.
-fn listed(states: &[ActionState]) -> String {
-    states
-        .iter()
-        .map(|state| format!("'{}'", state.as_str()))
-        .collect::<Vec<_>>()
-        .join(",")
 }

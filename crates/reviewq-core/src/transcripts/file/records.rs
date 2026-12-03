@@ -161,12 +161,19 @@ pub enum ReadMode<'a> {
     Document { part: Option<u16> },
 }
 
+/// The session whose rows a read takes, and the root session a child's rows also name, when
+/// the agent writes one.
+#[derive(Clone, Copy)]
+pub struct RecordScope<'a> {
+    pub session: &'a AgentSessionId,
+    pub root: Option<&'a AgentSessionId>,
+}
+
 /// One transcript row read through the agent's format for `mode`.
 pub fn read_record(
     format: &dyn TranscriptFormat,
     input: impl Read,
-    session: &AgentSessionId,
-    root_session: Option<&AgentSessionId>,
+    scope: RecordScope<'_>,
     mode: ReadMode<'_>,
 ) -> Result<Option<Record>, Error> {
     let whole = |part| Window {
@@ -176,7 +183,7 @@ pub fn read_record(
     };
     let (window, mut sink, lenient) = match mode {
         ReadMode::Stream { field, out } => {
-            return Ok(read_body(format, input, session, root_session, field, out));
+            return Ok(read_body(format, input, scope, field, out));
         }
         ReadMode::Window(window) => (window, text_sink(0, MAX_PARTS, false), true),
         ReadMode::Parts { first } => (
@@ -191,7 +198,7 @@ pub fn read_record(
         ReadMode::Search => (whole(None), text_sink(0, 16_384, false), false),
         ReadMode::Document { part } => (whole(part), text_sink(0, 16_384, true), false),
     };
-    let record = read_into(format, input, session, root_session, window, &mut sink);
+    let record = read_into(format, input, scope, window, &mut sink);
     if lenient {
         return Ok(record.ok().flatten());
     }
@@ -201,8 +208,7 @@ pub fn read_record(
 fn read_into(
     format: &dyn TranscriptFormat,
     input: impl Read,
-    session: &AgentSessionId,
-    root_session: Option<&AgentSessionId>,
+    scope: RecordScope<'_>,
     window: Window,
     output: &mut BodySink<'_>,
 ) -> Result<Option<Record>, Error> {
@@ -210,7 +216,7 @@ fn read_into(
     let mut reader: RowReader<'_> = JsonStreamReader::new(NameBudget::new(
         BufReader::with_capacity(ROW_BLOCK, &mut input as &mut dyn Read),
     ));
-    let result = format.project(&mut reader, session, root_session, window, output);
+    let result = format.project(&mut reader, scope, window, output);
     let Some((mut item, kind, at_ms, turn)) = result? else {
         return Ok(None);
     };
@@ -445,8 +451,7 @@ fn block<R: Read>(
 fn read_body(
     format: &dyn TranscriptFormat,
     input: impl Read,
-    session: &AgentSessionId,
-    root_session: Option<&AgentSessionId>,
+    scope: RecordScope<'_>,
     field: BodyField,
     output: &mut dyn Write,
 ) -> Option<Record> {
@@ -460,8 +465,7 @@ fn read_body(
     let record = read_into(
         format,
         input,
-        session,
-        root_session,
+        scope,
         Window {
             start: 0,
             limit: 0,

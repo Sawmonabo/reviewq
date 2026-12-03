@@ -21,7 +21,9 @@ use crate::providers::agents::identity::SessionTarget;
 use crate::transcripts::content::FileContentRef;
 use crate::transcripts::file::documents::Documents;
 use crate::transcripts::file::reader::Lines;
-use crate::transcripts::file::records::{self, BodyField, ReadMode, Record, StringSpan};
+use crate::transcripts::file::records::{
+    self, BodyField, ReadMode, Record, RecordScope, StringSpan,
+};
 use crate::transcripts::file::{Cancel, FileSource, json_string, position, read, reader};
 use crate::transcripts::page::VisiblePartKind;
 use crate::transcripts::source::FilePosition;
@@ -119,8 +121,10 @@ pub fn read(
             match records::read_record(
                 source.format,
                 lines.input(at.record, end),
-                &source.session_id,
-                source.root_session.as_ref(),
+                RecordScope {
+                    session: &source.session_id,
+                    root: source.root_session.as_ref(),
+                },
                 ReadMode::Search,
             ) {
                 Ok(Some(mut record)) => {
@@ -542,8 +546,10 @@ pub(super) fn project_body(
     records::read_record(
         source.format,
         input,
-        &source.session_id,
-        source.root_session.as_ref(),
+        RecordScope {
+            session: &source.session_id,
+            root: source.root_session.as_ref(),
+        },
         ReadMode::Stream {
             field: body.field.clone(),
             out: output,

@@ -19,6 +19,7 @@ use crate::receipts::record_receipt;
 use crate::reports::authorize_feedback;
 use crate::rows::parse;
 use crate::sessions::linking::allow_target;
+use crate::sessions::recovery::RecoveryReason;
 use crate::sessions::{
     DeliveryOutcome, DeliveryReceipt, DeliveryReport, MessagePurpose, MessageReplay, SubmitMessage,
 };
@@ -47,7 +48,7 @@ pub(in crate::sessions) fn admit(
         }
         return snapshot(tx, by_id(tx, &delivery)?.ok_or(Error::Internal)?.receipt);
     }
-    crate::sessions::recovery::cancel(tx, &input.target, "recovery_superseded_by_user_message")?;
+    crate::sessions::recovery::cancel(tx, &input.target, RecoveryReason::SupersededByUserMessage)?;
     let current_report = input
         .report_ref
         .as_ref()

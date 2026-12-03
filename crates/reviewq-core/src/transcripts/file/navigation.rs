@@ -3,7 +3,7 @@ use std::sync::atomic::AtomicBool;
 use reviewq_protocol::ids::InputId;
 
 use super::reader::{Lines, MAX_RECORDS, READ_BUDGET};
-use super::records::{self, ReadMode, Window};
+use super::records::{self, ReadMode, RecordScope, Window};
 use super::{FileSource, position, read, reader};
 use crate::Error;
 use crate::transcripts::{
@@ -497,8 +497,10 @@ fn project(
     records::read_record(
         source.format,
         input,
-        &source.session_id,
-        source.root_session.as_ref(),
+        RecordScope {
+            session: &source.session_id,
+            root: source.root_session.as_ref(),
+        },
         ReadMode::Window(Window {
             start: 0,
             limit,

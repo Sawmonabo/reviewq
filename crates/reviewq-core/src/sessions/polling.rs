@@ -20,8 +20,7 @@ use crate::sessions::delivery;
 use crate::sessions::linking::allow_target;
 use crate::sessions::readiness::ReadyWorkflow;
 use crate::sessions::{
-    DeliveryClaim, DeliveryObservation, DeliveryWork, MessageBody, ObservedInput,
-    RecoverableDeliveryState,
+    DeliveryClaim, DeliveryObservation, DeliveryState, DeliveryWork, MessageBody, ObservedInput,
 };
 use crate::transcripts::{FilePosition, TranscriptSession};
 use crate::{Core, Error};
@@ -269,7 +268,7 @@ fn offer(
     let query = format!(
         "SELECT m.message_id,m.purpose {} AND m.run_id=?2 AND m.session_key=?3
          AND m.state='queued' AND o.due_at_ms<=?4 ORDER BY o.due_at_ms,o.delivery_id LIMIT 1",
-        delivery::SCHEDULE_FROM,
+        delivery::SCHEDULE_FROM.as_str(),
     );
     let next = tx
         .query_row(
@@ -289,7 +288,7 @@ fn offer(
     if ready.is_none() && matches!(purpose.as_str(), "publication" | "thread_followup") {
         return Ok(None);
     }
-    let Some(claim) = delivery::claim(tx, parse(&id)?, RecoverableDeliveryState::Queued)? else {
+    let Some(claim) = delivery::claim(tx, parse(&id)?, DeliveryState::Queued)? else {
         return Ok(None);
     };
     tx.execute(

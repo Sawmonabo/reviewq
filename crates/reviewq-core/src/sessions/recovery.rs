@@ -27,11 +27,12 @@ use crate::sessions::readiness::ReadyWorkflow;
 use crate::Core;
 use crate::events::snapshot;
 use crate::queue;
-use crate::rows::parse;
+use crate::rows::{listed, parse};
 use crate::sessions::linking::allow_target;
 use crate::settings;
 use crate::transcripts::TranscriptSession;
 use reviewq_protocol::events::ResourceKey;
+use reviewq_protocol::labelled;
 use reviewq_protocol::tools::Tool;
 use reviewq_store::WriteTransaction;
 use reviewq_utils::clock::unix_millis;
@@ -54,6 +55,37 @@ const IN_SCOPE:&str="
 
 /// Why a lead's turn failed and how its episode stands, as the wire names them too.
 pub use reviewq_protocol::api::sessions::{Kind as RecoveryKind, RecoveryState};
+
+labelled!(
+    /// Why an episode was cancelled, completed, disabled or is still waiting: the text stored in
+    /// `recovery_episodes.reason`, which the API carries and the browser prints.
+    RecoveryReason {
+        PriorRecoveryCancelled => "prior_recovery_cancelled",
+        Disabled => "recovery_disabled",
+        ResumedTurnFailed => "recovery_resumed_turn_failed",
+        TurnChanged => "recovery_turn_changed",
+        CancelledByOperator => "recovery_cancelled_by_operator",
+        CancelledByInterrupt => "recovery_cancelled_by_interrupt",
+        BindingChanged => "recovery_binding_changed",
+        SupersededByUserMessage => "recovery_superseded_by_user_message",
+        DeliveryUncertain => "recovery_delivery_uncertain",
+        DispatchRejected => "recovery_dispatch_rejected",
+        SourceChanged => "recovery_source_changed",
+        WaitingForLocalEligibility => "recovery_waiting_for_local_eligibility",
+        CapacityUnproved => "recovery_capacity_unproved",
+        SourceUnavailable => "recovery_source_unavailable",
+    }
+);
+
+impl RecoveryReason {
+    /// The reasons a person or a new message stopped an episode; a later failure of the turn it
+    /// resumed starts cancelled.
+    pub const STOPPED: &'static [Self] = &[
+        Self::CancelledByOperator,
+        Self::CancelledByInterrupt,
+        Self::SupersededByUserMessage,
+    ];
+}
 
 pub struct Preferences {
     pub revision: Revision,
@@ -109,7 +141,7 @@ pub trait RecoveryStore: Send + Sync {
     fn defer_recovery(
         &self,
         candidate: Candidate,
-        reason: &'static str,
+        reason: RecoveryReason,
         cancel: bool,
     ) -> BoxFuture<'_, Result<(), Error>>;
     fn reserve_recovery(&self, input: PreparedRecovery) -> BoxFuture<'_, Result<(), Error>>;
@@ -130,9 +162,10 @@ impl RecoveryStore for Core {
     fn defer_recovery(
         &self,
         candidate: Candidate,
-        reason: &'static str,
+        reason: RecoveryReason,
         cancelled: bool,
     ) -> BoxFuture<'_, Result<(), Error>> {
+        let reason = reason.as_str();
         Box::pin(async move {
             self.store().write(move |tx| {
                 let changed=tx.execute(
@@ -247,23 +280,43 @@ impl Sessions<'_> {
     ) -> Result<CancelRecoveryResponse, Error> {
         actor.require_operator()?;
         let resuming = resuming(self.core)?;
-        let stored = self.core.store().write(move |tx| {
-            let lead=target(tx,&actor,&run,&session,&resuming)?;
-            let current=latest(tx,&lead)?.ok_or(Error::NotFound)?;
-            if current.id!=episode_id || current.revision!=expected {return Err(Error::StaleRevision);}
-            if matches!(current.state,crate::sessions::recovery::RecoveryState::Complete | crate::sessions::recovery::RecoveryState::Cancelled) {
-                return snapshot(tx,current);
-            }
-            let changed=tx.execute(
-                "UPDATE recovery_episodes SET state='cancelled',reason='recovery_cancelled_by_operator',
+        let stored = self
+            .core
+            .store()
+            .write(move |tx| {
+                let lead = target(tx, &actor, &run, &session, &resuming)?;
+                let current = latest(tx, &lead)?.ok_or(Error::NotFound)?;
+                if current.id != episode_id || current.revision != expected {
+                    return Err(Error::StaleRevision);
+                }
+                if matches!(
+                    current.state,
+                    crate::sessions::recovery::RecoveryState::Complete
+                        | crate::sessions::recovery::RecoveryState::Cancelled
+                ) {
+                    return snapshot(tx, current);
+                }
+                let changed = tx.execute(
+                    &format!(
+                        "UPDATE recovery_episodes SET state='cancelled',reason='{}',
                     due_at_ms=NULL,revision=revision+1
                  WHERE episode_id=?1 AND run_id=?2 AND lead_session_key=?3 AND revision=?4",
-                params![episode_id,run.as_str(),session.as_str(),expected.as_sqlite_integer()],
-            )?;
-            if changed!=1 {return Err(Error::StaleRevision);}
-            emit(tx,&lead)?;
-            snapshot(tx,latest(tx,&lead)?.ok_or(Error::NotFound)?)
-        }).await?;
+                        RecoveryReason::CancelledByOperator
+                    ),
+                    params![
+                        episode_id,
+                        run.as_str(),
+                        session.as_str(),
+                        expected.as_sqlite_integer()
+                    ],
+                )?;
+                if changed != 1 {
+                    return Err(Error::StaleRevision);
+                }
+                emit(tx, &lead)?;
+                snapshot(tx, latest(tx, &lead)?.ok_or(Error::NotFound)?)
+            })
+            .await?;
         Ok(Success {
             data: project_episode(stored.value)?,
             cursor: stored.cursor,
@@ -355,8 +408,12 @@ fn set_preferences(
         )?;
     } else {
         db.execute(
-            "UPDATE recovery_episodes SET state='disabled',reason='recovery_disabled',due_at_ms=NULL,revision=revision+1
-             WHERE state IN ('waiting','queued')", [],
+            &format!(
+                "UPDATE recovery_episodes SET state='disabled',reason='{}',due_at_ms=NULL,revision=revision+1
+             WHERE state IN ('waiting','queued')",
+                RecoveryReason::Disabled
+            ),
+            [],
         )?;
     }
     tx.touch(crate::sessions::DELIVERY);
@@ -411,16 +468,23 @@ pub(crate) fn observe_failure(
         return Ok(());
     }
     let stopped:bool=db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM recovery_episodes e LEFT JOIN outbox o ON o.delivery_id=e.delivery_id
+        &format!(
+            "SELECT EXISTS(SELECT 1 FROM recovery_episodes e LEFT JOIN outbox o ON o.delivery_id=e.delivery_id
            WHERE e.run_id=?1 AND e.lead_session_key=?2 AND e.state='cancelled'
-             AND e.reason IN ('recovery_cancelled_by_operator','recovery_cancelled_by_interrupt','recovery_superseded_by_user_message')
+             AND e.reason IN ({})
              AND (e.resumed_turn_id=?3 OR o.uncertain_turn_id=?3))",
+            listed(RecoveryReason::STOPPED)
+        ),
          params![lead.run_id().as_str(),lead.session_key().as_str(),failure.turn.as_str()],|row|row.get(0),
     )?;
     db.execute(
-        "UPDATE recovery_episodes SET state=CASE WHEN resumed_turn_id=?3 THEN 'complete' ELSE 'cancelled' END,
-            reason=CASE WHEN resumed_turn_id=?3 THEN 'recovery_resumed_turn_failed' ELSE 'recovery_turn_changed' END,
+        &format!(
+            "UPDATE recovery_episodes SET state=CASE WHEN resumed_turn_id=?3 THEN 'complete' ELSE 'cancelled' END,
+            reason=CASE WHEN resumed_turn_id=?3 THEN '{}' ELSE '{}' END,
             revision=revision+1,due_at_ms=NULL WHERE run_id=?1 AND lead_session_key=?2 AND state IN ('waiting','disabled','started')",
+            RecoveryReason::ResumedTurnFailed,
+            RecoveryReason::TurnChanged
+        ),
         params![lead.run_id().as_str(),lead.session_key().as_str(),failure.turn.as_str()],
     )?;
     let automatic = preferences(db)?.automatic;
@@ -455,11 +519,15 @@ pub(crate) fn observe_failure(
     let (state, reason, due) = if closed {
         ("complete", None, None)
     } else if stopped {
-        ("cancelled", Some("prior_recovery_cancelled"), None)
+        (
+            "cancelled",
+            Some(RecoveryReason::PriorRecoveryCancelled.as_str()),
+            None,
+        )
     } else if automatic {
         ("waiting", None, Some(observed.saturating_add(wait)))
     } else {
-        ("disabled", Some("recovery_disabled"), None)
+        ("disabled", Some(RecoveryReason::Disabled.as_str()), None)
     };
     db.execute(
         "INSERT INTO recovery_episodes(episode_id,review_id,run_id,lead_session_key,failed_turn_id,kind,state,
@@ -480,9 +548,12 @@ pub(in crate::sessions) fn cancel_interrupted(
     turn: &TurnId,
 ) -> Result<(), Error> {
     db.execute(
-        "UPDATE recovery_episodes SET state='cancelled',reason='recovery_cancelled_by_interrupt',due_at_ms=NULL,revision=revision+1
+        &format!(
+            "UPDATE recovery_episodes SET state='cancelled',reason='{}',due_at_ms=NULL,revision=revision+1
          WHERE run_id=?1 AND lead_session_key=?2 AND (failed_turn_id=?3 OR resumed_turn_id=?3)
            AND state IN ('waiting','disabled','queued','started')",
+            RecoveryReason::CancelledByInterrupt
+        ),
         params![lead.run_id().as_str(),lead.session_key().as_str(),turn.as_str()],
     )?;
     Ok(())
@@ -510,12 +581,12 @@ pub(crate) fn complete_recovery(
 pub(in crate::sessions) fn cancel(
     db: &Connection,
     lead: &LeadTarget,
-    reason: &str,
+    reason: RecoveryReason,
 ) -> Result<(), Error> {
     db.execute(
         "UPDATE recovery_episodes SET state='cancelled',reason=?3,due_at_ms=NULL,revision=revision+1
          WHERE run_id=?1 AND lead_session_key=?2 AND state IN ('waiting','disabled','queued','started','uncertain')",
-        params![lead.run_id().as_str(),lead.session_key().as_str(),reason],
+        params![lead.run_id().as_str(),lead.session_key().as_str(),reason.as_str()],
     )?;
     Ok(())
 }
@@ -531,12 +602,13 @@ fn latest(db: &Connection, lead: &LeadTarget) -> Result<Option<Episode>, Error> 
 
 fn retire_obsolete(tx: &mut WriteTransaction<'_>) -> Result<(), Error> {
     let sql = format!(
-        "UPDATE recovery_episodes SET state='cancelled',reason='recovery_binding_changed',
+        "UPDATE recovery_episodes SET state='cancelled',reason='{changed}',
              due_at_ms=NULL,revision=revision+1
          WHERE episode_id IN (
             SELECT e.episode_id FROM recovery_episodes e JOIN reviews r USING(review_id)
              WHERE e.state IN ('waiting','disabled','queued') AND NOT ({IN_SCOPE})
              ORDER BY e.observed_at_ms,e.episode_id LIMIT 32)",
+        changed = RecoveryReason::BindingChanged,
     );
     if tx.execute(&sql, [])? > 0 {
         tx.touch(crate::sessions::DELIVERY);

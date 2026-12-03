@@ -38,6 +38,12 @@ labelled!(
     }
 );
 
+impl DeliveryState {
+    /// The states of a message still on its way: it holds an outbox row and is sent, read
+    /// back or waited on.
+    pub const PENDING: &'static [Self] = &[Self::Queued, Self::Dispatching, Self::Uncertain];
+}
+
 labelled!(
     QuestionState {
         Pending => "pending",
@@ -83,6 +89,12 @@ labelled!(
         Complete => "complete",
     }
 );
+
+impl RecoveryState {
+    /// The states of an episode still at work on its run, which keep the run from settling.
+    pub const BUSY: &'static [Self] =
+        &[Self::Waiting, Self::Queued, Self::Started, Self::Uncertain];
+}
 
 labelled!(
     InterruptOutcome {

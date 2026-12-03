@@ -5,8 +5,9 @@
 use reviewq_core::actor::Actor;
 use reviewq_core::providers::agents::provider::{AgentSessions, CallerClaim};
 use reviewq_core::providers::agents::routes::{RouteRequest, reply};
+use reviewq_core::providers::agents::services::ReportCallbacks;
 use reviewq_core::sessions::HookSession;
-use reviewq_core::{Core, Error, Result, reports};
+use reviewq_core::{Core, Error, Result};
 use reviewq_protocol::tools::calls::{CompactionReply, ToolCallRequest};
 use reviewq_protocol::tools::managing::ManageRequest;
 use reviewq_protocol::tools::{Tool, ToolGroup};
@@ -70,7 +71,7 @@ pub(super) async fn read_back(
     session: Option<HookSession>,
 ) -> Result<CompactionReply> {
     let text = match session {
-        Some(session) => reports::reminder::reminder(&core.reports(), session).await?,
+        Some(session) => core.reminder(session).await?,
         None => None,
     };
     Ok(CompactionReply {

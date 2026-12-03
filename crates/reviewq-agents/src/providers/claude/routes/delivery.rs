@@ -2,8 +2,9 @@
 //! its send ended, its turns, its subagents, and the events of Claude Code's own hooks.
 
 use reviewq_core::providers::agents::routes::{RouteRequest, reply};
-use reviewq_core::providers::agents::services::{Polling, Presence, SessionCallbacks};
-use reviewq_core::reports;
+use reviewq_core::providers::agents::services::{
+    Polling, Presence, ReportCallbacks, SessionCallbacks,
+};
 use reviewq_core::sessions::{
     HookSession, LeaseAck, LeaseOffer, LeaseOutcome, ObservedInput, PresenceEvent, SessionActivity,
     SessionMetadata, SessionState, TurnResult,
@@ -358,7 +359,10 @@ async fn gate_hook(
 ) -> Result<Box<RawValue>> {
     let gate = match reviewing_session(routes, context).await? {
         Some(session) => {
-            reports::stop_check(&routes.core.reports(), session, None, stop_hook_active).await?
+            routes
+                .core
+                .stop_check(session, None, stop_hook_active)
+                .await?
         }
         None => StopCheckReply::allow(),
     };

@@ -14,7 +14,7 @@ use crate::sessions::presence::PresenceWatch;
 pub use delivery::{
     DELIVERY_LIMIT, DeliveryClaim, DeliveryObservation, DeliveryOutcome, DeliveryReceipt,
     DeliveryRecoveryCursor, DeliveryReport, DeliveryState, DeliveryWork, DispatchGuard,
-    FollowupResume, ObservedInput, RecoverableDelivery, RecoverableDeliveryState, deliver_one,
+    FollowupResume, ObservedInput, RecoverableDelivery, deliver_one,
 };
 pub use linking::{
     HookSession, RegisterLead, Registration, SelectedLead, ensure_lead, lead_for_run,
@@ -43,7 +43,7 @@ pub use subagents::ProvenSubagent;
 pub use turns::{HeldQuestion, TurnResult};
 
 pub(crate) use callbacks::tracked_sessions;
-pub(crate) use linking::{ReadScope, authorize_run, scope, session_in_run};
+pub(crate) use linking::{ReadScope, authorize_run, review_runs, scope, session_in_run};
 
 mod callbacks;
 mod delivery;

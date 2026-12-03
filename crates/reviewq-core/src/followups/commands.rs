@@ -3,7 +3,6 @@
 //! answered again from its receipt when sent twice.
 
 use std::collections::HashSet;
-use std::ops::RangeInclusive;
 
 use reviewq_protocol::api::followups::{self as dto, MonitorState};
 use reviewq_protocol::api::queue::MergeRequestState;
@@ -23,8 +22,8 @@ use super::observations::{
     add_reviewer_threads, adopt_remote, monitored_reviewers, require_known_threads, review_now,
     same_enrollment, save_selection, stored_selection, verified_threads,
 };
-use super::views::{authorize, preferences};
-use super::{Followups, MAX_SELECTED_NOTES, MonitoredReview, Preferences};
+use super::views::authorize;
+use super::{Followups, MAX_SELECTED_NOTES, MonitoredReview};
 use crate::Error;
 use crate::actor::{Actor, ActorScope};
 use crate::events::{Snapshot, snapshot};
@@ -36,12 +35,8 @@ use crate::receipts::{record_receipt, verify_replay};
 use crate::rows::{parse, stored, text};
 use crate::settings;
 
-/// The replay operation of a preferences save.
-const SET_PREFERENCES: &str = "followup_preferences";
 /// The replay operation of a monitor command.
 const MONITOR: &str = "followup_monitor";
-/// The automatic follow-ups that may run at once.
-const CONCURRENCY: RangeInclusive<u8> = 1..=8;
 /// The longest discussion ID a selection names.
 const MAX_DISCUSSION_ID_BYTES: usize = 256;
 /// The most findings one selected discussion names.
@@ -107,14 +102,6 @@ pub struct MonitorReceipt {
     pub batch_id: Option<String>,
 }
 
-/// A change to the automatic follow-up preferences against the revision the user saw.
-pub struct UpdatePreferences {
-    pub submission: SubmissionId,
-    pub expected_revision: Revision,
-    pub automatic: Option<bool>,
-    pub concurrency: Option<u8>,
-}
-
 /// The review's stored monitor, as a command reads it.
 struct CurrentMonitor {
     run: Option<String>,
@@ -148,24 +135,77 @@ struct Configured {
 }
 
 impl Followups<'_> {
-    /// Saves the automatic follow-up preferences for the local operator.
-    pub async fn save_preferences(
+    /// Sets the review's monitor to the request's run, state and selected threads.
+    pub async fn configure(
         &self,
         actor: Actor,
-        input: UpdatePreferences,
-    ) -> Result<Snapshot<Preferences>, Error> {
-        actor.require_operator()?;
-        if input.concurrency.is_none() && input.automatic.is_none()
-            || input
-                .concurrency
-                .is_some_and(|value| !CONCURRENCY.contains(&value))
-        {
-            return Err(Error::InvalidRequest);
-        }
-        self.core
-            .store()
-            .write(move |tx| save_preferences(tx, actor, input))
-            .await
+        review: ReviewId,
+        input: dto::ConfigureRequest,
+    ) -> Result<Snapshot<MonitorReceipt>, Error> {
+        let state = match input.state {
+            dto::EnrollmentState::Enabled => MonitorState::Enabled,
+            dto::EnrollmentState::Paused => MonitorState::Paused,
+        };
+        let command = MonitorCommand::Configure {
+            run: input.run_id,
+            state,
+            selections: input.threads.into_iter().map(selection).collect(),
+        };
+        let request = resolved(
+            review,
+            input.submission_id,
+            input.expected_generation,
+            command,
+        );
+        self.execute(actor, request).await
+    }
+
+    /// Pauses the review's monitor.
+    pub async fn pause(
+        &self,
+        actor: Actor,
+        review: ReviewId,
+        input: dto::MonitorRequest,
+    ) -> Result<Snapshot<MonitorReceipt>, Error> {
+        let request = resolved(
+            review,
+            input.submission_id,
+            input.expected_generation,
+            MonitorCommand::Pause,
+        );
+        self.execute(actor, request).await
+    }
+
+    /// Resumes the review's paused monitor.
+    pub async fn resume(
+        &self,
+        actor: Actor,
+        review: ReviewId,
+        input: dto::MonitorRequest,
+    ) -> Result<Snapshot<MonitorReceipt>, Error> {
+        let request = resolved(
+            review,
+            input.submission_id,
+            input.expected_generation,
+            MonitorCommand::Resume,
+        );
+        self.execute(actor, request).await
+    }
+
+    /// Asks the review's lead to check its monitored threads now.
+    pub async fn review_now(
+        &self,
+        actor: Actor,
+        review: ReviewId,
+        input: dto::MonitorRequest,
+    ) -> Result<Snapshot<MonitorReceipt>, Error> {
+        let request = resolved(
+            review,
+            input.submission_id,
+            input.expected_generation,
+            MonitorCommand::ReviewNow,
+        );
+        self.execute(actor, request).await
     }
 
     /// The receipt of a monitor command saved before, or `None`.
@@ -193,7 +233,8 @@ impl Followups<'_> {
     }
 
     /// Runs one monitor command: checks it, answers a replay, reads the live merge request
-    /// (except for a pause), then writes.
+    /// (except for a pause), then writes. The agent tool's commands, which carry their
+    /// original request, come in here; the browser's through the four commands above.
     pub async fn execute(
         &self,
         actor: Actor,
@@ -275,6 +316,22 @@ pub fn project_receipt(saved: MonitorReceipt) -> Result<dto::MonitorReceipt, Err
     })
 }
 
+/// A browser command against the generation the user saw, with no original request.
+fn resolved(
+    review: ReviewId,
+    submission: SubmissionId,
+    expected_generation: Option<Revision>,
+    command: MonitorCommand,
+) -> MonitorRequest {
+    MonitorRequest {
+        review,
+        submission,
+        expected_generation,
+        command,
+        original: None,
+    }
+}
+
 /// A command's own bounds, with each original note ID exactly as the Git hosting provider
 /// writes it.
 fn validate(ids: ProviderIds<'_>, command: &MonitorCommand) -> Result<(), Error> {
@@ -324,60 +381,6 @@ fn validate_selections(selections: &[Selection]) -> Result<(), Error> {
         }
     }
     Ok(())
-}
-
-fn save_preferences(
-    tx: &mut WriteTransaction<'_>,
-    actor: Actor,
-    input: UpdatePreferences,
-) -> Result<Snapshot<Preferences>, Error> {
-    let db = &**tx;
-    let key = actor.key();
-    let mut digest = Sha256::new();
-    digest.update(input.expected_revision.get().to_be_bytes());
-    digest.update([
-        input.automatic.map_or(0, |value| if value { 2 } else { 1 }),
-        input.concurrency.unwrap_or(0),
-    ]);
-    let digest = digest.finalize().into();
-    if verify_replay(db, &key, SET_PREFERENCES, &input.submission, &digest)? {
-        let result = db.query_row(
-            "SELECT automatic, active_limit, generation FROM followup_command_receipts
-             WHERE actor_key=?1 AND operation=?2 AND submission_id=?3",
-            params![key.as_slice(), SET_PREFERENCES, input.submission.as_str()],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-        )?;
-        return snapshot(
-            db,
-            Preferences {
-                automatic: result.0,
-                concurrency: result.1,
-                revision: stored::<Revision, i64>(result.2)?,
-            },
-        );
-    }
-    let mut current = preferences(db)?;
-    if current.revision != input.expected_revision {
-        return Err(Error::StaleRevision);
-    }
-    current.revision = current.revision.checked_add(1).ok_or(Error::Internal)?;
-    current.automatic = input.automatic.unwrap_or(current.automatic);
-    current.concurrency = input.concurrency.unwrap_or(current.concurrency);
-    db.execute(
-        "INSERT INTO followup_preferences(singleton, revision, automatic, active_limit) VALUES(1,?1,?2,?3)
-         ON CONFLICT(singleton) DO UPDATE SET revision=excluded.revision,
-             automatic=excluded.automatic, active_limit=excluded.active_limit",
-        params![current.revision.as_sqlite_integer(), current.automatic, current.concurrency],
-    )?;
-    record_receipt(tx, &actor, SET_PREFERENCES, &input.submission, &digest)?;
-    db.execute(
-        "INSERT INTO followup_command_receipts(actor_key, operation, submission_id, generation, automatic, active_limit)
-         VALUES(?1, ?2, ?3, ?4, ?5, ?6)",
-        params![key.as_slice(), SET_PREFERENCES, input.submission.as_str(),
-            current.revision.as_sqlite_integer(), current.automatic, current.concurrency],
-    )?;
-    crate::events::record(tx, &[ResourceKey::Settings, ResourceKey::Followup(None)])?;
-    snapshot(tx, current)
 }
 
 fn authorize_command(db: &Connection, actor: &Actor, review: &ReviewId) -> Result<(), Error> {

@@ -7,7 +7,6 @@
 use reviewq_core::actor::Actor;
 use reviewq_core::launch::{LaunchFound, project_receipt};
 use reviewq_core::page_fit::fit_page;
-use reviewq_core::queue::resolve::{self as targets, ResolvedReview, resolve};
 use reviewq_core::queue::{ManagementFilter, project_review, queue_sync};
 use reviewq_core::reports::{
     Collection, ContextKey, ContextPosition, ContextRequest, FindingSelection, HistoryPosition,
@@ -15,8 +14,11 @@ use reviewq_core::reports::{
 };
 use reviewq_core::sessions::messages;
 use reviewq_core::{Error, Result};
-use reviewq_protocol::api::reports::ReportReference;
-use reviewq_protocol::ids::numbers::Revision;
+use reviewq_protocol::api::queue::MergeRequestRow;
+use reviewq_protocol::api::reports::{
+    FindingBasis, FindingConclusion, FindingKind, FindingLocation, ReportReference, Severity,
+};
+use reviewq_protocol::ids::numbers::{Revision, SafeCount};
 use reviewq_protocol::ids::{ReceiptId, RunId, SessionKey, SubmissionId};
 use reviewq_protocol::timestamp::Timestamp;
 use reviewq_protocol::tools::managing::{
@@ -27,8 +29,8 @@ use serde_json::value::RawValue;
 use serde_json::{Value, json};
 
 use super::{
-    DEFAULT_FINDINGS, DEFAULT_VERSIONS, Services, alternatives, dashboard, dashboard_session,
-    encoded, list_limit, measured, page_limit, run_summary, select, selection, unsaved_status,
+    DEFAULT_FINDINGS, DEFAULT_VERSIONS, ListedRun, Services, dashboard, dashboard_session, encoded,
+    list_limit, measured, page_limit, run_summary, select, selection, target, unsaved_status,
 };
 use crate::mcp::server::fits;
 use crate::tools::parse;
@@ -43,6 +45,105 @@ struct FindingsCursor {
     after: String,
 }
 
+/// A page of `get_findings`: the run and session read, the version the findings belong to,
+/// none when nothing is published, and where the next page starts.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct FindingsPage<'a> {
+    run_id: &'a str,
+    session_key: &'a str,
+    report: Option<&'a ReportVersion<'a>>,
+    findings: Vec<&'a FindingReply>,
+    next_cursor: Option<String>,
+}
+
+/// A published version a page of findings belongs to.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ReportVersion<'a> {
+    receipt_id: &'a str,
+    sha256: &'a str,
+}
+
+/// One finding as `get_findings` returns it.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct FindingReply {
+    finding_id: String,
+    title: String,
+    severity: Severity,
+    blocking: bool,
+    kind: FindingKind,
+    state: &'static str,
+    outcome: Option<OutcomeReply>,
+    user_decision: Option<DecisionReply>,
+    locations: Vec<FindingLocation>,
+    issue: Option<String>,
+    consequence: String,
+    evidence: FindingBasis,
+    proposed_comment: Option<String>,
+    reply_to_note: Option<String>,
+    card: Option<CardReply>,
+}
+
+/// The outcome a version records for a finding.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct OutcomeReply {
+    conclusion: FindingConclusion,
+    reason: String,
+    checked_sha: Option<String>,
+}
+
+/// The user's decision on a finding.
+#[derive(Serialize)]
+struct DecisionReply {
+    blocking: Option<bool>,
+    publication: Option<String>,
+    reason: String,
+}
+
+/// The range of a finding's card in its version's text, in code points.
+#[derive(Serialize)]
+struct CardReply {
+    offset: SafeCount,
+    length: SafeCount,
+}
+
+/// A page of `search_reviews`: the queue's sync state, the reviews and where the next page
+/// starts.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ReviewsPage<'a> {
+    last_sync_at: Option<&'a Timestamp>,
+    last_sync_attempt_at: Option<&'a Timestamp>,
+    sync_failed: bool,
+    reviews: &'a [ListedReview<'a>],
+    total: u64,
+    next_offset: Option<u32>,
+}
+
+/// One review of `search_reviews`, with its dashboard and the finding the search matched.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ListedReview<'a> {
+    summary: MergeRequestRow,
+    dashboard: String,
+    matched_finding: Option<MatchedFinding<'a>>,
+}
+
+/// The finding of a review a search matched.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MatchedFinding<'a> {
+    finding_id: &'a str,
+    title: &'a str,
+    run_id: &'a str,
+    session_key: &'a str,
+    receipt_id: &'a str,
+    current_version: bool,
+}
+
 /// `get_findings`: a page of the findings of the version the call names, or the current one,
 /// of the run `get_review` would return a report for.
 pub(super) async fn findings(
@@ -51,14 +152,11 @@ pub(super) async fn findings(
     args: GetFindings,
 ) -> Result<Box<RawValue>> {
     let core = services.core;
-    let (review, target_session) = match resolve(core, &actor, &args.target).await? {
-        ResolvedReview::Review(id, session) => (id, session),
-        ResolvedReview::Alternatives(urls) => return measured(&alternatives(urls)),
+    let named = target(services, &actor, &args.target, args.session_key.as_ref());
+    let (review, session) = match named.await? {
+        Ok(found) => found,
+        Err(choices) => return measured(&choices),
     };
-    let session = targets::session(
-        target_session,
-        args.session_key.as_ref().map(|key| key.as_str()),
-    )?;
     // The run `get_review` would return a report for: the session's, or the lead's.
     let (run, session) = select(services, &actor, review, session).await?;
     let limit = page_limit(args.limit, DEFAULT_FINDINGS)?;
@@ -100,20 +198,17 @@ pub(super) async fn findings(
         )
         .await?
         .value;
-    let page = |report: Value, findings: Vec<&Value>, next: Option<String>| {
-        json!({
-            "runId": run.as_str(),
-            "sessionKey": session.as_str(),
-            "report": report,
-            "findings": findings,
-            "nextCursor": next,
-        })
-    };
     // A run with nothing published has no findings, which is not an error: `get_review` reads
     // its summary as `report: null` too. A receipt the call names that does not exist was
     // refused by the read.
     let Some(report) = context.report else {
-        return measured(&page(Value::Null, Vec::new(), None));
+        return measured(&FindingsPage {
+            run_id: run.as_str(),
+            session_key: session.as_str(),
+            report: None,
+            findings: Vec::new(),
+            next_cursor: None,
+        });
     };
     let mut items = Vec::with_capacity(context.items.len());
     for (item, key) in context.items {
@@ -133,13 +228,23 @@ pub(super) async fn findings(
             },
         )
     };
-    let version =
-        json!({"receiptId": report.receipt_id.as_str(), "sha256": report.sha256.as_str()});
+    let version = ReportVersion {
+        receipt_id: report.receipt_id.as_str(),
+        sha256: report.sha256.as_str(),
+    };
     cursor_page(
         &items,
         context.more,
         cursor,
-        |findings, next| encoded(&page(version.clone(), findings, next)),
+        |findings, next_cursor| {
+            encoded(&FindingsPage {
+                run_id: run.as_str(),
+                session_key: session.as_str(),
+                report: Some(&version),
+                findings,
+                next_cursor,
+            })
+        },
         |text| fits(text),
     )
 }
@@ -152,14 +257,11 @@ pub(super) async fn get(
     args: GetReview,
 ) -> Result<Box<RawValue>> {
     let core = services.core;
-    let (review, target_session) = match resolve(core, &actor, &args.target).await? {
-        ResolvedReview::Review(id, session) => (id, session),
-        ResolvedReview::Alternatives(urls) => return measured(&alternatives(urls)),
+    let named = target(services, &actor, &args.target, args.session_key.as_ref());
+    let (review, session) = match named.await? {
+        Ok(found) => found,
+        Err(choices) => return measured(&choices),
     };
-    let session = targets::session(
-        target_session,
-        args.session_key.as_ref().map(|key| key.as_str()),
-    )?;
     let limit = list_limit(args.limit)?;
     let offset = args.offset.unwrap_or(0);
     let launch = if let Some(id) = args.launch_submission_id {
@@ -269,7 +371,7 @@ pub(super) async fn get(
         .management_runs(actor, review.clone(), offset, limit)
         .await?
         .value;
-    let runs: Vec<Value> = page
+    let runs: Vec<ListedRun<'_>> = page
         .runs
         .iter()
         .map(|run| run_summary(services, &review, run))
@@ -281,7 +383,7 @@ pub(super) async fn get(
     let sync = queue_sync(core.providers()?, &active, page.sync);
     let item = project_review(&page.item)?;
     offset_page(&runs, offset, page.total, |runs, next| {
-        json!({
+        encoded(&json!({
             "review": item,
             "runs":runs, "total":page.total,
             "nextOffset": next,
@@ -297,7 +399,7 @@ pub(super) async fn get(
             "sessions": sessions,
             "delivery": delivery,
             "recovery": recovery,
-        })
+        }))
     })
 }
 
@@ -335,39 +437,37 @@ pub(super) async fn list(
         .value;
     let mut values = Vec::with_capacity(page.items.len());
     for item in &page.items {
-        let data = project_review(item)?;
         let matched = page
             .findings
             .iter()
             .find(|found| found.review_id == item.review_id)
-            .map(|found| {
-                json!({
-                    "findingId": found.finding_id,
-                    "title": found.title,
-                    "runId": found.run_id.as_str(),
-                    "sessionKey": found.lead_session_key.as_str(),
-                    "receiptId": found.receipt_id.as_str(),
-                    "currentVersion": found.current,
-                })
+            .map(|found| MatchedFinding {
+                finding_id: &found.finding_id,
+                title: &found.title,
+                run_id: found.run_id.as_str(),
+                session_key: found.lead_session_key.as_str(),
+                receipt_id: found.receipt_id.as_str(),
+                current_version: found.current,
             });
-        values.push(json!({
-            "summary": data,
-            "dashboard": dashboard(services, &item.review_id, None),
-            "matchedFinding": matched,
-        }));
+        values.push(ListedReview {
+            summary: project_review(item)?,
+            dashboard: dashboard(services, &item.review_id, None),
+            matched_finding: matched,
+        });
     }
     let active = services.core.settings().connections().await?;
     if active.revision != page.settings {
         return Err(Error::StaleRevision);
     }
     let sync = queue_sync(services.core.providers()?, &active, page.sync);
-    offset_page(&values, offset, page.total, |items, next| {
-        json!({
-            "lastSyncAt": sync.last_success_at,
-            "lastSyncAttemptAt": sync.last_attempt_at,
-            "syncFailed": sync.error.is_some(),
-            "reviews": items, "total": page.total,
-            "nextOffset": next,
+    offset_page(&values, offset, page.total, |reviews, next_offset| {
+        encoded(&ReviewsPage {
+            last_sync_at: sync.last_success_at.as_ref(),
+            last_sync_attempt_at: sync.last_attempt_at.as_ref(),
+            sync_failed: sync.error.is_some(),
+            reviews,
+            total: page.total,
+            next_offset,
         })
     })
 }
@@ -435,18 +535,18 @@ async fn versions(
 
 /// An offset page's JSON text that fits a tool result: a shortened page continues after its
 /// last item.
-fn offset_page(
-    items: &[Value],
+fn offset_page<T>(
+    items: &[T],
     offset: u32,
     total: u64,
-    project: impl Fn(&[Value], Option<u32>) -> Value,
+    project: impl Fn(&[T], Option<u32>) -> Result<Box<RawValue>>,
 ) -> Result<Box<RawValue>> {
     fit_page(
         items.len(),
         |count| {
             let next = offset.checked_add(count as u32);
             let next = next.filter(|position| u64::from(*position) < total);
-            encoded(&project(&items[..count], next))
+            project(&items[..count], next)
         },
         |text| fits(text),
     )
@@ -455,11 +555,11 @@ fn offset_page(
 /// A cursor page that `fits` a tool result: a shortened page continues after its last item, so
 /// the continuation is always the position of the last item returned. Each item is
 /// `(value, position)`, and `project` builds a page of them.
-fn cursor_page<P, T>(
-    items: &[(Value, P)],
+fn cursor_page<I, P, T>(
+    items: &[(I, P)],
     more: bool,
     cursor: impl Fn(&P) -> Result<String>,
-    project: impl Fn(Vec<&Value>, Option<String>) -> Result<T>,
+    project: impl Fn(Vec<&I>, Option<String>) -> Result<T>,
     fits: impl Fn(&T) -> Result<bool>,
 ) -> Result<T> {
     fit_page(
@@ -522,7 +622,7 @@ async fn read_report(
 /// One finding as `get_findings` returns it. `card` is the range of its card in this
 /// version's text, in code points, which `get_review` reads with `report.kind` `section`; a
 /// retired finding's card is in the parent version.
-fn finding(item: PublishedFinding) -> Result<Value> {
+fn finding(item: PublishedFinding) -> Result<FindingReply> {
     let PublishedFinding {
         id,
         title,
@@ -534,30 +634,33 @@ fn finding(item: PublishedFinding) -> Result<Value> {
         retired,
         outcome,
     } = item;
-    let details = details.ok_or(Error::Internal)?;
-    Ok(json!({
-        "findingId": id,
-        "title": title,
-        "severity": severity,
-        "blocking": blocking,
-        "kind": details.kind,
-        "state": if retired { "retired" } else { "open" },
-        "outcome": outcome.map(|outcome| json!({
-            "conclusion": outcome.conclusion,
-            "reason": outcome.reason,
-            "checkedSha": outcome.checked_sha.as_ref().map(|sha| sha.as_str()),
-        })),
-        "userDecision": disposition.map(|decision| json!({
-            "blocking": decision.blocking,
-            "publication": decision.publication.map(|value| value.to_string()),
-            "reason": decision.reason,
-        })),
-        "locations": details.locations,
-        "issue": details.issue,
-        "consequence": details.consequence,
-        "evidence": details.evidence,
-        "proposedComment": details.proposed_comment,
-        "replyToNote": details.reply_to_note,
-        "card": source.map(|range| json!({"offset": range.offset, "length": range.length})),
-    }))
+    let details = *details.ok_or(Error::Internal)?;
+    Ok(FindingReply {
+        finding_id: id,
+        title,
+        severity,
+        blocking,
+        kind: details.kind,
+        state: if retired { "retired" } else { "open" },
+        outcome: outcome.map(|outcome| OutcomeReply {
+            conclusion: outcome.conclusion,
+            reason: outcome.reason,
+            checked_sha: outcome.checked_sha.map(|sha| sha.as_str().to_owned()),
+        }),
+        user_decision: disposition.map(|decision| DecisionReply {
+            blocking: decision.blocking,
+            publication: decision.publication.map(|value| value.to_string()),
+            reason: decision.reason,
+        }),
+        locations: details.locations,
+        issue: details.issue,
+        consequence: details.consequence,
+        evidence: details.evidence,
+        proposed_comment: details.proposed_comment,
+        reply_to_note: details.reply_to_note,
+        card: source.map(|range| CardReply {
+            offset: range.offset,
+            length: range.length,
+        }),
+    })
 }

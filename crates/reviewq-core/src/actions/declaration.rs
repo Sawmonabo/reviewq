@@ -24,8 +24,9 @@ use crate::providers::agents::identity::LeadTarget;
 use crate::providers::agents::provider::ActiveCall;
 use crate::providers::git_hosting::MrIdentity;
 use crate::providers::git_hosting::provider::WorkflowSnapshot;
+use crate::rows::listed;
 use crate::sessions::readiness::pending_agent_input;
-use crate::sessions::run_lead;
+use crate::sessions::{DeliveryState, run_lead};
 use crate::{Core, Error, settings};
 
 /// Most comments one declaration names.
@@ -309,9 +310,12 @@ fn declare_action(
         return Err(hold);
     }
     let invalid: bool = db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM messages WHERE run_id=?1 AND session_key=?2 AND actor_key IS NOT NULL
-           AND ((purpose IN ('user','report_feedback') AND state IN ('queued','dispatching','uncertain'))
+        &format!(
+            "SELECT EXISTS(SELECT 1 FROM messages WHERE run_id=?1 AND session_key=?2 AND actor_key IS NOT NULL
+           AND ((purpose IN ('user','report_feedback') AND state IN ({}))
              OR (agent_turn_id=?3 AND agent_input_id=?4 AND purpose NOT IN ('user','report_feedback'))))",
+            listed(DeliveryState::PENDING)
+        ),
         params![run, session, call.turn_id.as_str(), request.as_str()], |row| row.get(0),
     )?;
     if invalid {

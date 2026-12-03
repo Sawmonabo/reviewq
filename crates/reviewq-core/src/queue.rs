@@ -40,7 +40,8 @@ pub(crate) use discussions::{
     DiscussionInvalidation, discussion_epoch, invalidate_discussions, record_discussions,
 };
 pub(crate) use reviews::{
-    allowed, check_observation, configured, identity, save_observations, save_review, source,
+    allowed, check_observation, configured, identity, next_cursor, save_observations, save_review,
+    source,
 };
 pub(crate) use signals::{count_discussions, observe_signals, observe_source};
 pub(crate) use stage::sql_functions;

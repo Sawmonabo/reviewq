@@ -8,7 +8,7 @@ use reviewq_utils::idle_cache::{Boundary, IdleCache};
 use reviewq_utils::wait;
 use tokio::sync::{Mutex as AsyncMutex, Semaphore, mpsc, oneshot};
 
-use super::records::{self, ReadMode};
+use super::records::{self, ReadMode, RecordScope};
 use super::{Cancel, FileSource, position, read, reader};
 use crate::Error;
 use crate::transcripts::content::{Content, FileContentRef};
@@ -140,8 +140,10 @@ impl Read {
             let observed = records::read_record(
                 source.format,
                 input,
-                &source.session_id,
-                source.root_session.as_ref(),
+                RecordScope {
+                    session: &source.session_id,
+                    root: source.root_session.as_ref(),
+                },
                 ReadMode::Stream {
                     field: prepared.field,
                     out: &mut write,

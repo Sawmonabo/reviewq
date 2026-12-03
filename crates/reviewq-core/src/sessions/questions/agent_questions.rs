@@ -17,6 +17,7 @@ use crate::providers::agents::identity::SessionTarget;
 use crate::queue;
 use crate::rows::{parse, text};
 use crate::sessions::delivery::{find_receipt, insert_intent};
+use crate::sessions::recovery::RecoveryReason;
 use crate::sessions::session_state::sends_directly;
 use crate::sessions::{
     AsyncQuestionDispatch, DeliveryOutcome, MessageBody, ObservedAgentQuestion, QuestionAnchor,
@@ -117,7 +118,7 @@ pub(super) fn admit(
         return Err(Error::StaleRevision);
     }
     let address = LeadTarget::new(target.clone(), session.binding.clone());
-    crate::sessions::recovery::cancel(tx, &address, "recovery_superseded_by_user_message")?;
+    crate::sessions::recovery::cancel(tx, &address, RecoveryReason::SupersededByUserMessage)?;
     let input = SubmitMessage::user_input(address, submission, body, None);
     let (delivery, _) = insert_intent(tx, &actor, &input, OPERATION, &digest, None, None)?;
     // New answers store the service delivery ID. Historical imports hold their original submission ID

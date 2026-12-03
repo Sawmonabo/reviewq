@@ -371,10 +371,11 @@ pub(crate) fn reserve_batch(
     let when = unix_millis().ok_or(Error::Internal)?;
     let (state, slot, _) =
         next_batch_state(BatchState::Pending, BatchEvent::Reserve).ok_or(Error::Internal)?;
+    let eligible = ELIGIBLE.as_str();
     let sql = format!(
         "SELECT EXISTS(SELECT 1 FROM followup_batches b JOIN followup_monitors m USING(review_id)
          JOIN reviews r USING(review_id) WHERE b.batch_id=?1 AND b.review_id=?2 AND b.run_id=?3
-           AND r.head_sha=?4 AND b.generation=?5 AND b.due_at_ms<=?6 AND {ELIGIBLE} AND {LEAD_CONTEXT_READY})"
+           AND r.head_sha=?4 AND b.generation=?5 AND b.due_at_ms<=?6 AND {eligible} AND {LEAD_CONTEXT_READY})"
     );
     let current: bool = db.query_row(
         &sql,

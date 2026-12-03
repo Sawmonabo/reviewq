@@ -5,6 +5,7 @@
 use std::fmt::Write as _;
 
 use reviewq_protocol::api::reports::{FailureKind, NoteSection, PassState};
+use reviewq_protocol::api::sessions::RecoveryState;
 use reviewq_protocol::events::ResourceKey;
 use reviewq_protocol::ids::RunId;
 use reviewq_protocol::ids::numbers::Revision;
@@ -26,7 +27,7 @@ use crate::Error;
 use crate::followups::hold_executing_batch;
 use crate::notifications::publish;
 use crate::queue;
-use crate::rows::{parse, text};
+use crate::rows::{listed, parse, text};
 use crate::sessions::presence;
 
 /// A session that is working, blocked or asking is not idle. Reads `active_sessions`,
@@ -45,8 +46,6 @@ use crate::sessions::presence;
 /// (unfinished review for its pass, failed update without one) was recorded at its current
 /// draft sequence, so it is not reworked until a record write or closing call changes it.
 const BUSY: &str = "(s.state IN ('working','blocked') OR s.questions_pending=1)";
-/// Recovery states that keep a run from settling.
-const RECOVERING: &str = "('waiting','queued','started','uncertain')";
 const UPDATE_KEPT_CHANGING: &str = "ReviewQ could not publish an update because the findings kept changing while it was composed. They are kept, and ReviewQ tries again the next time the run settles.";
 const UPDATE_REFUSED: &str = "ReviewQ could not publish an update because this run's workspace or settings changed. Every saved finding and section is kept, and ReviewQ tries again the next time the run settles.";
 
@@ -260,7 +259,7 @@ fn candidates(db: &Connection) -> Result<Vec<SettleCandidate>, Error> {
                AND {unknown}),
            NOT EXISTS(SELECT 1 FROM active_sessions s WHERE s.run_id=x.run_id
              AND s.parent_session_key IS NOT NULL AND {BUSY}),
-           EXISTS(SELECT 1 FROM recovery_episodes e WHERE e.run_id=x.run_id AND e.state IN {RECOVERING}),
+           EXISTS(SELECT 1 FROM recovery_episodes e WHERE e.run_id=x.run_id AND e.state IN ({recovering})),
            EXISTS(SELECT 1 FROM report_heads h WHERE h.run_id=x.run_id),
            coalesce(l.sequence>l.published_sequence, 0),
            CASE WHEN p.kind='full_review' THEN coalesce((SELECT group_concat(DISTINCT n.section)
@@ -277,6 +276,7 @@ fn candidates(db: &Connection) -> Result<Vec<SettleCandidate>, Error> {
              AND d.state='unresolved' AND d.draft_sequence=coalesce(l.sequence, 0))
          ORDER BY x.run_id",
         unknown = presence::unknown("c.seen_at_ms"),
+        recovering = listed(RecoveryState::BUSY),
     );
     let mut statement = db.prepare_cached(&sql)?;
     let mut rows = statement.query([])?;

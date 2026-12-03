@@ -110,7 +110,7 @@ impl Budget {
 /// Finding lines are kept whole, newest first, and when they do not all fit, the last line
 /// says how many were left out and to read them with `read_draft`. `None` unless `session` is
 /// a run's lead session, so the hook shows nothing.
-pub async fn reminder(
+pub(super) async fn reminder(
     reports: &Reports<'_>,
     session: HookSession,
 ) -> Result<Option<String>, Error> {

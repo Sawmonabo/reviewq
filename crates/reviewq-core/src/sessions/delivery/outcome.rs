@@ -9,7 +9,7 @@ use rusqlite::{ErrorCode, params};
 
 use super::{
     AWAITING_INPUT, ClaimKind, DeliveryClaim, DeliveryObservation, DeliveryOutcome,
-    DeliveryReceipt, DeliveryWork, emit_delivery, matching_claim, outcome_label,
+    DeliveryReceipt, DeliveryWork, emit_delivery, matching_claim,
 };
 use crate::Error;
 use crate::actions::apply_retry_delivery;
@@ -158,8 +158,8 @@ fn record_delivery_outcome(
         return Err(Error::Conflict);
     }
     let new_raced_input = uncertain_proof.is_some() && stored.raced_input.is_none();
-    let state = outcome_label(&outcome);
-    let prior = outcome_label(&stored.receipt.outcome);
+    let state = outcome.state().as_str();
+    let prior = stored.receipt.outcome.state().as_str();
     let receipt_changed = stored.receipt.outcome != outcome || new_raced_input || acknowledged;
     let timestamp = if receipt_changed {
         now.max(stored.receipt.updated_at_ms)

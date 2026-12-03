@@ -1,6 +1,8 @@
 //! Resuming a lead after a failed turn: reserving the recovery message, the checks that it
 //! still holds, and what its delivery outcome moves.
 
+use std::sync::LazyLock;
+
 use reviewq_protocol::ids::{ReportHash, SubmissionId};
 use reviewq_protocol::tools::Tool;
 use reviewq_store::WriteTransaction;
@@ -14,21 +16,27 @@ use crate::providers::agents::identity::LeadTarget;
 use crate::providers::git_hosting::MrIdentity;
 use crate::providers::git_hosting::provider::ReviewListing;
 use crate::reports::reminder::Rules;
-use crate::rows::parse;
+use crate::rows::{listed, parse};
 use crate::sessions::readiness::admit_automatic_message;
 use crate::sessions::readiness::{
     MessageAdmission, ReadinessBinding, ReadinessRequirements, ReadyWorkflow, Requirement,
 };
 use crate::sessions::recovery::RecoveryStore;
-use crate::sessions::recovery::{Candidate, PreparedRecovery, RecoveryAuthorization, RecoveryKind};
-use crate::sessions::{DeliveryClaim, DeliveryOutcome, DeliveryWork, MessageBody, MessagePurpose};
+use crate::sessions::recovery::{
+    Candidate, PreparedRecovery, RecoveryAuthorization, RecoveryKind, RecoveryReason,
+};
+use crate::sessions::{
+    DeliveryClaim, DeliveryOutcome, DeliveryState, DeliveryWork, MessageBody, MessagePurpose,
+};
 use crate::{Core, Error, settings};
 use reviewq_protocol::api::queue::MergeRequestState;
 use reviewq_protocol::ids::numbers::Revision;
 
-const READY: &str = "
+static READY: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "
    NOT EXISTS(SELECT 1 FROM messages m JOIN outbox o ON o.delivery_id=m.message_id
-      WHERE m.run_id=e.run_id AND m.state IN ('queued','dispatching','uncertain')
+      WHERE m.run_id=e.run_id AND m.state IN ({pending})
         AND (e.delivery_id IS NULL OR m.message_id<>e.delivery_id))
    AND NOT EXISTS(SELECT 1 FROM sessions s WHERE s.run_id=e.run_id
         AND (s.questions_pending=1 OR s.state IN ('blocked','working')))
@@ -41,7 +49,10 @@ const READY: &str = "
              AND monitor.run_id=b.run_id AND monitor.generation=b.generation AND monitor.state='enabled'
              AND monitor.binding_verified=1 AND coalesce(monitor.policy_override,
                 (SELECT automatic FROM followup_preferences WHERE singleton=1),0)=1)
-       )))";
+       )))",
+        pending = listed(DeliveryState::PENDING),
+    )
+});
 
 pub(super) fn reserve(
     tx: &mut WriteTransaction<'_>,
@@ -77,10 +88,11 @@ pub(super) fn reserve(
         return Err(Error::Busy);
     }
     let now = unix_millis().ok_or(Error::Internal)?;
+    let lead_ready = READY.as_str();
     let sql = format!(
         "SELECT EXISTS(SELECT 1 FROM recovery_episodes e JOIN reviews r USING(review_id)
            WHERE e.episode_id=?1 AND e.run_id=?2 AND e.lead_session_key=?3 AND e.revision=?4
-             AND e.state='waiting' AND e.due_at_ms<=?5 AND e.head_sha=?6 AND ({IN_SCOPE}) AND ({READY}))"
+             AND e.state='waiting' AND e.due_at_ms<=?5 AND e.head_sha=?6 AND ({IN_SCOPE}) AND ({lead_ready}))"
     );
     let eligible: bool = db.query_row(
         &sql,
@@ -139,10 +151,11 @@ pub(in crate::sessions) fn current(
     if !preferences(db)?.automatic {
         return Ok(false);
     }
+    let ready = READY.as_str();
     let sql = format!(
         "SELECT EXISTS(SELECT 1 FROM recovery_episodes e JOIN reviews r USING(review_id)
            WHERE e.episode_id=?1 AND e.review_id=?2 AND e.run_id=?3 AND e.lead_session_key=?4
-             AND e.submission_id=?5 AND e.failed_turn_id=?6 AND e.state='queued' AND ({IN_SCOPE}) AND ({READY}))"
+             AND e.submission_id=?5 AND e.failed_turn_id=?6 AND e.state='queued' AND ({IN_SCOPE}) AND ({ready}))"
     );
     Ok(db.query_row(
         &sql,
@@ -232,8 +245,16 @@ pub(in crate::sessions) fn advance(
 ) -> Result<(), Error> {
     let (state, reason, turn) = match result {
         DeliveryOutcome::Started(input) => ("started", None, Some(input.turn_id.as_str())),
-        DeliveryOutcome::Uncertain => ("uncertain", Some("recovery_delivery_uncertain"), None),
-        DeliveryOutcome::Rejected => ("cancelled", Some("recovery_dispatch_rejected"), None),
+        DeliveryOutcome::Uncertain => (
+            "uncertain",
+            Some(RecoveryReason::DeliveryUncertain.as_str()),
+            None,
+        ),
+        DeliveryOutcome::Rejected => (
+            "cancelled",
+            Some(RecoveryReason::DispatchRejected.as_str()),
+            None,
+        ),
         _ => return Ok(()),
     };
     let changed=tx.execute(
@@ -280,7 +301,7 @@ pub async fn run_due_recoveries(
                     || live.state != MergeRequestState::Open =>
             {
                 store
-                    .defer_recovery(candidate, "recovery_source_changed", true)
+                    .defer_recovery(candidate, RecoveryReason::SourceChanged, true)
                     .await
             }
             Ok(live) => match prepare_recovery(store, &candidate).await {
@@ -298,7 +319,7 @@ pub async fn run_due_recoveries(
                             store
                                 .defer_recovery(
                                     candidate,
-                                    "recovery_waiting_for_local_eligibility",
+                                    RecoveryReason::WaitingForLocalEligibility,
                                     false,
                                 )
                                 .await
@@ -308,18 +329,18 @@ pub async fn run_due_recoveries(
                 }
                 Err(Error::StaleRevision | Error::Conflict) => {
                     store
-                        .defer_recovery(candidate, "recovery_turn_changed", true)
+                        .defer_recovery(candidate, RecoveryReason::TurnChanged, true)
                         .await
                 }
                 Err(_) => {
                     store
-                        .defer_recovery(candidate, "recovery_capacity_unproved", false)
+                        .defer_recovery(candidate, RecoveryReason::CapacityUnproved, false)
                         .await
                 }
             },
             Err(_) => {
                 store
-                    .defer_recovery(candidate, "recovery_source_unavailable", false)
+                    .defer_recovery(candidate, RecoveryReason::SourceUnavailable, false)
                     .await
             }
         };

@@ -22,6 +22,7 @@ use crate::providers::agents::provider::SessionProof;
 use crate::providers::git_hosting::provider::ReviewListing;
 use crate::providers::git_hosting::reviews::ReviewSource;
 use crate::queue;
+use crate::queue::RunSummary;
 use crate::queue::resolve::{ReviewResolution, resolve_review};
 use crate::rows::{parse, parsed, path, text};
 use crate::sessions::Sessions;
@@ -457,7 +458,8 @@ pub(crate) fn register(
         return Err(Error::Conflict);
     }
 
-    let (review_id, _) = queue::save_review(tx, &input.review, false)?;
+    let cursor = queue::next_cursor(tx)?;
+    let (review_id, _) = queue::save_review(tx, &input.review, false, cursor)?;
     let run_id: RunId = parse(&Uuid::new_v4().to_string())?;
     tx.execute(
         "INSERT INTO runs(run_id, review_id, lead_session_key, started_at_ms) VALUES (?1, ?2, ?3, ?4)",
@@ -552,6 +554,33 @@ pub fn lead_of_registered_session(
         },
         _ => Err(Error::Forbidden),
     }
+}
+
+/// Up to `limit` runs of `review` after the first `offset`, newest first, each with its lead's
+/// agent and name.
+pub(crate) fn review_runs(
+    db: &Connection,
+    review: &ReviewId,
+    offset: u32,
+    limit: u16,
+) -> Result<Vec<RunSummary>, Error> {
+    let mut statement = db.prepare_cached(
+        "SELECT r.run_id,r.started_at_ms,r.lead_session_key,s.provider,s.agent_name
+        FROM runs r JOIN sessions s ON s.run_id=r.run_id AND s.session_key=r.lead_session_key
+        WHERE r.review_id=?1 ORDER BY r.started_at_ms DESC,r.run_id DESC LIMIT ?2 OFFSET ?3",
+    )?;
+    let mut rows = statement.query(params![review.as_str(), limit, offset])?;
+    let mut runs = Vec::new();
+    while let Some(row) = rows.next()? {
+        runs.push(RunSummary {
+            run_id: parse(text(row, 0)?)?,
+            started_at_ms: row.get(1)?,
+            lead_session_key: parse(text(row, 2)?)?,
+            provider: parsed(row, 3)?,
+            lead_name: row.get(4)?,
+        });
+    }
+    Ok(runs)
 }
 
 /// The runs that recorded `agent_id`, a session of `provider`, as a subagent: at most two.

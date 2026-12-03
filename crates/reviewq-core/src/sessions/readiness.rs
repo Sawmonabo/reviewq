@@ -17,7 +17,7 @@ use crate::followups::LEAD_CONTEXT_READY;
 use crate::providers::agents::identity::LeadTarget;
 use crate::providers::git_hosting::MrIdentity;
 use crate::queue;
-use crate::rows::{parse, text};
+use crate::rows::{listed, parse, text};
 use crate::sessions::delivery::{
     self, Delivery, emit_delivery, find_receipt, insert_intent, purpose_label, request_hasher,
     validate_target,
@@ -25,7 +25,8 @@ use crate::sessions::delivery::{
 use crate::sessions::linking::bytes;
 use crate::sessions::questions::agent_questions;
 use crate::sessions::{
-    DeliveryClaim, DeliveryWork, MessageBody, MessagePurpose, Sessions, SubmitMessage,
+    DeliveryClaim, DeliveryState, DeliveryWork, MessageBody, MessagePurpose, Sessions,
+    SubmitMessage,
 };
 use crate::{Core, Error, settings};
 
@@ -475,12 +476,15 @@ pub(in crate::sessions) fn current(
         return Ok(false);
     }
     let open: bool = db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM reviews r JOIN settings_projects p USING(origin,project_id)
+        &format!(
+            "SELECT EXISTS(SELECT 1 FROM reviews r JOIN settings_projects p USING(origin,project_id)
          WHERE r.review_id=?1 AND r.head_sha=?2 AND r.state='open')
          AND NOT EXISTS(SELECT 1 FROM messages m JOIN outbox o ON o.delivery_id=m.message_id
              WHERE m.run_id=?3 AND m.session_key=?4 AND m.purpose IN ('user','report_feedback')
-               AND m.state IN ('queued','dispatching','uncertain'))
+               AND m.state IN ({}))
          AND NOT EXISTS(SELECT 1 FROM sessions WHERE run_id=?3 AND (questions_pending=1 OR state='blocked'))",
+            listed(DeliveryState::PENDING)
+        ),
         params![target.review_id().as_str(),guard.head.as_str(),
                 target.run_id().as_str(),target.session_key().as_str()],|row|row.get(0),
     )?;

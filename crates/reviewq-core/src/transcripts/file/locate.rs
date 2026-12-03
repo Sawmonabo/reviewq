@@ -54,6 +54,13 @@ pub enum Check {
     Other,
 }
 
+/// What `open_under` opens: a file, which it opens without waiting on a pipe, or a folder.
+#[derive(Clone, Copy)]
+pub enum OpenKind {
+    File,
+    Directory,
+}
+
 /// The session's transcript file: the stored path when its rows prove the session, or the one
 /// found by walking the agent's layout when no path is stored.
 pub fn open(
@@ -216,7 +223,7 @@ pub fn check(
 /// Opens `rel` beneath `root` without following a link, when both are the user's own.
 pub fn source_file(root: &Path, rel: &Path) -> Result<Option<File>, Error> {
     let root = open_root(root).map_err(fs_error)?;
-    let Some(file) = open_under(&root, rel).map_err(fs_error)? else {
+    let Some(file) = open_under(&root, rel, OpenKind::File).map_err(fs_error)? else {
         return Ok(None);
     };
     let owner = rustix::process::getuid().as_raw();
@@ -251,7 +258,7 @@ pub fn fs_error(error: io::Error) -> Error {
 }
 
 /// Opens the folder at `path` without following a link on the way.
-fn open_root(path: &Path) -> io::Result<File> {
+pub fn open_root(path: &Path) -> io::Result<File> {
     secure::openat2(
         secure::CWD,
         path,
@@ -263,13 +270,17 @@ fn open_root(path: &Path) -> io::Result<File> {
     .map_err(io::Error::from)
 }
 
-/// Opens the file at `relative` beneath the open folder `root` without leaving it, following
-/// a link or waiting on a pipe; `None` when nothing is there.
-fn open_under(root: &File, relative: &Path) -> io::Result<Option<File>> {
+/// Opens the file or folder at `relative` beneath the open folder `root` without leaving it or
+/// following a link, and a file without waiting on a pipe; `None` when nothing is there.
+pub fn open_under(root: &File, relative: &Path, kind: OpenKind) -> io::Result<Option<File>> {
+    let kind = match kind {
+        OpenKind::File => OFlags::NONBLOCK,
+        OpenKind::Directory => OFlags::DIRECTORY,
+    };
     match secure::openat2(
         root,
         relative,
-        OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NONBLOCK,
+        OFlags::RDONLY | OFlags::CLOEXEC | kind,
         Mode::empty(),
         ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS | ResolveFlags::NO_MAGICLINKS,
     ) {

@@ -15,11 +15,11 @@ use super::snapshot::RevisionEvidence;
 
 /// Blocks the stop gate allows in one stop sequence. The next stop request of that sequence
 /// lets the turn end.
-pub const MAX_GATE_BLOCKS: u8 = 2;
+const MAX_STOP_BLOCKS: u8 = 2;
 
 /// What the stop gate knows about one stop request.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct GateFacts {
+pub struct StopFacts {
     /// Who is stopping.
     pub role: CallerRole,
     /// The state of the run's pass, or `None` with no pass. `Closed` counts as no pass.
@@ -35,7 +35,7 @@ pub struct GateFacts {
 
 /// The gate's answer and the block count the store records for the sequence.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum GateDecision {
+pub enum StopDecision {
     /// Let the turn end.
     Release {
         /// The sequence's count to store: 0 when this request started a new sequence.
@@ -148,10 +148,10 @@ pub fn record_opens_pass(has_version: bool, pass_open: bool) -> bool {
 }
 
 /// Blocks only a lead's stop while its pass is open and not waiting, no blocking question or
-/// permission is pending, and fewer than `MAX_GATE_BLOCKS` blocks were given in this stop
+/// permission is pending, and fewer than `MAX_STOP_BLOCKS` blocks were given in this stop
 /// sequence. A stop with `stop_hook_active` false starts a new sequence at 0. Never blocks a
 /// child, a turn that owes nothing, or a turn in which `wait_for_user` paused the pass.
-pub fn gate(facts: GateFacts) -> GateDecision {
+pub fn stop_decision(facts: StopFacts) -> StopDecision {
     let earlier = if facts.stop_hook_active {
         facts.blocks
     } else {
@@ -162,12 +162,12 @@ pub fn gate(facts: GateFacts) -> GateDecision {
         (CallerRole::Lead, Some(PassState::Waiting | PassState::Closed) | None)
         | (CallerRole::Child, _) => false,
     };
-    if owes && earlier < MAX_GATE_BLOCKS {
-        GateDecision::Block {
+    if owes && earlier < MAX_STOP_BLOCKS {
+        StopDecision::Block {
             blocks: earlier + 1,
         }
     } else {
-        GateDecision::Release { blocks: earlier }
+        StopDecision::Release { blocks: earlier }
     }
 }
 
@@ -323,7 +323,7 @@ mod tests {
         }
 
         // Each stop request feeds back the count the previous answer told the store to keep.
-        let lead = |pass, stop_hook_active, blocks| GateFacts {
+        let lead = |pass, stop_hook_active, blocks| StopFacts {
             role: CallerRole::Lead,
             pass: Some(pass),
             pending_question: false,
@@ -334,31 +334,31 @@ mod tests {
             (
                 "first stop blocks",
                 lead(PassState::Open, false, 0),
-                GateDecision::Block { blocks: 1 },
+                StopDecision::Block { blocks: 1 },
             ),
             (
                 "second stop blocks",
                 lead(PassState::Open, true, 1),
-                GateDecision::Block { blocks: 2 },
+                StopDecision::Block { blocks: 2 },
             ),
             (
                 "third stop releases",
                 lead(PassState::Open, true, 2),
-                GateDecision::Release { blocks: 2 },
+                StopDecision::Release { blocks: 2 },
             ),
             (
                 "a fresh stop starts again",
                 lead(PassState::Open, false, 2),
-                GateDecision::Block { blocks: 1 },
+                StopDecision::Block { blocks: 1 },
             ),
             (
                 "a waiting pass is never blocked",
                 lead(PassState::Waiting, false, 0),
-                GateDecision::Release { blocks: 0 },
+                StopDecision::Release { blocks: 0 },
             ),
         ];
         for (case, facts, expected) in gate_cases {
-            assert_eq!(gate(facts), expected, "{case}");
+            assert_eq!(stop_decision(facts), expected, "{case}");
         }
     }
 }

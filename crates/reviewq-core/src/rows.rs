@@ -2,6 +2,7 @@
 //! `Error::Internal`, because only ReviewQ writes these rows.
 
 use std::ffi::OsString;
+use std::fmt::Display;
 use std::os::unix::ffi::OsStringExt;
 use std::str::FromStr;
 
@@ -45,4 +46,14 @@ pub(crate) fn text<'row>(row: &'row Row<'_>, column: usize) -> Result<&'row str,
 /// A stored path, which is absolute and canonical when written.
 pub(crate) fn path(bytes: Vec<u8>) -> Result<AbsolutePath, Error> {
     AbsolutePath::from_canonical(OsString::from_vec(bytes).into()).map_err(|_| Error::Internal)
+}
+
+/// The stored texts of `values` as an SQL list, in their order: `'queued','dispatching'`. A
+/// statement holds the list as literal text, so SQLite can match a partial index on it.
+pub(crate) fn listed<T: Display>(values: &[T]) -> String {
+    values
+        .iter()
+        .map(|value| format!("'{value}'"))
+        .collect::<Vec<_>>()
+        .join(",")
 }

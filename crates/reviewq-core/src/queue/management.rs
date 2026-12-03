@@ -3,7 +3,7 @@
 
 use reviewq_protocol::ids::numbers::Revision;
 use reviewq_protocol::ids::{FindingId, ReceiptId, ReviewId, RunId, SessionKey};
-use rusqlite::{Connection, Row, params};
+use rusqlite::{Connection, params};
 
 use super::item::{
     CACHED_ITEM_FROM, ITEM_COLUMNS, ITEM_FROM, QueueItem, SCOPE_PREDICATE, queue_item,
@@ -15,8 +15,8 @@ use super::reviews::allowed;
 use super::runs::MR_SEARCH;
 use crate::Error;
 use crate::actor::Actor;
-use crate::rows::{parse, parsed, text};
-use crate::sessions::{ReadScope, scope};
+use crate::rows::{parse, text};
+use crate::sessions::{self, ReadScope, scope};
 use crate::settings;
 
 /// A review one of whose runs published a finding titled with the search: one of the reviews
@@ -187,16 +187,7 @@ pub(super) fn runs(
     let mut item = queue_item(found.next()?.ok_or(Error::NotFound)?)?;
     drop(found);
     super::focus::hydrate(tx, std::iter::once(&mut item))?;
-    let mut statement = tx.prepare_cached(
-        "SELECT r.run_id,r.started_at_ms,r.lead_session_key,s.provider,s.agent_name
-        FROM runs r JOIN sessions s ON s.run_id=r.run_id AND s.session_key=r.lead_session_key
-        WHERE r.review_id=?1 ORDER BY r.started_at_ms DESC,r.run_id DESC LIMIT ?2 OFFSET ?3",
-    )?;
-    let mut rows = statement.query(params![review.as_str(), limit, offset])?;
-    let mut runs = Vec::new();
-    while let Some(row) = rows.next()? {
-        runs.push(run(row)?);
-    }
+    let runs = sessions::review_runs(tx, &review, offset, limit)?;
     let settings = settings::revision(tx)?;
     Ok(ManagementRuns {
         total: item.registered_lead_count,
@@ -233,14 +224,4 @@ fn finding_matches(
         });
     }
     Ok(found)
-}
-
-fn run(row: &Row<'_>) -> Result<RunSummary, Error> {
-    Ok(RunSummary {
-        run_id: parse(text(row, 0)?)?,
-        started_at_ms: row.get(1)?,
-        lead_session_key: parse(text(row, 2)?)?,
-        provider: parsed(row, 3)?,
-        lead_name: row.get(4)?,
-    })
 }

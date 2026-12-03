@@ -10,15 +10,14 @@ use axum::response::Response;
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use reviewq_core::Error;
-use reviewq_core::followups::{
-    MonitorCommand, MonitorRequest, UpdatePreferences, project_preferences, project_receipt,
-    selection,
-};
-use reviewq_protocol::api::followups::{self as dto, MonitorState};
-use reviewq_protocol::ids::numbers::Revision;
-use reviewq_protocol::ids::{ResourceId, SubmissionId};
+use reviewq_core::actor::Actor;
+use reviewq_core::events::Snapshot;
+use reviewq_core::followups::{MonitorReceipt, project_preferences, project_receipt};
+use reviewq_protocol::api::followups as dto;
+use reviewq_protocol::ids::{ResourceId, ReviewId};
 use reviewq_protocol::reply::Success;
 use serde::Deserialize;
+use serde::de::DeserializeOwned;
 
 use crate::http::ApiState;
 use crate::http::error::ApiError;
@@ -136,15 +135,7 @@ async fn save_preferences(
     let stored = entry
         .core
         .followups()
-        .save_preferences(
-            actor,
-            UpdatePreferences {
-                submission: parse(input.submission_id.as_str())?,
-                expected_revision: input.expected_revision,
-                automatic: input.automatic,
-                concurrency: input.auto_review_concurrency,
-            },
-        )
+        .save_preferences(actor, input)
         .await?;
     Ok(Json(success(
         project_preferences(stored.value)?,
@@ -158,26 +149,14 @@ async fn configure(
     Path(review): Path<String>,
     ApiBytes(bytes): ApiBytes,
 ) -> Result<Receipt, ApiError> {
-    let input: dto::ConfigureRequest =
-        serde_json::from_slice(&bytes).map_err(|_| Error::InvalidRequest)?;
-    let state = match input.state {
-        dto::EnrollmentState::Enabled => MonitorState::Enabled,
-        dto::EnrollmentState::Paused => MonitorState::Paused,
-    };
-    let selections = input.threads.into_iter().map(selection).collect();
-    respond(
-        &entry,
-        &headers,
-        &review,
-        input.submission_id,
-        input.expected_generation,
-        MonitorCommand::Configure {
-            run: parse(input.run_id.as_str())?,
-            state,
-            selections,
-        },
-    )
-    .await
+    let input: dto::ConfigureRequest = decode(&bytes)?;
+    let (actor, review) = signed(&entry, &headers, &review)?;
+    let stored = entry
+        .core
+        .followups()
+        .configure(actor, review, input)
+        .await?;
+    receipt(stored)
 }
 
 async fn pause(
@@ -186,7 +165,10 @@ async fn pause(
     Path(review): Path<String>,
     ApiBytes(bytes): ApiBytes,
 ) -> Result<Receipt, ApiError> {
-    transition(&entry, &headers, &review, &bytes, MonitorCommand::Pause).await
+    let input: dto::MonitorRequest = decode(&bytes)?;
+    let (actor, review) = signed(&entry, &headers, &review)?;
+    let stored = entry.core.followups().pause(actor, review, input).await?;
+    receipt(stored)
 }
 
 async fn resume(
@@ -195,7 +177,10 @@ async fn resume(
     Path(review): Path<String>,
     ApiBytes(bytes): ApiBytes,
 ) -> Result<Receipt, ApiError> {
-    transition(&entry, &headers, &review, &bytes, MonitorCommand::Resume).await
+    let input: dto::MonitorRequest = decode(&bytes)?;
+    let (actor, review) = signed(&entry, &headers, &review)?;
+    let stored = entry.core.followups().resume(actor, review, input).await?;
+    receipt(stored)
 }
 
 async fn review_now(
@@ -207,52 +192,32 @@ async fn review_now(
     if !entry.core.sends_allowed() {
         return Err(Error::Forbidden.into());
     }
-    transition(&entry, &headers, &review, &bytes, MonitorCommand::ReviewNow).await
-}
-
-async fn transition(
-    entry: &ApiState,
-    headers: &HeaderMap,
-    review: &str,
-    bytes: &[u8],
-    command: MonitorCommand,
-) -> Result<Receipt, ApiError> {
-    let input: dto::MonitorRequest =
-        serde_json::from_slice(bytes).map_err(|_| Error::InvalidRequest)?;
-    respond(
-        entry,
-        headers,
-        review,
-        input.submission_id,
-        input.expected_generation,
-        command,
-    )
-    .await
-}
-
-async fn respond(
-    entry: &ApiState,
-    headers: &HeaderMap,
-    review: &str,
-    submission: SubmissionId,
-    expected: Option<Revision>,
-    command: MonitorCommand,
-) -> Result<Receipt, ApiError> {
-    let actor = entry.auth.browser_actor(headers, true)?;
+    let input: dto::MonitorRequest = decode(&bytes)?;
+    let (actor, review) = signed(&entry, &headers, &review)?;
     let stored = entry
         .core
         .followups()
-        .execute(
-            actor,
-            MonitorRequest {
-                review: parse(review)?,
-                submission: parse(submission.as_str())?,
-                expected_generation: expected,
-                command,
-                original: None,
-            },
-        )
+        .review_now(actor, review, input)
         .await?;
+    receipt(stored)
+}
+
+/// A monitor command's body; a body that is not the command's request is `InvalidRequest`.
+fn decode<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, ApiError> {
+    Ok(serde_json::from_slice(bytes).map_err(|_| Error::InvalidRequest)?)
+}
+
+/// The signed-in browser and the review the path names, checked after the body.
+fn signed(
+    entry: &ApiState,
+    headers: &HeaderMap,
+    review: &str,
+) -> Result<(Actor, ReviewId), ApiError> {
+    let actor = entry.auth.browser_actor(headers, true)?;
+    Ok((actor, parse(review)?))
+}
+
+fn receipt(stored: Snapshot<MonitorReceipt>) -> Result<Receipt, ApiError> {
     Ok(Json(success(
         project_receipt(stored.value)?,
         stored.cursor,

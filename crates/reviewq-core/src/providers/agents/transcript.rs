@@ -17,7 +17,7 @@ use super::identity::AgentBinding;
 use crate::sessions::{ObservedAgentQuestion, QuestionForm};
 use crate::transcripts::file::locate::{FileSource, IdentityRecord};
 use crate::transcripts::file::records::{
-    BodyField, BodySink, Part, Projection, Record, RowReader, Window,
+    BodyField, BodySink, Part, Projection, Record, RecordScope, RowReader, Window,
 };
 use crate::transcripts::search::{LiveSearchPage, LiveSearchQuery};
 use crate::transcripts::session::TranscriptParent;
@@ -151,13 +151,12 @@ pub trait TranscriptFormat: Send + Sync {
     /// The session whose rows a child's file also names, when the agent writes one.
     fn root_session(&self, parent: Option<&TranscriptParent>) -> Option<AgentSessionId>;
 
-    /// Reads one row: its fields, its kind, its time and its turn, or `None` for a row the
-    /// transcript does not show.
+    /// Reads one row of `scope`: its fields, its kind, its time and its turn, or `None` for a
+    /// row the transcript does not show.
     fn project(
         &self,
         reader: &mut RowReader<'_>,
-        session: &AgentSessionId,
-        root_session: Option<&AgentSessionId>,
+        scope: RecordScope<'_>,
         window: Window,
         output: &mut BodySink<'_>,
     ) -> Result<Projection>;

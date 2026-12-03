@@ -25,7 +25,7 @@ use crate::Error;
 use crate::actor::Actor;
 use crate::events::{Snapshot, snapshot};
 use crate::providers::agents::identity::LeadTarget;
-use crate::rows::{parse, text};
+use crate::rows::{parse, parsed_optional, text};
 use crate::sessions::{DeliveryOutcome, DeliveryReceipt, DeliveryState, Sessions, authorize_run};
 
 const MAX_MESSAGE_CHARACTERS: usize = 12_000;
@@ -459,9 +459,9 @@ fn read_page(
 
 fn decode(row: &Row<'_>) -> Result<RecordedMessage, Error> {
     let attachment = MessageAttachment {
-        receipt_id: optional(row, 5)?,
-        report_hash: optional(row, 6)?,
-        current_receipt_id: optional(row, 7)?,
+        receipt_id: parsed_optional(row, 5)?,
+        report_hash: parsed_optional(row, 6)?,
+        current_receipt_id: parsed_optional(row, 7)?,
         quote: row.get(8)?,
         quote_offset: row
             .get::<_, Option<i64>>(9)?
@@ -486,8 +486,8 @@ fn decode(row: &Row<'_>) -> Result<RecordedMessage, Error> {
         state,
         text: row.get(4)?,
         attachment: has_attachment.then_some(attachment),
-        native_turn_id: optional(row, 10)?,
-        native_entry_id: optional(row, 11)?,
+        native_turn_id: parsed_optional(row, 10)?,
+        native_entry_id: parsed_optional(row, 11)?,
         service_admitted: row.get(12)?,
         outcome_detail: row
             .get::<_, Option<String>>(15)?
@@ -541,9 +541,4 @@ fn project_message(
         updated_at: Timestamp::from_unix_milliseconds(value.updated_at_ms)
             .ok_or(Error::Internal)?,
     })
-}
-
-fn optional<T: std::str::FromStr>(row: &Row<'_>, index: usize) -> Result<Option<T>, Error> {
-    let value: Option<String> = row.get(index)?;
-    value.as_deref().map(parse).transpose()
 }

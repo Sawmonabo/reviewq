@@ -8,7 +8,7 @@ use reviewq_protocol::reply::Success;
 use rusqlite::{Connection, params};
 
 use super::Queue;
-use super::reviews::{check_observation, configured, save_observations, source};
+use super::reviews::{check_observation, configured, next_cursor, save_observations, source};
 use crate::Core;
 use crate::Error;
 use crate::actor::Actor;
@@ -178,13 +178,13 @@ async fn save_track(
             "INSERT INTO review_tracking VALUES (?1) ON CONFLICT DO NOTHING",
             [id.as_str()],
         )? != 0;
+        let cursor = next_cursor(tx)?;
         for ticket in input.tickets {
             let affected = tx.prepare_cached(
-                "INSERT INTO retained_review_tickets VALUES (?1,?2,?3,
-                           (SELECT event_head+1 FROM store_meta WHERE singleton=1))
+                "INSERT INTO retained_review_tickets VALUES (?1,?2,?3,?5)
                          ON CONFLICT(review_id,ticket_key) DO UPDATE SET title=excluded.title,verified_cursor=excluded.verified_cursor
                          WHERE title<>excluded.title AND verified_cursor<=?4",
-            )?.execute(params![id.as_str(),ticket.key.as_str(),ticket.title,input.before.as_sqlite_integer()])? != 0;
+            )?.execute(params![id.as_str(),ticket.key.as_str(),ticket.title,input.before.as_sqlite_integer(),cursor])? != 0;
             if !affected {
                 let same=tx.prepare_cached(
                     "SELECT title=?3 FROM retained_review_tickets WHERE review_id=?1 AND ticket_key=?2"

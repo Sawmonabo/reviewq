@@ -3,6 +3,7 @@
 //! batches whose lead went idle.
 
 use std::collections::BTreeSet;
+use std::sync::LazyLock;
 
 use reviewq_protocol::api::followups::HoldReason;
 use reviewq_protocol::api::queue::MergeRequestState;
@@ -26,11 +27,11 @@ use crate::providers::agents::identity::LeadTarget;
 use crate::providers::git_hosting::provider::ReviewListing;
 use crate::queue;
 use crate::reports::reminder::Rules;
-use crate::rows::{parse, stored, text};
-use crate::sessions::MessageBody;
+use crate::rows::{listed, parse, stored, text};
 use crate::sessions::readiness::{
     self, Readiness, ReadinessCheck, ReadinessHold, ReadyWorkflow, SelectedNote,
 };
+use crate::sessions::{DeliveryState, MessageBody};
 use crate::{Core, settings};
 
 /// How many due batches one round checks.
@@ -39,7 +40,9 @@ const DUE_BATCH: u16 = 4;
 pub(crate) const MAX_FROZEN_OBSERVATIONS: u16 = 10;
 /// A pending batch its monitor lets work now, over the batch `b`, its monitor `m` and its
 /// review `r`.
-pub(crate) const ELIGIBLE: &str = "
+pub(crate) static ELIGIBLE: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "
   b.state='pending' AND b.authority_verified=1 AND m.binding_verified=1
   AND m.run_id=b.run_id AND m.generation=b.generation AND r.state='open' AND m.reason IS NULL
   AND (b.manual_requested=1 AND m.state IN ('enabled','paused') OR
@@ -48,9 +51,12 @@ pub(crate) const ELIGIBLE: &str = "
                  AND q.state IN ('reserved','executing'))
   AND EXISTS(SELECT 1 FROM settings_projects p WHERE p.origin=r.origin AND p.project_id=r.project_id)
   AND NOT EXISTS(SELECT 1 FROM messages s WHERE s.run_id=b.run_id AND s.session_key=b.lead_session_key
-     AND s.actor_key IS NOT NULL AND s.state IN ('queued','dispatching','uncertain'))
+     AND s.actor_key IS NOT NULL AND s.state IN ({pending}))
   AND NOT EXISTS(SELECT 1 FROM review_passes p WHERE p.run_id=b.run_id AND p.kind='full_review'
-     AND p.state<>'closed')";
+     AND p.state<>'closed')",
+        pending = listed(DeliveryState::PENDING),
+    )
+});
 /// The lead's own context is free for the check, over the batch `b`. The lead's activity is
 /// proved by the provider; cached working states only hold work for a lead whose agent holds
 /// messages while another session of the run works, and only for verified children of this run
@@ -439,10 +445,11 @@ fn due(db: &Connection, limit: u16) -> Result<Vec<PendingCheck>, Error> {
     if slots == 0 {
         return Ok(Vec::new());
     }
+    let eligible = ELIGIBLE.as_str();
     let sql = format!(
         "SELECT b.batch_id,b.review_id,b.run_id,b.generation,b.lead_session_key,m.reviewer_id
          FROM followup_batches b JOIN followup_monitors m USING(review_id) JOIN reviews r USING(review_id)
-         WHERE b.due_at_ms<=?1 AND {ELIGIBLE} AND {LEAD_CONTEXT_READY}
+         WHERE b.due_at_ms<=?1 AND {eligible} AND {LEAD_CONTEXT_READY}
          ORDER BY b.due_at_ms,b.batch_id LIMIT ?2");
     let mut statement = db.prepare_cached(&sql)?;
     let mut rows = statement.query(params![

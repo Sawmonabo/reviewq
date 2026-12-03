@@ -35,8 +35,11 @@ pub(crate) fn save_observations(
     let mut results = Vec::with_capacity(source.len());
     let mut changed = Vec::new();
     let mut inbox = Vec::new();
+    // The loop below records no event, so the head stays put: every step it reaches works
+    // through the connection alone.
+    let cursor = next_cursor(tx)?;
     for item in source {
-        let (id, written) = save_review(tx, item, true)?;
+        let (id, written) = save_review(tx, item, true, cursor)?;
         if written
             && item.state != MergeRequestState::Open
             && on_review_closed(tx, &id, &mut inbox)?
@@ -153,10 +156,23 @@ pub(crate) fn find_review_id(
     value.map(|id| parse(&id)).transpose()
 }
 
+/// The cursor of the journal's next event, which a review or ticket saved in this transaction
+/// records as where it was observed. Nothing between the saves of one caller's loop records an
+/// event, so the caller reads it once.
+pub(crate) fn next_cursor(db: &Connection) -> Result<i64, Error> {
+    reviewq_store::events::head(db)?
+        .checked_add(1)
+        .and_then(|cursor| i64::try_from(cursor).ok())
+        .ok_or(Error::Internal)
+}
+
+/// Saves `source` as a review, observed at `cursor`, and says whether it changed: a refresh
+/// changes a stored review only with newer facts.
 pub(crate) fn save_review(
     connection: &Connection,
     source: &ReviewSource,
     refresh: bool,
+    cursor: i64,
 ) -> Result<(ReviewId, bool), Error> {
     if source.project_path.is_empty()
         || source.project_path.len() > 4096
@@ -174,12 +190,12 @@ pub(crate) fn save_review(
         let changed = refresh
             && connection.execute(
                 "UPDATE reviews SET project_path=?2, title=?3, head_sha=?4, state=?5, updated_at_ms=?6,
-                 author_id=?7,author_username=?8,draft=?9,observation_cursor=(SELECT event_head+1 FROM store_meta WHERE singleton=1)
+                 author_id=?7,author_username=?8,draft=?9,observation_cursor=?10
                  WHERE review_id=?1 AND updated_at_ms<=?6
                    AND (project_path,title,head_sha,state,updated_at_ms,author_id,author_username,draft)
                         IS DISTINCT FROM (?2,?3,?4,?5,?6,?7,?8,?9)",
                 params![review_id.as_str(), source.project_path, source.title, source.head_sha.as_str(),
-                        source.state.as_str(), source.updated_at_ms,author_id,author_name,source.draft],
+                        source.state.as_str(), source.updated_at_ms,author_id,author_name,source.draft,cursor],
             )? == 1;
         return Ok((review_id, changed));
     }
@@ -187,11 +203,10 @@ pub(crate) fn save_review(
     connection.execute(
         "INSERT INTO reviews(review_id, origin, project_id, iid, project_path, title, head_sha, state,
           updated_at_ms, author_id,author_username,draft,observation_cursor)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9,?10,?11,?12,
-           (SELECT event_head+1 FROM store_meta WHERE singleton=1))",
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9,?10,?11,?12,?13)",
         params![review_id.as_str(), source.identity.origin().as_str(), source.identity.project_id().as_str(),
                 source.identity.iid().as_str(), source.project_path, source.title, source.head_sha.as_str(),
-                source.state.as_str(), source.updated_at_ms,author_id,author_name,source.draft],
+                source.state.as_str(), source.updated_at_ms,author_id,author_name,source.draft,cursor],
     )?;
     Ok((review_id, true))
 }

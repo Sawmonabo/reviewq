@@ -7,7 +7,7 @@ use reviewq_protocol::ids::InputId;
 use super::locate::FileSource;
 use super::position::{boundary, file_position, generation, readable_prefix, verify_position};
 use super::reader::{Lines, MAX_RECORDS, READ_BUDGET, end_of_line, input, io_error, next_line};
-use super::records::{self, ReadMode, Window};
+use super::records::{self, ReadMode, RecordScope, Window};
 use crate::Error;
 use crate::transcripts::content::{ContentReference, FileContentRef};
 use crate::transcripts::page::{
@@ -62,8 +62,10 @@ pub fn page(
         if let Some(mut record) = records::read_record(
             source.format,
             lines.input(start, end),
-            &source.session_id,
-            source.root_session.as_ref(),
+            RecordScope {
+                session: &source.session_id,
+                root: source.root_session.as_ref(),
+            },
             ReadMode::Window(Window {
                 start: 0,
                 limit: 2_052,
@@ -148,8 +150,10 @@ pub fn final_response(source: &FileSource, cancelled: &AtomicBool) -> Result<Fin
         let record = records::read_record(
             source.format,
             lines.input(start, offset),
-            &source.session_id,
-            source.root_session.as_ref(),
+            RecordScope {
+                session: &source.session_id,
+                root: source.root_session.as_ref(),
+            },
             ReadMode::Window(Window {
                 start: 0,
                 limit: 2_052,
@@ -212,8 +216,10 @@ pub fn parts(
     let mut record = records::read_record(
         source.format,
         input(&source.file, start, end, cancelled),
-        &source.session_id,
-        source.root_session.as_ref(),
+        RecordScope {
+            session: &source.session_id,
+            root: source.root_session.as_ref(),
+        },
         ReadMode::Parts { first },
     )?
     .filter(|record| record.id == reference.entry)
@@ -308,8 +314,10 @@ pub fn content_source(
     let mut record = records::read_record(
         source.format,
         input(file, start, end, cancelled),
-        &source.session_id,
-        source.root_session.as_ref(),
+        RecordScope {
+            session: &source.session_id,
+            root: source.root_session.as_ref(),
+        },
         ReadMode::Window(Window {
             start: 0,
             limit: 0,
@@ -363,8 +371,10 @@ pub fn document_source(
     let record = records::read_record(
         source.format,
         input(&source.file, start, end, cancelled),
-        &source.session_id,
-        source.root_session.as_ref(),
+        RecordScope {
+            session: &source.session_id,
+            root: source.root_session.as_ref(),
+        },
         ReadMode::Document {
             part: reference.part,
         },

@@ -12,7 +12,7 @@ use reviewq_core::sessions::{
     ObservedAgentQuestion, Question, QuestionAnchor, QuestionForm, QuestionKey,
 };
 use reviewq_core::transcripts::file::json::date;
-use reviewq_core::transcripts::file::records::{ReadMode, Window};
+use reviewq_core::transcripts::file::records::{ReadMode, RecordScope, Window};
 use reviewq_core::transcripts::file::{Cancel, FileSource, locate, position, reader, records};
 use reviewq_core::transcripts::{SourceAnchor, TranscriptSession};
 use reviewq_protocol::api::sessions::QuestionState;
@@ -323,8 +323,10 @@ fn question_locations(
         if let Ok(Some(mut row)) = records::read_record(
             source.format,
             lines.input(start, offset),
-            &source.session_id,
-            source.root_session.as_ref(),
+            RecordScope {
+                session: &source.session_id,
+                root: source.root_session.as_ref(),
+            },
             ReadMode::Window(Window {
                 start: 0,
                 limit: 0,

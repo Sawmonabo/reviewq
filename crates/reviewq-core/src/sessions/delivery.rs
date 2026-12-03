@@ -1,6 +1,8 @@
 //! Message delivery: the durable states and claims of one message to a lead, the outbox's
 //! order, the claim fences, reconciliation and exact receipt lookup.
 
+use std::sync::LazyLock;
+
 use reviewq_protocol::events::ResourceKey;
 use reviewq_protocol::ids::ProviderId;
 use reviewq_protocol::ids::numbers::DeliveryFence;
@@ -11,7 +13,7 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use crate::providers::agents::identity::LeadTarget;
 use crate::providers::agents::identity::SessionTarget;
-use crate::rows::{parse, text};
+use crate::rows::{listed, parse, text};
 use crate::sessions::questions::agent_questions;
 use crate::sessions::readiness;
 use crate::sessions::{AsyncQuestionDispatch, MessageBody, MessagePurpose, ReportQuote, ReportRef};
@@ -50,13 +52,15 @@ const RECEIPT_JOIN: &str = "messages d JOIN runs r ON r.run_id=d.run_id
 /// behind one still being sent. In a session ReviewQ sends to itself it does not wait behind an
 /// uncertain one, which is only ever read back and never sent again, so what follows cannot
 /// overtake it.
-pub(super) const SCHEDULE_FROM: &str = "FROM outbox o JOIN messages m ON m.message_id=o.delivery_id
+pub(super) static SCHEDULE_FROM: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "FROM outbox o JOIN messages m ON m.message_id=o.delivery_id
     JOIN sessions s ON s.run_id=m.run_id AND s.session_key=m.session_key
     WHERE s.provider=?1 AND NOT EXISTS (
         SELECT 1 FROM messages prior JOIN outbox pending ON pending.delivery_id=prior.message_id
         WHERE prior.run_id=m.run_id AND prior.session_key=m.session_key
           AND prior.message_id<>m.message_id
-          AND prior.state IN ('queued','dispatching','uncertain')
+          AND prior.state IN ({pending})
           AND ((prior.state<>'queued' AND m.state='queued'
                 AND (prior.state='dispatching' OR s.delivery<>'direct'))
             OR (prior.state='queued' AND m.state='queued'
@@ -65,18 +69,13 @@ pub(super) const SCHEDULE_FROM: &str = "FROM outbox o JOIN messages m ON m.messa
               AND ((prior.purpose IN ('user','report_feedback'))=(m.purpose IN ('user','report_feedback'))
                    OR prior.state<>'queued')
               AND (prior.created_at_ms, prior.rowid) < (m.created_at_ms, m.rowid)))
-    )";
+    )",
+        pending = listed(DeliveryState::PENDING),
+    )
+});
 
 /// The durable state used by the send and lookup operations, as the wire names it too.
 pub use reviewq_protocol::api::sessions::DeliveryState;
-
-/// Distinguishes safe dispatch from states requiring native reconciliation.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum RecoverableDeliveryState {
-    Queued,
-    Dispatching,
-    Uncertain,
-}
 
 /// Exclusive position within one bounded pass over currently due intents.
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -89,7 +88,8 @@ pub struct DeliveryRecoveryCursor {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RecoverableDelivery {
     pub cursor: DeliveryRecoveryCursor,
-    pub state: RecoverableDeliveryState,
+    /// One of `DeliveryState::PENDING`.
+    pub state: DeliveryState,
 }
 
 /// Exact immutable report identity pinned by one feedback admission.
@@ -127,6 +127,19 @@ pub enum DeliveryOutcome {
     Started(ObservedInput),
     Rejected,
     Uncertain,
+}
+
+impl DeliveryOutcome {
+    /// The message's stored state for this result.
+    pub fn state(&self) -> DeliveryState {
+        match self {
+            Self::Queued => DeliveryState::Queued,
+            Self::Dispatching => DeliveryState::Dispatching,
+            Self::Started(_) => DeliveryState::Started,
+            Self::Rejected => DeliveryState::Rejected,
+            Self::Uncertain => DeliveryState::Uncertain,
+        }
+    }
 }
 
 /// Exact accepted delivery, attempt fence and native binding checked before dispatch.
@@ -256,9 +269,10 @@ pub(super) fn recoverable(
         .as_ref()
         .map_or((i64::MIN, ""), |v| (v.due_at_ms, v.delivery_id.as_str()));
     let sql = format!(
-        "SELECT o.due_at_ms, o.delivery_id, m.state {SCHEDULE_FROM}
+        "SELECT o.due_at_ms, o.delivery_id, m.state {schedule}
          AND (o.due_at_ms, o.delivery_id) > (?2, ?3) AND o.due_at_ms<=?4
-         ORDER BY o.due_at_ms, o.delivery_id LIMIT ?5"
+         ORDER BY o.due_at_ms, o.delivery_id LIMIT ?5",
+        schedule = SCHEDULE_FROM.as_str(),
     );
     let mut select = connection.prepare_cached(&sql)?;
     let mut rows = select.query(params![
@@ -275,12 +289,10 @@ pub(super) fn recoverable(
                 due_at_ms: row.get(0)?,
                 delivery_id: parse(text(row, 1)?)?,
             },
-            state: match text(row, 2)? {
-                "queued" => RecoverableDeliveryState::Queued,
-                "dispatching" => RecoverableDeliveryState::Dispatching,
-                "uncertain" => RecoverableDeliveryState::Uncertain,
-                _ => return Err(Error::Internal),
-            },
+            state: parse(text(row, 2)?)
+                .ok()
+                .filter(|state| DeliveryState::PENDING.contains(state))
+                .ok_or(Error::Internal)?,
         });
     }
     Ok(values)
@@ -290,8 +302,10 @@ pub(super) fn next_due(
     connection: &Connection,
     provider: &ProviderId,
 ) -> Result<Option<i64>, Error> {
-    let sql =
-        format!("SELECT o.due_at_ms {SCHEDULE_FROM} ORDER BY o.due_at_ms, o.delivery_id LIMIT 1");
+    let sql = format!(
+        "SELECT o.due_at_ms {} ORDER BY o.due_at_ms, o.delivery_id LIMIT 1",
+        SCHEDULE_FROM.as_str()
+    );
     Ok(connection
         .prepare_cached(&sql)?
         .query_row([provider.as_str()], |row| row.get(0))
@@ -376,16 +390,15 @@ fn by_id(connection: &Connection, delivery: &DeliveryId) -> Result<Option<Delive
 }
 
 fn delivery_row(row: &Row<'_>) -> Result<Delivery, Error> {
-    let outcome = match text(row, 5)? {
-        "queued" => DeliveryOutcome::Queued,
-        "dispatching" => DeliveryOutcome::Dispatching,
-        "started" => DeliveryOutcome::Started(ObservedInput {
+    let outcome = match parse(text(row, 5)?)? {
+        DeliveryState::Queued => DeliveryOutcome::Queued,
+        DeliveryState::Dispatching => DeliveryOutcome::Dispatching,
+        DeliveryState::Started => DeliveryOutcome::Started(ObservedInput {
             turn_id: parse(text(row, 8)?)?,
             entry_id: parse(text(row, 9)?)?,
         }),
-        "rejected" => DeliveryOutcome::Rejected,
-        "uncertain" => DeliveryOutcome::Uncertain,
-        _ => return Err(Error::Internal),
+        DeliveryState::Rejected => DeliveryOutcome::Rejected,
+        DeliveryState::Uncertain => DeliveryOutcome::Uncertain,
     };
     let purpose = match text(row, 11)? {
         "user" => MessagePurpose::User,
@@ -528,23 +541,5 @@ pub(super) fn purpose_label(purpose: MessagePurpose) -> &'static str {
         MessagePurpose::Publication => "publication",
         MessagePurpose::ThreadFollowup => "thread_followup",
         MessagePurpose::Recovery => "recovery",
-    }
-}
-
-pub(super) fn outcome_label(outcome: &DeliveryOutcome) -> &'static str {
-    match outcome {
-        DeliveryOutcome::Queued => "queued",
-        DeliveryOutcome::Dispatching => "dispatching",
-        DeliveryOutcome::Started(_) => "started",
-        DeliveryOutcome::Rejected => "rejected",
-        DeliveryOutcome::Uncertain => "uncertain",
-    }
-}
-
-pub(super) fn recoverable_label(state: RecoverableDeliveryState) -> &'static str {
-    match state {
-        RecoverableDeliveryState::Queued => "queued",
-        RecoverableDeliveryState::Dispatching => "dispatching",
-        RecoverableDeliveryState::Uncertain => "uncertain",
     }
 }

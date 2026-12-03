@@ -5,7 +5,7 @@ use std::sync::atomic::AtomicBool;
 use reviewq_core::Error;
 use reviewq_core::providers::agents::provider::TranscriptAnchor;
 use reviewq_core::sessions::MessageBody;
-use reviewq_core::transcripts::file::records::{ReadMode, Window, read_record};
+use reviewq_core::transcripts::file::records::{ReadMode, RecordScope, Window, read_record};
 use reviewq_core::transcripts::file::{locate, position, reader};
 use reviewq_core::transcripts::{TranscriptSession, VisibleKind};
 use reviewq_protocol::ids::InputId;
@@ -75,8 +75,10 @@ pub(crate) fn claude_confirm_prompt(
         if let Ok(Some(item)) = read_record(
             &CLAUDE,
             reader::input(&source.file, offset, next, cancelled),
-            &source.session_id,
-            None,
+            RecordScope {
+                session: &source.session_id,
+                root: None,
+            },
             ReadMode::Window(Window {
                 start: 0,
                 limit: MAX_PROMPT_BYTES + 1,

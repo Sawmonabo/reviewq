@@ -11,9 +11,9 @@ use crate::retry::until_recorded;
 use crate::sessions::linking::allow_target;
 use crate::sessions::readiness::{self, ReadinessBinding, ReadinessRequirements};
 use crate::sessions::{
-    DeliveryClaim, DeliveryObservation, DeliveryReceipt, DeliveryRecoveryCursor, DeliveryWork,
-    MAX_RECOVERY_LIMIT, MessageBody, MessageReplay, RecoverableDelivery, RecoverableDeliveryState,
-    ReportRef, Sessions, SubmitMessage, lead_for_run,
+    DeliveryClaim, DeliveryObservation, DeliveryReceipt, DeliveryRecoveryCursor, DeliveryState,
+    DeliveryWork, MAX_RECOVERY_LIMIT, MessageBody, MessageReplay, RecoverableDelivery, ReportRef,
+    Sessions, SubmitMessage, lead_for_run,
 };
 use crate::{Core, Error};
 
@@ -326,7 +326,7 @@ impl Sessions<'_> {
     async fn claim_delivery(
         &self,
         delivery_id: DeliveryId,
-        expected_state: RecoverableDeliveryState,
+        expected_state: DeliveryState,
     ) -> Result<Option<DeliveryClaim>, Error> {
         self.core
             .store()

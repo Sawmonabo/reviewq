@@ -4,7 +4,7 @@ use std::io::Read;
 use std::sync::atomic::AtomicBool;
 
 use reviewq_core::Error;
-use reviewq_core::transcripts::file::records::{ReadMode, Window, read_record};
+use reviewq_core::transcripts::file::records::{ReadMode, RecordScope, Window, read_record};
 use reviewq_core::transcripts::file::{FileSource, locate, position, reader};
 use reviewq_core::transcripts::{TranscriptSession, VisibleKind};
 use reviewq_protocol::ids::InputId;
@@ -237,8 +237,10 @@ fn user_entry(
     let row = read_record(
         &CLAUDE,
         reader::input(&source.file, start, end, cancelled),
-        &source.session_id,
-        None,
+        RecordScope {
+            session: &source.session_id,
+            root: None,
+        },
         ReadMode::Window(Window {
             start: 0,
             limit: 0,

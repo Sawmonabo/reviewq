@@ -38,7 +38,6 @@ pub use snapshot::{
     ParentVersion, RefusedClosing, ReportAuthority, RevisionEvidence, SnapshotFinding,
     SnapshotGuard,
 };
-pub use stop_check::stop_check;
 pub use tool_calls::runs_called_from;
 pub use version_context::{
     Collection, ContextKey, ContextPosition, ContextRequest, FindingChange, FindingPreview,

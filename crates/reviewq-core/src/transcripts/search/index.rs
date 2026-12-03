@@ -20,7 +20,7 @@ use crate::transcripts::content::FileContentRef;
 use crate::transcripts::document::MAX_INDEX_BYTES;
 use crate::transcripts::file::documents::Documents;
 use crate::transcripts::file::reader::{self, Lines};
-use crate::transcripts::file::records::{self, ReadMode, StringSpan};
+use crate::transcripts::file::records::{self, ReadMode, RecordScope, StringSpan};
 use crate::transcripts::file::{Cancel, FileSource, json_string, position};
 use crate::transcripts::tools::stream_value;
 use crate::{Error, WeakCore};
@@ -331,8 +331,10 @@ fn index_record(
         records::read_record(
             source.format,
             &mut input,
-            &source.session_id,
-            source.root_session.as_ref(),
+            RecordScope {
+                session: &source.session_id,
+                root: source.root_session.as_ref(),
+            },
             ReadMode::Search,
         )
     } else {

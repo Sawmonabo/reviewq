@@ -14,8 +14,7 @@ use reviewq_core::providers::agents::provider::{AgentSessions, HookApproval};
 use reviewq_core::providers::agents::routes::{
     Method, Route, RouteAccess, RouteHandler, RouteRequest, reply,
 };
-use reviewq_core::providers::agents::services::AgentStore;
-use reviewq_core::reports;
+use reviewq_core::providers::agents::services::{AgentStore, ReportCallbacks};
 use reviewq_core::sessions::{HookSession, link_proven};
 use reviewq_core::{Error, Result, WeakCore};
 use reviewq_protocol::api::queue::ReviewSelection;
@@ -108,13 +107,15 @@ impl CodexRoutes {
         let thread = thread(&request.thread_id)?;
         self.reported.record(&thread);
         self.note_stop_hook().await?;
-        let checked = reports::stop_check(
-            &self.core.upgrade()?.reports(),
-            HookSession::Thread(DESCRIPTOR.provider_id()?, thread),
-            request.turn_id,
-            request.stop_hook_active,
-        )
-        .await?;
+        let checked = self
+            .core
+            .upgrade()?
+            .stop_check(
+                HookSession::Thread(DESCRIPTOR.provider_id()?, thread),
+                request.turn_id,
+                request.stop_hook_active,
+            )
+            .await?;
         reply(&checked)
     }
 
@@ -126,7 +127,7 @@ impl CodexRoutes {
         self.reported.record(&thread);
         let core = self.core.upgrade()?;
         let session = HookSession::Thread(DESCRIPTOR.provider_id()?, thread);
-        let text = reports::reminder::reminder(&core.reports(), session).await?;
+        let text = core.reminder(session).await?;
         reply(&CompactionReply {
             text: text.unwrap_or_default(),
         })

@@ -17,7 +17,7 @@ use reviewq_core::transcripts::file::locate::{self, IdentityRecord, fs_error, sa
 use reviewq_core::transcripts::file::position;
 use reviewq_core::transcripts::file::reader::Lines;
 use reviewq_core::transcripts::file::records::{
-    BodyField, BodySink, Part, Projection, Record, RowReader, Window,
+    BodyField, BodySink, Part, Projection, Record, RecordScope, RowReader, Window,
 };
 use reviewq_core::transcripts::{
     SourceAnchor, TerminalFailure, TranscriptParent, TranscriptSession, VisiblePartKind,
@@ -102,12 +102,11 @@ impl TranscriptFormat for CodexFormat {
     fn project(
         &self,
         reader: &mut RowReader<'_>,
-        session: &AgentSessionId,
-        _root_session: Option<&AgentSessionId>,
+        scope: RecordScope<'_>,
         window: Window,
         output: &mut BodySink<'_>,
     ) -> Result<Projection, Error> {
-        envelope::read_row(reader, session, window, output)
+        envelope::read_row(reader, scope.session, window, output)
     }
 
     fn body_field(&self, record: &Record, part: &Part) -> Result<BodyField, Error> {

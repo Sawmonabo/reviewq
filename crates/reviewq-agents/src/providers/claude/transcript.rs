@@ -16,7 +16,8 @@ use reviewq_core::transcripts::file::json::{ID_BYTES, NameBudget, invalid, objec
 use reviewq_core::transcripts::file::locate::{IdentityRecord, same_cwd};
 use reviewq_core::transcripts::file::reader::Lines;
 use reviewq_core::transcripts::file::records::{
-    BodyField, BodySink, Part, Projection, ReadMode, Record, RowReader, Window, read_record,
+    BodyField, BodySink, Part, Projection, ReadMode, Record, RecordScope, RowReader, Window,
+    read_record,
 };
 use reviewq_core::transcripts::tools::label;
 use reviewq_core::transcripts::{PlanTask, TranscriptParent, VisibleKind, VisiblePartKind};
@@ -113,12 +114,11 @@ impl TranscriptFormat for ClaudeFormat {
     fn project(
         &self,
         reader: &mut RowReader<'_>,
-        session: &AgentSessionId,
-        root_session: Option<&AgentSessionId>,
+        scope: RecordScope<'_>,
         window: Window,
         output: &mut BodySink<'_>,
     ) -> Result<Projection, Error> {
-        records::project(reader, session, root_session, window, output)
+        records::project(reader, scope.session, scope.root, window, output)
     }
 
     fn body_field(&self, _record: &Record, part: &Part) -> Result<BodyField, Error> {
@@ -247,8 +247,10 @@ fn tool_parent(
         if let Ok(Some(candidate)) = read_record(
             &CLAUDE,
             lines.input(start, end),
-            &source.session_id,
-            source.root_session.as_ref(),
+            RecordScope {
+                session: &source.session_id,
+                root: source.root_session.as_ref(),
+            },
             ReadMode::Window(Window {
                 start: 0,
                 limit: 0,

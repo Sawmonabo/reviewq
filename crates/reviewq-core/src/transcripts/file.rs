@@ -11,7 +11,7 @@ use reviewq_protocol::ids::InputId;
 use reviewq_protocol::tools::deadlines::LONG;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
-pub use locate::{FileSource, open, verify};
+pub use locate::{FileSource, OpenKind, open, open_root, open_under, verify};
 
 use reviewq_protocol::ids::ProviderId;
 

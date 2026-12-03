@@ -14,7 +14,7 @@ pub(crate) use batches::{
 pub(crate) use checks::{FrozenManifest, LEAD_CONTEXT_READY};
 pub use commands::{
     MonitorCommand, MonitorReceipt, MonitorReplay, MonitorRequest, OriginalMonitorRequest,
-    Selection, UpdatePreferences, project_receipt, selection,
+    Selection, project_receipt, selection,
 };
 pub(crate) use completion::{assessment_errors, edit_errors, frozen, mark_result_read};
 pub(crate) use monitors::archive_monitor;
@@ -36,6 +36,7 @@ mod completion;
 mod monitors;
 mod observations;
 mod polling;
+mod preferences;
 #[cfg(test)]
 mod tests;
 mod views;
