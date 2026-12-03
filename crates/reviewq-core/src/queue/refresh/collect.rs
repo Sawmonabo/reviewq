@@ -66,16 +66,21 @@ impl SourceObservation {
 /// Produces a complete compact scope before publishing any discovered row.
 pub(super) async fn collect(
     core: &Core,
-    gitlab: &dyn ReviewListing,
-    jira: &dyn IssueTrackerConnection,
+    listing: &dyn ReviewListing,
+    tracker: &dyn IssueTrackerConnection,
     scope: &WorkspaceScope,
     projects: Vec<ConfiguredProject>,
     attempt: RefreshAttempt,
 ) -> Result<SourceObservation, Error> {
     // A refusal from a refresh's read is named as its provider's for the stored failure.
-    let hosting_texts = git_hosting(core)?.descriptor().texts;
+    let hosting = git_hosting(core)?.descriptor();
+    let history = HistorySource {
+        listing,
+        texts: hosting.texts,
+        short_name: hosting.short_name,
+    };
     let tracker_texts = issue_tracker(core)?.descriptor().texts;
-    let by_git_hosting = |error: Error| error.refused_by(hosting_texts);
+    let by_git_hosting = |error: Error| error.refused_by(hosting.texts);
     let by_issue_tracker = |error: Error| error.refused_by(tracker_texts);
     let mut observation = SourceObservation::default();
     let mut requirements = HashMap::<&ProjectId, HashMap<TicketKey, Vec<&BoardId>>>::new();
@@ -83,7 +88,7 @@ pub(super) async fn collect(
     let mut total_memberships = 0;
     for board in scope.boards.iter().filter(|board| board.selection.enabled) {
         let board_id = &board.selection.board_id;
-        let mut issues = scoped_issues(jira, board, None)
+        let mut issues = scoped_issues(tracker, board, None)
             .await
             .map_err(by_issue_tracker)?;
         if observation.issues.len() + issues.len() > MAX_ISSUES {
@@ -100,14 +105,14 @@ pub(super) async fn collect(
             }
         }
         if board.board_type == BoardType::Scrum {
-            let sprints = active_sprints(jira, board_id)
+            let sprints = active_sprints(tracker, board_id)
                 .await
                 .map_err(by_issue_tracker)?;
             if observation.sprints.len() + sprints.len() > MAX_SPRINTS {
                 return Err(Error::PayloadTooLarge);
             }
             for sprint in sprints {
-                let members = scoped_issues(jira, board, Some(sprint.id.clone())).await;
+                let members = scoped_issues(tracker, board, Some(sprint.id.clone())).await;
                 for key in members.map_err(by_issue_tracker)?.keys() {
                     let issue = issues.get_mut(key).ok_or(Error::Conflict)?;
                     total_memberships += 1;
@@ -129,7 +134,7 @@ pub(super) async fn collect(
                 continue;
             }
             let listed = crate::queue::history::open_matches(
-                gitlab,
+                history,
                 project,
                 keys.keys().cloned().collect(),
             )
@@ -156,10 +161,7 @@ pub(super) async fn collect(
             // find it nearer current, and never holds the refresh back.
             for found in crate::queue::history::closed_matches(
                 core,
-                HistorySource {
-                    listing: gitlab,
-                    texts: hosting_texts,
-                },
+                history,
                 &project,
                 keys.keys().cloned().collect(),
                 attempt.settings_revision,
@@ -177,7 +179,7 @@ pub(super) async fn collect(
     }
     for identity in core.queue().retained_reviews(attempt).await? {
         if !observation.reviews.contains_key(&identity) {
-            match gitlab.review(identity).await {
+            match listing.review(identity).await {
                 Ok(review) => observation.owned.push(review),
                 Err(Error::NotFound) => (),
                 Err(error) => return Err(by_git_hosting(error)),
@@ -209,7 +211,7 @@ pub(super) async fn collect(
                 .map(|issue| issue.ticket.key.clone())
                 .collect::<std::collections::BTreeSet<_>>()
         } else {
-            match scoped_issues(jira, board, Some(sprint.id.clone())).await {
+            match scoped_issues(tracker, board, Some(sprint.id.clone())).await {
                 Ok(issues) => issues.into_keys().collect(),
                 Err(Error::NotFound) => {
                     observation.retired_sprints.push((sprint.board, sprint.id));
@@ -231,7 +233,7 @@ pub(super) async fn collect(
 }
 
 pub(crate) async fn scoped_issues(
-    jira: &dyn IssueTrackerConnection,
+    tracker: &dyn IssueTrackerConnection,
     board: &BoardScope,
     sprint: Option<SprintId>,
 ) -> Result<HashMap<TicketKey, ScopedIssue>, Error> {
@@ -239,7 +241,7 @@ pub(crate) async fn scoped_issues(
     let mut seen = HashSet::new();
     let mut next = None;
     for _ in 0..MAX_PAGES {
-        let page = jira
+        let page = tracker
             .issues(board.clone(), sprint.clone(), next, 100)
             .await?;
         if issues.len() + page.items.len() > MAX_ISSUES {
@@ -271,14 +273,14 @@ pub(crate) async fn scoped_issues(
 }
 
 async fn active_sprints(
-    jira: &dyn IssueTrackerConnection,
+    tracker: &dyn IssueTrackerConnection,
     board: &BoardId,
 ) -> Result<Vec<ScopedSprint>, Error> {
     let mut sprints = Vec::new();
     let mut seen = HashSet::new();
     let mut offset = 0;
     for _ in 0..MAX_PAGES {
-        let page = jira.sprints(board.clone(), offset, false).await?;
+        let page = tracker.sprints(board.clone(), offset, false).await?;
         if sprints.len() + page.items.len() > MAX_SPRINTS {
             return Err(Error::PayloadTooLarge);
         }

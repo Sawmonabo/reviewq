@@ -167,7 +167,8 @@ async fn check(core: &Core, sources: &dyn ReviewListing, work: ActionWork) -> Re
                         .await?;
                     return Ok(());
                 }
-                if let Some(prompt) = retry_prompt(&work, &evidence) {
+                let tracker = &core.tool_names()?.issue_tracker;
+                if let Some(prompt) = retry_prompt(&work, &evidence, tracker) {
                     let retry = PublicationRetry { ready, prompt };
                     return core
                         .store()
@@ -399,7 +400,7 @@ fn record_action_check(
         superseded,
         valid_head,
     );
-    // Asking the reviewer acts on the lead being absent, so it waits while the lead's Claude
+    // Asking the reviewer acts on the lead being absent, so it waits while a polled lead's
     // companion is neither live nor gone; the publication stays due and is checked again.
     if state == ActionState::NeedsInput && presence_unknown(db, &work.target)? {
         return Err(Error::Busy);
@@ -498,14 +499,19 @@ fn observe_approval(
     Ok(())
 }
 
-fn retry_prompt(work: &ActionWork, evidence: &PublicationEvidence) -> Option<MessageBody> {
+/// The retry prompt, with `tracker`, the issue tracker's name, in the operations it forbids.
+fn retry_prompt(
+    work: &ActionWork,
+    evidence: &PublicationEvidence,
+    tracker: &str,
+) -> Option<MessageBody> {
     let mut prompt = format!(
         "Continue only the publication explicitly authorized by the original ReviewQ request. \
          Action {}, requested in turn {}, user entry {}, reviewed SHA {}. \
          Read the exact original instruction. Independently verify the source head and \
          authenticated account before acting. If either changed or the exact original body \
          cannot be recovered, stop. Reconcile after the attempt. Do not repeat confirmed \
-         targets, edit existing notes, resolve threads, merge, change Jira, or perform any \
+         targets, edit existing notes, resolve threads, merge, change {tracker}, or perform any \
          additional operation.",
         work.action.id,
         work.action.turn.as_ref()?,

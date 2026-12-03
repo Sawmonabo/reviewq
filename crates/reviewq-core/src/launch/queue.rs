@@ -34,13 +34,13 @@ use crate::sessions::ObservedInput;
 pub(super) mod pending;
 mod retry;
 
-/// How many launches run at once. A Codex launch holds its slot until ReviewQ's tools
+/// How many launches run at once. An agent's launch may hold its slot until ReviewQ's tools
 /// connected in its new conversation, so ReviewQ's own launches have at most this many new
-/// MCP connections in progress at any moment, Codex's handshake retries included: below the
-/// ten brand-new IPv4 loopback connections in one instant that WSL was measured to accept,
-/// with two left for sessions already running. A Claude launch shares the line because each
-/// starts a `claude --bg` process that must acknowledge within ten seconds, a bound that
-/// dozens of processes starting together on one machine could break.
+/// MCP connections in progress at any moment, the agent's handshake retries included: below
+/// the ten brand-new IPv4 loopback connections in one instant that WSL was measured to accept,
+/// with two left for sessions already running. An agent's launch may instead start the agent's
+/// program in the background, which must acknowledge within ten seconds, a bound that dozens
+/// of processes starting together on one machine could break, so it shares the line too.
 pub(in crate::launch) const SLOTS: usize = 8;
 
 /// How many launches that ended unsaved are remembered.
@@ -97,7 +97,7 @@ pub(super) trait LaunchStore: Send + Sync {
         locator: LaunchLocator,
     ) -> BoxFuture<'_, Result<(), Error>>;
 
-    fn record_launch_native(
+    fn record_launch_session(
         &self,
         actor: Actor,
         id: DeliveryId,
@@ -135,7 +135,7 @@ pub(super) trait LaunchStore: Send + Sync {
         state: LaunchOutcome,
     ) -> BoxFuture<'_, Result<Snapshot<LaunchReceipt>, Error>>;
 
-    /// Removes a pending attempt the host never started, which holds no native ID, so the
+    /// Removes a pending attempt the host never started, which holds no agent session ID, so the
     /// same submission can be admitted again: false, leaving it as it is, for any other.
     fn withdraw_launch(&self, id: DeliveryId) -> BoxFuture<'_, Result<bool, Error>>;
 

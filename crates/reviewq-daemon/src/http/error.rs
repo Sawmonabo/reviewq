@@ -105,7 +105,7 @@ pub(super) fn failure(error: Error) -> (StatusCode, Failure) {
 }
 
 /// The `Retry-After` header for a reply that fails with `error`: whole seconds, rounded up,
-/// when GitLab or Jira named how long ReviewQ must wait.
+/// when the Git host or the issue tracker named how long ReviewQ must wait.
 pub(super) fn retry_after(error: &Error) -> Option<HeaderValue> {
     let wait = error.retry_after()?;
     let seconds = wait.as_secs() + u64::from(wait.subsec_nanos() > 0);

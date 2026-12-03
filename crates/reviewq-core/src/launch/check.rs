@@ -180,7 +180,8 @@ async fn prove(
         .value;
     let Some(target) = selected.lead().filter(|target| {
         Some(target.session_key()) == value.session.as_ref()
-            && Some(target.binding().identity().agent_session_id()) == value.native.as_ref()
+            && Some(target.binding().identity().agent_session_id())
+                == value.agent_session_id.as_ref()
     }) else {
         return Ok(receipt);
     };
@@ -289,7 +290,7 @@ mod tests {
     /// the count over.
     #[tokio::test(start_paused = true)]
     async fn never_started_needs_two_turnless_reads_the_longest_wait_apart() {
-        let profile = AbsolutePath::from_canonical("/codex".into()).unwrap();
+        let home = AbsolutePath::from_canonical("/agent".into()).unwrap();
         let lead = LeadTarget::new(
             SessionTarget::new(
                 "review".parse().unwrap(),
@@ -299,10 +300,10 @@ mod tests {
             AgentBinding::new(
                 AgentIdentity::new(
                     "agent".parse().unwrap(),
-                    profile.clone(),
+                    home.clone(),
                     "thread".parse().unwrap(),
                 ),
-                profile,
+                home,
             ),
         );
         let id: DeliveryId = "11111111-1111-4111-8111-111111111111".parse().unwrap();

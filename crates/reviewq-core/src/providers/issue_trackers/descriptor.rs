@@ -6,10 +6,10 @@ use crate::providers::connections::SettingsField;
 /// An issue tracker provider's declared values.
 #[derive(Debug)]
 pub struct IssueTrackerDescriptor {
-    /// The provider's ID, unique across every kind of provider, such as `jira`.
+    /// The provider's ID, unique across every kind of provider.
     pub id: &'static str,
     pub name: &'static str,
-    /// The name core texts and short labels use, as in "Test Jira".
+    /// The name core texts and short labels use, as in "Test {short_name}".
     pub short_name: &'static str,
     pub summary: &'static str,
     /// The logo, as SVG text.

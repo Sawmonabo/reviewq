@@ -84,7 +84,7 @@ impl LaunchStore for Store {
                     state: LaunchState::Confirmed,
                     run: None,
                     session: None,
-                    native: None,
+                    agent_session_id: None,
                     job: None,
                     locator: None,
                     agent_home: None,
@@ -122,7 +122,7 @@ impl LaunchStore for Store {
         unreachable!()
     }
 
-    fn record_launch_native(
+    fn record_launch_session(
         &self,
         _: Actor,
         _: DeliveryId,
@@ -357,7 +357,7 @@ async fn launches_beyond_the_slots_start_when_one_frees() {
     );
 }
 
-/// Many launches of one host waiting out one GitLab outage cost one try per wait, the wait
+/// Many launches of one host waiting out one Git host outage cost one try per wait, the wait
 /// doubling, and all run once each when it clears. One withdrawn while it waits never runs,
 /// leaves the saved line, and a later start of the same submission is refused. Then one
 /// launch that keeps failing by itself, as for its own merge request, holds each other launch
@@ -496,13 +496,13 @@ fn a_saved_line_survives_a_restart() {
                         "INSERT INTO settings_projects VALUES('https://git.example',1);
                          INSERT INTO reviews(review_id,origin,project_id,iid,project_path,title,head_sha,state,updated_at_ms)
                            VALUES('review','https://git.example',1,7,'billing/api','Retries',printf('%040d',0),'open',0);
-                         INSERT INTO runs VALUES('run','review','codex:lead',0);
+                         INSERT INTO runs VALUES('run','review','agent:lead',0);
                          INSERT INTO sessions(session_key,run_id,provider,agent_home,agent_id,cwd,state,
                            delivery,reports_presence,run_activity_holds_messages)
-                           VALUES('codex:lead','run','codex',CAST('/codex' AS BLOB),'lead',CAST('/work' AS BLOB),'idle',
+                           VALUES('agent:lead','run','agent',CAST('/agent' AS BLOB),'lead',CAST('/work' AS BLOB),'idle',
                            'direct',0,1);",
                     )?;
-                    // A claim made with a slot: one that never reached Codex, and one whose
+                    // A claim made with a slot: one that never reached the agent, and one whose
                     // run was registered, so its first turn may have been sent.
                     for (id, submission, run) in [
                         ("00000000-0000-4000-8000-0000000000a1", IN_LINE, None),
@@ -512,7 +512,7 @@ fn a_saved_line_survives_a_restart() {
                             "INSERT INTO launch_attempts(id,actor,submission_id,review_id,request_digest,
                                settings_revision,source_sha,provider,needs_turn,checkout,common_dir,
                                invocation,run_id,agent_id,agent_home,state,created_at_ms,updated_at_ms)
-                             VALUES(?1,?2,?3,'review',?4,1,printf('%040d',0),'codex',1,x'00',x'00',
+                             VALUES(?1,?2,?3,'review',?4,1,printf('%040d',0),'agent',1,x'00',x'00',
                                '{\"kind\":\"custom\",\"prompt\":\"p\"}',?5,?6,?7,'pending',1,1)",
                             params![
                                 id,
@@ -521,7 +521,7 @@ fn a_saved_line_survives_a_restart() {
                                 [1_u8; 32].as_slice(),
                                 run,
                                 run.map(|_| "lead"),
-                                run.map(|_| b"/codex".as_slice()),
+                                run.map(|_| b"/agent".as_slice()),
                             ],
                         )?;
                     }
@@ -602,12 +602,12 @@ fn request(input: &LaunchInput, n: usize) -> LaunchRequest {
     }
 }
 
-/// A launch of one Codex review.
+/// A launch of one review by the agent.
 fn input() -> LaunchInput {
     let checkout = AbsolutePath::from_canonical("/checkout".into()).unwrap();
     let source = ReviewSource {
         identity: MrIdentity::new(
-            GitHostingOrigin::from_canonical("https://gitlab.example.com").unwrap(),
+            GitHostingOrigin::from_canonical("https://host.example.com").unwrap(),
             ProjectId::new("1").unwrap(),
             MergeRequestIid::new("1").unwrap(),
         ),
@@ -636,10 +636,10 @@ fn input() -> LaunchInput {
         },
         context: None,
         rules: Arc::new(Rules::new(&ToolNames {
-            git_hosting: "GitLab".into(),
-            issue_tracker: "Jira".into(),
-            answers_by_tool: "Codex".into(),
-            answers_elsewhere: "Claude".into(),
+            git_hosting: "Host".into(),
+            issue_tracker: "Tracker".into(),
+            answers_by_tool: "Agent".into(),
+            answers_elsewhere: "Other agent".into(),
             note_id: IdForm {
                 pattern: "[1-9][0-9]{0,18}",
                 example: "123456",

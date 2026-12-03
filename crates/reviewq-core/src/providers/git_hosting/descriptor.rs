@@ -8,10 +8,10 @@ use crate::providers::connections::SettingsField;
 /// A Git hosting provider's declared values.
 #[derive(Debug)]
 pub struct GitHostingDescriptor {
-    /// The provider's ID, unique across every kind of provider, such as `gitlab`.
+    /// The provider's ID, unique across every kind of provider.
     pub id: &'static str,
     pub name: &'static str,
-    /// The name core texts use for the kind, as in "Test GitLab".
+    /// The name core texts use for the kind, as in "Test {short_name}".
     pub short_name: &'static str,
     pub summary: &'static str,
     /// The logo, as SVG text.

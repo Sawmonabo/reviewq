@@ -411,11 +411,11 @@ pub async fn refresh_queue(
             .map(|connection| connection.reviews.as_ref())
             .ok_or(Error::Unavailable)?;
         match context.tickets {
-            Some(jira) => {
+            Some(tracker) => {
                 collect::collect(
                     core,
                     reader,
-                    jira.as_ref(),
+                    tracker.as_ref(),
                     &context.scope,
                     workspace.projects,
                     attempt,

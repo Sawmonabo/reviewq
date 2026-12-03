@@ -82,11 +82,11 @@ macro_rules! provider_id {
 }
 
 provider_id!(
-    /// A positive GitLab project identity.
+    /// A positive project identity on the Git host.
     ProjectId
 );
 provider_id!(
-    /// A positive merge request IID within its GitLab project.
+    /// A positive merge request IID within its project on the Git host.
     MergeRequestIid
 );
 provider_id!(

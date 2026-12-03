@@ -16,7 +16,7 @@ CREATE TABLE launch_attempts (
     requested_effort TEXT,
     invocation TEXT NOT NULL CHECK (json_valid(invocation) AND length(CAST(invocation AS BLOB)) <= 153600),
     -- Where the agent's own launch can be found again, as the agent saves it before it starts:
-    -- for Claude Code, its home, the session name and the job.
+    -- for an agent that saves one, its home, the session name and the job.
     agent_locator TEXT CHECK (agent_locator IS NULL OR json_valid(agent_locator)),
     observed_model TEXT,
     observed_effort TEXT,

@@ -53,14 +53,14 @@ impl Actor {
         match &self.scope {
             ActorScope::LocalOperator => digest.update(b"operator"),
             ActorScope::Agent => digest.update(b"agent"),
-            ActorScope::AgentSession(native) => {
+            ActorScope::AgentSession(identity) => {
                 digest.update(b"native");
-                update_framed(&mut digest, native.provider().as_str().as_bytes());
+                update_framed(&mut digest, identity.provider().as_str().as_bytes());
                 update_framed(
                     &mut digest,
-                    native.agent_home().as_path().as_os_str().as_bytes(),
+                    identity.agent_home().as_path().as_os_str().as_bytes(),
                 );
-                update_framed(&mut digest, native.agent_session_id().as_str().as_bytes());
+                update_framed(&mut digest, identity.agent_session_id().as_str().as_bytes());
             }
         }
         digest.finalize().into()
@@ -75,6 +75,6 @@ pub enum ActorScope {
     /// An agent host's tools, admitted by the installation's one agent key. It reaches the
     /// reviews of every configured project, never a retained review of one that is not.
     Agent,
-    /// One exact provider, profile and agent session proved by the host adapter.
+    /// One exact provider, agent home and agent session proved by the host adapter.
     AgentSession(AgentIdentity),
 }

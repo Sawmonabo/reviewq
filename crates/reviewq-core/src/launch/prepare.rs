@@ -183,7 +183,7 @@ impl Preparer {
         Self { core: core.clone() }
     }
 
-    /// Reads what the launch of `review` on `provider` needs. With no GitLab token saved it
+    /// Reads what the launch of `review` on `provider` needs. With no Git host token saved it
     /// is `NotConnected`, and with an agent without its program `PreconditionFailed`, which
     /// no wait changes.
     pub(super) async fn load(
@@ -253,7 +253,7 @@ impl Preparer {
         }
         let launcher = agent.launcher();
         // The checkout is read with Git, ReviewQ's own work, and its remote checked against
-        // GitLab.
+        // the Git host.
         reader
             .verify_launch_checkout(project, checkout.clone())
             .await

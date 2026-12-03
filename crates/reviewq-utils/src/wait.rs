@@ -3,13 +3,14 @@
 //! refuses a call. A caller with a deadline of its own, such as an MCP tool call, is cut by that
 //! deadline first. The helpers here bound a wait by a deadline the caller gives. A wait whose
 //! every holder ahead ends by bounds of its own may instead have no deadline, so nothing is
-//! refused for waiting behind others: a launch's wait for its slot, a GitLab or Jira request's
-//! wait for its permit, a Codex catalogue read's wait for its place in the connection's queue,
-//! and a Codex launch's wait for its place among the conversations loading. The bound is on
-//! waiting only: work a call has started runs under its own bounds. A call that waits more
-//! than once before its work takes one deadline and spends it across those waits; a call that
-//! also waits between pieces of work spends one `Budget`, which counts only the time it waits.
-//! Either way all its waits together last at most the limit the caller chose.
+//! refused for waiting behind others: a launch's wait for its slot, a Git host's or issue
+//! tracker's request's wait for its permit, an agent's catalogue read's wait for its place in
+//! the connection's queue, and an agent's launch's wait for its place among the conversations
+//! loading. The bound is on waiting only: work a call has started runs under its own bounds. A
+//! call that waits more than once before its work takes one deadline and spends it across those
+//! waits; a call that also waits between pieces of work spends one `Budget`, which counts only
+//! the time it waits. Either way all its waits together last at most the limit the caller
+//! chose.
 
 use std::future::{Future, poll_fn};
 use std::pin::{Pin, pin};

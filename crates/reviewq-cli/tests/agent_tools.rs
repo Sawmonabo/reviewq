@@ -1,5 +1,5 @@
 //! The agent tools' two doors on a running validation service: `/mcp` admits the agent key
-//! the service created and no other, and the Claude bridge's management call reaches a
+//! the service created and no other, and the agent's bridge's management call reaches a
 //! handler from a session that links no review.
 
 use std::os::unix::fs::PermissionsExt;
@@ -129,7 +129,7 @@ async fn the_agent_tools_answer_on_both_doors() {
     );
     assert_eq!(refused, reqwest::StatusCode::UNAUTHORIZED);
 
-    // A Claude session that links no review, and carries no companion proof, still searches.
+    // An agent session that links no review, and carries no companion proof, still searches.
     let session = "0e7b1c58-8f3e-4c55-9a51-3f6c2f0b6a11";
     let call = br#"{"tool":"search_reviews","callId":"toolu_01","input":{"filter":"all"}}"#;
     let (answered, reply) = internal(&data_dir, &[bridge_command(), "manage", session], call).await;

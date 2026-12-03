@@ -479,7 +479,7 @@ impl Core {
 /// line already, which it then joins. It is saved in line before it waits there. The launch
 /// is prepared only once it has a slot, just before it is claimed, so the MR, checkout and
 /// catalogue it is checked against are current however long it waited, and no more launches
-/// read GitLab and the host at once than there are slots.
+/// read the Git host and the agent's host at once than there are slots.
 async fn execute(core: &Core, actor: Actor, command: LaunchCommand) -> Result<Started, Error> {
     let LaunchCommand {
         review,

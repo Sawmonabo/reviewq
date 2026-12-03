@@ -65,7 +65,7 @@ impl LaunchProgress {
         job: Option<String>,
     ) -> Result<(), Error> {
         self.store
-            .record_launch_native(self.actor.clone(), self.id.clone(), proof, job, None)
+            .record_launch_session(self.actor.clone(), self.id.clone(), proof, job, None)
             .await
     }
 
@@ -135,7 +135,7 @@ async fn record(
         LaunchOutcome::NotStarted if store.withdraw_launch(id.clone()).await? => {
             return Ok(None);
         }
-        // An attempt that holds a native ID may have started after all.
+        // An attempt that holds an agent session ID may have started after all.
         LaunchOutcome::NotStarted => LaunchOutcome::Uncertain,
         result => result,
     };

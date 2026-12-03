@@ -9,14 +9,14 @@ use tokio::time::MissedTickBehavior;
 
 /// Until shutdown, two ticks. First, and then every `WATCH_TICK` in a task of its own, so a
 /// slow or blocking step of the other tick never delays it, the store reads its companion
-/// watch and stores each Claude companion that went silent, or whose host process is proven
+/// watch and stores each agent's companion that went silent, or whose host process is proven
 /// dead, as ended; so a session that died while ReviewQ was stopped is gone before the first
 /// settle. Every 10 seconds: reads agent attention, settles the runs whose report is due,
 /// which it also does once on start, then polls the configured sources and runs the due
 /// follow-ups, recoveries and publications. With `settle_only`, as in validation, the second
 /// tick only settles, which reads stored state alone and asks no provider. A step's error
 /// skips that step for the tick, as a settle error does. Every step that reads whether a
-/// Claude session is live or gone asks the store's one companion watch.
+/// polled session is live or gone asks the store's one companion watch.
 pub(super) async fn run(store: Arc<Core>, settle_only: bool, shutdown: watch::Receiver<bool>) {
     let _ = store.sessions().end_presences().await;
     // Dropping the set aborts the watch, so it ends with this task.

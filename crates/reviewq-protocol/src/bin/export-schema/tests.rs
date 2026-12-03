@@ -38,7 +38,7 @@ fn every_schema_override_accepts_its_own_json() {
     let ids = [
         reads(&ReviewId::new("review-1").unwrap()),
         reads(&RunId::new("run 1").unwrap()),
-        reads(&SessionKey::new("claude:session").unwrap()),
+        reads(&SessionKey::new("agent:session").unwrap()),
         reads(&AgentSessionId::new("thread-1").unwrap()),
         reads(&SubmissionId::new("5f0c1e9a-7f3e-4c55-9a1d-0e1f2a3b4c5d").unwrap()),
         reads(&ActionId::new("action-1").unwrap()),

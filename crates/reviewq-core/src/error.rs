@@ -62,7 +62,7 @@ pub enum Error {
     /// alone as the tool's text.
     #[error("{0}")]
     Unanswered(&'static str),
-    /// Also stands for what lasts, such as no GitLab connection, no browser to draw with, or
+    /// Also stands for what lasts, such as no Git host connection, no browser to draw with, or
     /// a host that lacks the feature, so it promises nothing about later.
     #[error("ReviewQ could not complete this request.")]
     Unavailable,
@@ -244,8 +244,8 @@ pub type Result<T, E = Error> = std::result::Result<T, E>;
 /// A provider's problem. The provider writes the sentence, so core names no provider.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ProviderProblem {
-    /// The provider's stored name, such as `gitlab`, so a stored failure can be shown in
-    /// that provider's words later.
+    /// The provider's stored name, its ID, so a stored failure can be shown in that
+    /// provider's words later.
     pub provider: &'static str,
     pub kind: ProblemKind,
     pub message: Cow<'static, str>,

@@ -236,7 +236,7 @@ pub(in crate::launch) fn cancelled(
 }
 
 /// Every saved launch, earliest first, with the actor that saved it. Only the operator and
-/// the agent can save one (`authorize` refuses a native session), and recovery removes any
+/// the agent can save one (`authorize` refuses an agent session), and recovery removes any
 /// other.
 pub(in crate::launch) async fn list(store: &Core) -> Result<Vec<QueuedLaunch>, Error> {
     store

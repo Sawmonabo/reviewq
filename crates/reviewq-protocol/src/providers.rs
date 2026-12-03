@@ -21,9 +21,9 @@ pub struct ProviderLists {
 #[serde(rename_all = "camelCase")]
 pub struct AgentProviderInfo {
     pub id: ProviderId,
-    /// The display name, such as `Claude Code`.
+    /// The display name, the agent's full name.
     pub name: String,
-    /// The short name, such as `Claude`.
+    /// The short name, which sentences use for the agent.
     pub short_name: String,
     pub mark: Mark,
     /// How a person types ReviewQ's command in the agent, such as `/reviewq`.

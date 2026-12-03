@@ -1,4 +1,4 @@
-//! A ticket lookup against a GitLab and a stored history held in memory: the two misses the
+//! A ticket lookup against a Git host and a stored history held in memory: the two misses the
 //! lookup once made silently.
 
 use std::collections::BTreeMap;
@@ -22,7 +22,7 @@ use crate::providers::git_hosting::provider::{
 use crate::providers::git_hosting::reviews::{ConfiguredProject, ReviewSource};
 use crate::providers::git_hosting::update_seek::UpdateSeek;
 use crate::providers::git_hosting::{GitHostingOrigin, MrIdentity};
-use crate::queue::history::{HistoryPage, HistoryStart, ProjectHistoryStore};
+use crate::queue::history::{HistoryPage, HistorySource, HistoryStart, ProjectHistoryStore};
 use crate::queue::refresh::MatchedReview;
 use crate::settings::workspace::CheckoutBinding;
 
@@ -34,10 +34,10 @@ static TEXTS: ProviderTexts = ProviderTexts {
 const KEY: &str = "RQ-41";
 /// The watermark the stored history had before the lookup.
 const STORED: i64 = 1_700_000_000_000;
-/// GitLab's clock when it answers the open pass's first read.
+/// The Git host's clock when it answers the open pass's first read.
 const NOW: i64 = STORED + 10_000;
 
-/// One merge request as GitLab holds it now.
+/// One merge request as the Git host holds it now.
 #[derive(Clone)]
 struct Held {
     iid: u64,
@@ -71,16 +71,16 @@ impl Held {
     }
 }
 
-/// GitLab with `held` merge requests, and an open pass that lists only `listed` of them, as
-/// when one moves between GitLab's lists while they are read. `later` replaces the merge
-/// request of its IID once the open pass has read what changed.
-struct GitLab {
+/// The Git host with `held` merge requests, and an open pass that lists only `listed` of them,
+/// as when one moves between the Git host's lists while they are read. `later` replaces the
+/// merge request of its IID once the open pass has read what changed.
+struct Host {
     held: Mutex<Vec<Held>>,
     listed: Vec<u64>,
     later: Mutex<Option<Held>>,
 }
 
-impl GitLab {
+impl Host {
     fn new(held: Vec<Held>, listed: Vec<u64>, later: Option<Held>) -> Self {
         Self {
             held: Mutex::new(held),
@@ -90,7 +90,16 @@ impl GitLab {
     }
 
     fn held(&self) -> std::sync::MutexGuard<'_, Vec<Held>> {
-        self.held.lock().expect("GitLab")
+        self.held.lock().expect("the host")
+    }
+
+    /// This host as a lookup reads it, with the sentences held in memory.
+    fn source(&self) -> HistorySource<'_> {
+        HistorySource {
+            listing: self,
+            texts: &TEXTS,
+            short_name: "Host",
+        }
     }
 }
 
@@ -166,7 +175,7 @@ impl ProjectHistoryStore for Store {
     }
 }
 
-impl ReviewListing for GitLab {
+impl ReviewListing for Host {
     fn ticket_reviews(
         &self,
         _: ConfiguredProject,
@@ -202,7 +211,7 @@ impl ReviewListing for GitLab {
             .collect();
         changed.sort_by_key(|held| held.updated_at_ms);
         assert_eq!(seek.skip(), 0, "a short list fits one page");
-        if let Some(later) = self.later.lock().expect("GitLab").take() {
+        if let Some(later) = self.later.lock().expect("the host").take() {
             held.retain(|held| held.iid != later.iid);
             held.push(later);
         }
@@ -316,7 +325,7 @@ impl ReviewListing for GitLab {
 
 fn project() -> ConfiguredProject {
     ConfiguredProject {
-        origin: GitHostingOrigin::from_canonical("https://gitlab.example.com").expect("an origin"),
+        origin: GitHostingOrigin::from_canonical("https://host.example.com").expect("an origin"),
         project_id: ProjectId::new("11").expect("a project ID"),
     }
 }
@@ -340,12 +349,12 @@ fn found(resolution: ReviewResolution) -> u64 {
     }
 }
 
-/// GitLab began to merge !7 between the reads of its open and merging lists, so the open pass
-/// listed only !3. Both name the ticket: the answer is both, not !3 alone. No history is stored,
-/// and an open match answers without one.
+/// The Git host began to merge !7 between the reads of its open and merging lists, so the open
+/// pass listed only !3. Both name the ticket: the answer is both, not !3 alone. No history is
+/// stored, and an open match answers without one.
 #[tokio::test]
 async fn an_open_merge_request_the_lists_moved_is_still_found() {
-    let gitlab = GitLab::new(
+    let host = Host::new(
         vec![
             Held {
                 iid: 3,
@@ -366,7 +375,7 @@ async fn an_open_merge_request_the_lists_moved_is_still_found() {
         None,
     );
     let store = Store::default();
-    let resolved = resolve_ticket(&store, &gitlab, &TEXTS, vec![project()], key())
+    let resolved = resolve_ticket(&store, host.source(), vec![project()], key())
         .await
         .expect("an answer");
     let ReviewResolution::Ambiguous(urls) = resolved else {
@@ -375,19 +384,19 @@ async fn an_open_merge_request_the_lists_moved_is_still_found() {
     assert_eq!(
         urls,
         [
-            "https://gitlab.example.com/acme/billing/-/merge_requests/7",
-            "https://gitlab.example.com/acme/billing/-/merge_requests/3",
+            "https://host.example.com/acme/billing/-/merge_requests/7",
+            "https://host.example.com/acme/billing/-/merge_requests/3",
         ]
     );
     assert_eq!(store.0.lock().expect("the store").0, None);
 }
 
 /// No history is stored yet, and the merged !5 names the ticket in its source branch alone,
-/// which GitLab's own search does not read. The lookup scans the history, saves it and
+/// which the Git host's own search does not read. The lookup scans the history, saves it and
 /// answers !5; asking again finds it in the stored history.
 #[tokio::test]
 async fn a_merge_request_named_only_in_its_branch_is_found_without_stored_history() {
-    let gitlab = GitLab::new(
+    let host = Host::new(
         vec![
             Held {
                 iid: 5,
@@ -409,20 +418,20 @@ async fn a_merge_request_named_only_in_its_branch_is_found_without_stored_histor
     );
     let store = Store::default();
     for _ in 0..2 {
-        let resolved = resolve_ticket(&store, &gitlab, &TEXTS, vec![project()], key())
+        let resolved = resolve_ticket(&store, host.source(), vec![project()], key())
             .await
             .expect("an answer");
         assert_eq!(found(resolved), 5);
     }
     let stored = store.0.lock().expect("the store");
     // The scan counts as seen only what changed a minute before the newest update its one page
-    // held, as GitLab made the page at a clock past that update.
+    // held, as the Git host made the page at a clock past that update.
     assert_eq!(stored.0, Some(STORED - 60_000));
     assert_eq!(stored.1.keys().copied().collect::<Vec<_>>(), [5]);
 }
 
-/// The stored history holds !8 as closed, and GitLab reopens it after the open pass has read
-/// it closed. Bringing the history up to date removes the closed !8, so the closed pass would
+/// The stored history holds !8 as closed, and the Git host reopens it after the open pass has
+/// read it closed. Bringing the history up to date removes the closed !8, so the closed pass would
 /// find nothing; the lookup answers the reopened !8 instead.
 #[tokio::test]
 async fn a_merge_request_reopened_after_the_open_pass_is_found() {
@@ -438,14 +447,14 @@ async fn a_merge_request_reopened_after_the_open_pass_is_found() {
         updated_at_ms: STORED + 8_000,
         ..closed.clone()
     };
-    let gitlab = GitLab::new(vec![closed], Vec::new(), Some(reopened));
+    let host = Host::new(vec![closed], Vec::new(), Some(reopened));
     let store = Store::default();
     {
         let mut stored = store.0.lock().expect("the store");
         stored.0 = Some(STORED);
         stored.1.insert(8, STORED - 1_000);
     }
-    let resolved = resolve_ticket(&store, &gitlab, &TEXTS, vec![project()], key())
+    let resolved = resolve_ticket(&store, host.source(), vec![project()], key())
         .await
         .expect("an answer");
     assert_eq!(found(resolved), 8);

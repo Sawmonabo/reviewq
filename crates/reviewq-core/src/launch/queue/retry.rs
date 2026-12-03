@@ -291,7 +291,7 @@ where
 }
 
 /// One try of the launch holding `slot`: prepared, claimed, and started on its host. Once it
-/// is claimed it got past every step that waits on GitLab or ReviewQ, so a breaker open for
+/// is claimed it got past every step that waits on the Git host or ReviewQ, so a breaker open for
 /// either closes then, rather than after the host's start, which can take a while.
 async fn try_once<F>(
     slot: OwnedSemaphorePermit,
@@ -323,7 +323,7 @@ where
                 on: WaitCause::ReviewQ,
             })
         })?;
-    // Claimed, it got past GitLab and ReviewQ, but not the host.
+    // Claimed, it got past the Git host and ReviewQ, but not the agent's host.
     if !matches!(breaker.cause(), Some(WaitCause::Provider(host)) if host == launch.provider) {
         breaker.passed(probe.take());
     }

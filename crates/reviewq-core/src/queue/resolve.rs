@@ -33,7 +33,7 @@ const MAX_CANDIDATES: usize = 20;
 /// only when this lookup saved some.
 const LOOKUP_TIME: Duration = Duration::from_secs(20);
 
-/// As many reads as a lookup runs at once, of projects or of candidates: as many as GitLab
+/// As many reads as a lookup runs at once, of projects or of candidates: as many as Git host
 /// requests ReviewQ sends at a time, so the requests are always busy while one read waits on
 /// its answer, and more would only wait for them.
 const AT_ONCE: usize = 4;
@@ -106,8 +106,13 @@ pub async fn resolve_review(
 ) -> Result<ReviewResolution, Error> {
     match source.named(&target)? {
         ReviewTarget::Ticket(key) => {
-            let texts = git_hosting(core)?.descriptor().texts;
-            resolve_ticket(core, source, texts, projects, key).await
+            let host = git_hosting(core)?.descriptor();
+            let source = HistorySource {
+                listing: source,
+                texts: host.texts,
+                short_name: host.short_name,
+            };
+            resolve_ticket(core, source, projects, key).await
         }
         ReviewTarget::MergeRequest(address) => {
             let review = match core.queue().known_review(address.clone()).await? {
@@ -139,16 +144,16 @@ pub fn session(
 
 /// The ticket's one open merge request in `projects`, or its one closed or merged one when
 /// none is open. Several matches come back as their URLs, most recently updated first.
-/// `texts` are the Git hosting provider's sentences.
+/// `source` holds the Git hosting provider's sentences.
 async fn resolve_ticket(
     store: &(impl ProjectHistoryStore + ?Sized),
-    source: &dyn ReviewListing,
-    texts: &'static ProviderTexts,
+    source: HistorySource<'_>,
     projects: Vec<ConfiguredProject>,
     key: TicketKey,
 ) -> Result<ReviewResolution, Error> {
+    let texts = source.texts;
     let saved = AtomicBool::new(false);
-    let lookup = find(store, source, texts, projects, &key, &saved);
+    let lookup = find(store, source, projects, &key, &saved);
     let mut found = match timeout(LOOKUP_TIME, lookup).await {
         Ok(found) => found.map_err(|error| retryable(texts, error))?,
         Err(_) if saved.load(Ordering::Relaxed) => {
@@ -178,15 +183,14 @@ async fn resolve_ticket(
 }
 
 /// The open merge requests that name `key`, or else the closed and merged ones. The open pass
-/// needs no stored history, so an open match answers at once. GitLab's own search reads titles
-/// and descriptions only, so the closed ones come from the history the queue refresh stores,
-/// brought up to date first: a merge request that names the ticket in its source branch alone
-/// is found too. Projects and candidates are read [`AT_ONCE`] at a time and answer in their
-/// order. `saved` is set once a project's history is saved with more still to read.
+/// needs no stored history, so an open match answers at once. The Git host's own search reads
+/// titles and descriptions only, so the closed ones come from the history the queue refresh
+/// stores, brought up to date first: a merge request that names the ticket in its source branch
+/// alone is found too. Projects and candidates are read [`AT_ONCE`] at a time and answer in
+/// their order. `saved` is set once a project's history is saved with more still to read.
 async fn find(
     store: &(impl ProjectHistoryStore + ?Sized),
-    source: &dyn ReviewListing,
-    texts: &'static ProviderTexts,
+    source: HistorySource<'_>,
     projects: Vec<ConfiguredProject>,
     key: &TicketKey,
     saved: &AtomicBool,
@@ -210,7 +214,7 @@ async fn find(
     }
     let passes: Vec<_> = projects
         .iter()
-        .map(|project| stored_matches(store, source, texts, project, key, saved))
+        .map(|project| stored_matches(store, source, project, key, saved))
         .collect();
     let mut passes = stream::iter(passes).buffered(AT_ONCE).enumerate();
     let mut found = Vec::new();
@@ -220,8 +224,8 @@ async fn find(
         found.extend(caught);
         stored.extend(candidates.into_iter().map(|candidate| (index, candidate)));
     }
-    // Each candidate is one read at GitLab, so they are confirmed a batch at a time from the
-    // newest in every project, and no further once the answer has all it lists. Each is
+    // Each candidate is one read at the Git host, so they are confirmed a batch at a time from
+    // the newest in every project, and no further once the answer has all it lists. Each is
     // checked on its own, so the reads of one batch fill the requests whatever projects they
     // are of.
     stored.sort_by_key(|(_, candidate)| Reverse(candidate.updated_at_ms));
@@ -232,7 +236,9 @@ async fn find(
         let checks: Vec<_> = batch
             .iter()
             .map(|(index, candidate)| {
-                source.verify_history_candidates(projects[*index].clone(), vec![candidate.clone()])
+                source
+                    .listing
+                    .verify_history_candidates(projects[*index].clone(), vec![candidate.clone()])
             })
             .collect();
         let mut checks = stream::iter(checks).buffered(AT_ONCE);
@@ -254,18 +260,15 @@ async fn find(
 /// read them open, and the stored closed ones naming it that the scan did not read open.
 async fn stored_matches(
     store: &(impl ProjectHistoryStore + ?Sized),
-    source: &dyn ReviewListing,
-    texts: &'static ProviderTexts,
+    source: HistorySource<'_>,
     project: &ConfiguredProject,
     key: &TicketKey,
     saved: &AtomicBool,
 ) -> Result<(Vec<ReviewSource>, Vec<HistoryCandidate>), Error> {
+    let texts = source.texts;
     let caught = catch_up(
         store,
-        HistorySource {
-            listing: source,
-            texts,
-        },
+        source,
         project,
         None,
         slice::from_ref(key),
@@ -291,9 +294,9 @@ async fn stored_matches(
     ))
 }
 
-/// GitLab's list can move while a lookup reads it, and the stored history can be cleared while
-/// a lookup saves to it. Asking again answers, so the lookup reports that it has not finished
-/// rather than a conflict with the caller.
+/// The Git host's list can move while a lookup reads it, and the stored history can be cleared
+/// while a lookup saves to it. Asking again answers, so the lookup reports that it has not
+/// finished rather than a conflict with the caller.
 fn retryable(texts: &'static ProviderTexts, error: Error) -> Error {
     match error {
         Error::Conflict => Error::Provider(texts.problem(ProblemKind::Unfinished, None)),

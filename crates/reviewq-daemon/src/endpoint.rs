@@ -168,10 +168,10 @@ impl ControlEndpoint {
     pub fn bridge_address(&self) -> SocketAddr {
         self.bridge_address
     }
-    /// The MCP address ReviewQ's Codex plugin gets, `http://localhost:<port>/mcp`, decided only
-    /// here. Proxy settings commonly leave `localhost` direct, as they do `127.0.0.1`, and both
-    /// loopback listeners share the port. Codex uses what the machine's `localhost` resolves
-    /// to, IPv4 alone where the hosts file names only `127.0.0.1`.
+    /// The MCP address an agent's ReviewQ plugin gets, `http://localhost:<port>/mcp`, decided
+    /// only here. Proxy settings commonly leave `localhost` direct, as they do `127.0.0.1`, and
+    /// both loopback listeners share the port. The agent's program uses what the machine's
+    /// `localhost` resolves to, IPv4 alone where the hosts file names only `127.0.0.1`.
     pub fn mcp_url(&self) -> String {
         format!("http://localhost:{}/mcp", self.browser.port())
     }

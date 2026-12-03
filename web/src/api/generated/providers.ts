@@ -59,7 +59,7 @@ export interface AgentProviderInfo {
   id: ProviderId;
   mark: Mark;
   /**
-   * The display name, such as `Claude Code`.
+   * The display name, the agent's full name.
    */
   name: string;
   /**
@@ -71,7 +71,7 @@ export interface AgentProviderInfo {
    */
   sentenceOrder: number;
   /**
-   * The short name, such as `Claude`.
+   * The short name, which sentences use for the agent.
    */
   shortName: string;
   [k: string]: unknown;

@@ -34,11 +34,11 @@ fn odd_id_texts_are_refused_where_they_were() {
     let read = |text: &str| -> [Option<String>; 5] {
         let body = serde_json::from_value::<CheckoutSkillsRequest>(json!({
             "expectedRevision": "1",
-            "connection": {"provider": "gitlab", "values": {"origin": "https://gitlab.example.com"}},
+            "connection": {"provider": "host", "values": {"origin": "https://host.example.com"}},
             "token": {"action": "keep"},
             "projectId": text,
             "checkout": "/tmp",
-            "agent": "codex",
+            "agent": "agent",
         }))
         .ok()
         .filter(|request| {

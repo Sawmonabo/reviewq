@@ -186,10 +186,10 @@ labelled!(
 labelled!(
     /// Who made a reviewing tool call, as the store attributed it.
     CallerRole {
-        /// The run's registered lead itself: a Claude call without a subagent ID, or a Codex
-        /// call from the lead's own thread.
+        /// The run's registered lead itself: a call without a subagent ID, or a call from the
+        /// lead's own thread, as the agent tells them apart.
         Lead => "lead",
-        /// A Claude subagent of the lead, or a Codex thread that descends from the lead.
+        /// A subagent of the lead, or a thread that descends from the lead.
         Child => "child",
     }
 );

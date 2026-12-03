@@ -294,7 +294,7 @@ mod tests {
         write_atomic(&journal(&paths), uninstalled, false)?;
         assert_eq!(load(&paths)?.state(), InstallState::Absent);
 
-        let release = "{\"id\":\"a\",\"binary\":\"b\",\"store\":2,\"unit\":\"c\",\"skill\":null,\"claude\":null,\"windows\":null}";
+        let release = "{\"id\":\"a\",\"binary\":\"b\",\"store\":2,\"unit\":\"c\",\"skill\":null,\"windows\":null}";
         let installed = format!(
             "{{\"active\":{release},\"store_id\":\"s\",\"pending\":null,\"known\":[\"a\"],\"removing\":false}}\n"
         );

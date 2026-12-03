@@ -1,4 +1,4 @@
-//! Per-review and focused native evidence for a bounded selected page.
+//! Per-review and focused evidence of the agent sessions for a bounded selected page.
 
 use rusqlite::Connection;
 

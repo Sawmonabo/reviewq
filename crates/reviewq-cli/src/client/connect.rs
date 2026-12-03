@@ -1,4 +1,4 @@
-//! The one way ReviewQ's own clients reach the service: its hooks, the Claude bridge and the
+//! The one way ReviewQ's own clients reach the service: its hooks, the agent's bridge and the
 //! CLI send every request through `send`.
 
 use std::io::ErrorKind;

@@ -150,8 +150,8 @@ pub fn project_receipt(receipt: LaunchReceipt) -> Result<dto::Receipt, Error> {
         run_id: receipt.run,
         session_key: receipt.session,
         agent_session_id: receipt
-            .native
-            .map(|native| ResourceId::new(native.as_str()).map_err(|_| Error::Internal))
+            .agent_session_id
+            .map(|id| ResourceId::new(id.as_str()).map_err(|_| Error::Internal))
             .transpose()?,
         agent_job_id: receipt
             .job
@@ -324,7 +324,8 @@ pub(super) fn path(value: &AbsolutePath) -> Result<String, Error> {
 fn receipt(row: &Row<'_>) -> Result<LaunchReceipt, Error> {
     let optional = |column| row.get::<_, Option<String>>(column);
     let provider: ProviderId = parsed(row, 9)?;
-    let native: Option<AgentSessionId> = optional(5)?.map(|value| parse(&value)).transpose()?;
+    let agent_session_id: Option<AgentSessionId> =
+        optional(5)?.map(|value| parse(&value)).transpose()?;
     let job = optional(10)?;
     // Only an attempt its job confirms carries a locator, and only its check reads the home
     // folder and the checkout.
@@ -368,7 +369,7 @@ fn receipt(row: &Row<'_>) -> Result<LaunchReceipt, Error> {
         },
         run: optional(3)?.map(|value| parse(&value)).transpose()?,
         session: optional(4)?.map(|value| parse(&value)).transpose()?,
-        native,
+        agent_session_id,
         provider,
         job: job.or(acknowledged.flatten()),
         locator,

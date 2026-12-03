@@ -4,8 +4,8 @@
  */
 
 /**
- * The ID a provider declares, unique across agents, Git hosts and issue trackers, such as
- * `gitlab`: 1 to 32 bytes of lowercase letters, digits and `-`.
+ * The ID a provider declares, unique across agents, Git hosts and issue trackers: 1 to 32
+ * bytes of lowercase letters, digits and `-`.
  *
  * This interface was referenced by `ApiSchema`'s JSON-Schema
  * via the `definition` "ProviderId".
@@ -68,14 +68,14 @@ export type SessionKey = string;
  */
 export type RunId = string;
 /**
- * A positive merge request IID within its GitLab project.
+ * A positive merge request IID within its project on the Git host.
  *
  * This interface was referenced by `ApiSchema`'s JSON-Schema
  * via the `definition` "MergeRequestIid".
  */
 export type MergeRequestIid = string;
 /**
- * A positive GitLab project identity.
+ * A positive project identity on the Git host.
  *
  * This interface was referenced by `ApiSchema`'s JSON-Schema
  * via the `definition` "ProjectId".
@@ -89,7 +89,7 @@ export type ProjectId = string;
  */
 export type SprintId = string;
 /**
- * A Jira issue key.
+ * An issue key of the issue tracker.
  *
  * This interface was referenced by `ApiSchema`'s JSON-Schema
  * via the `definition` "TicketKey".

@@ -1,4 +1,4 @@
-//! Checkout-specific native catalog and review launch preparation.
+//! The agent's checkout-specific catalog and review launch preparation.
 
 use std::time::Duration;
 
@@ -166,9 +166,9 @@ labelled!(
     LaunchState {
         /// In ReviewQ's line of launches, or being checked once it has its slot: no attempt is
         /// saved yet. The line is saved, so a restart enters it again, and a launch waiting to try
-        /// again after ReviewQ, the host or GitLab was busy or unreachable stays here. It reads
-        /// `Queued` here for the few seconds a launch holds its slot and is checked, which
-        /// `start_review` and `get_review` tell an agent as "Starting".
+        /// again after ReviewQ, the agent's host or the Git host was busy or unreachable stays
+        /// here. It reads `Queued` here for the few seconds a launch holds its slot and is
+        /// checked, which `start_review` and `get_review` tell an agent as "Starting".
         Queued => "queued",
         Pending => "pending",
         Confirmed => "confirmed",

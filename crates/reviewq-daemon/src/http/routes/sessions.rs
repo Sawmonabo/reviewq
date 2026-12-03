@@ -190,11 +190,11 @@ pub(crate) async fn register(
         serde_json::from_slice(&bytes).map_err(|_| Error::InvalidRequest)?;
     entry.core.providers()?.agents().get(&input.provider)?;
     let review_id = parse(input.review_id.as_str())?;
-    let native: AgentSessionId = parse(input.agent_session_id.as_str())?;
+    let agent_session_id: AgentSessionId = parse(input.agent_session_id.as_str())?;
     let registered = entry
         .core
         .sessions()
-        .register(actor, review_id, input.provider.clone(), native)
+        .register(actor, review_id, input.provider.clone(), agent_session_id)
         .await?;
     let Registration { lead, checkout } = registered.value;
     Ok(Json(success(

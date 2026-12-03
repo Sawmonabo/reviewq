@@ -133,7 +133,7 @@ text_id!(
     "report_hash_schema"
 );
 text_id!(
-    /// A Jira issue key.
+    /// An issue key of the issue tracker.
     TicketKey,
     opaque_id,
     "opaque_schema"
@@ -230,8 +230,8 @@ text_id!(
     "etag_schema"
 );
 text_id!(
-    /// The ID a provider declares, unique across agents, Git hosts and issue trackers, such as
-    /// `gitlab`: 1 to 32 bytes of lowercase letters, digits and `-`.
+    /// The ID a provider declares, unique across agents, Git hosts and issue trackers: 1 to 32
+    /// bytes of lowercase letters, digits and `-`.
     ProviderId,
     provider_id,
     "provider_id_schema"

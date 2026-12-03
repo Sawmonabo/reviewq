@@ -142,11 +142,11 @@ mod tests {
     #[test]
     fn the_service_replaces_any_unsound_key_entry() -> Result<(), Error> {
         let root = tempfile::tempdir()?;
-        let profile = root.path().join("profile");
-        let path = profile.join(FILE);
+        let data_dir = root.path().join("data");
+        let path = data_dir.join(FILE);
         let outside = root.path().join("outside");
-        let sound = |profile: &std::path::Path| -> Result<(), Error> {
-            let entry = std::fs::symlink_metadata(profile.join(FILE))?;
+        let sound = |data_dir: &std::path::Path| -> Result<(), Error> {
+            let entry = std::fs::symlink_metadata(data_dir.join(FILE))?;
             assert!(entry.is_file() && entry.permissions().mode() & 0o777 == 0o600);
             Ok(())
         };
@@ -168,23 +168,23 @@ mod tests {
             ("empty folder", &|| std::fs::create_dir(&path)),
         ];
         for (plant, create) in plants {
-            std::fs::create_dir_all(&profile)?;
+            std::fs::create_dir_all(&data_dir)?;
             create()?;
-            let refused = headers(&profile).expect_err(plant).to_string();
+            let refused = headers(&data_dir).expect_err(plant).to_string();
             assert!(
                 refused.contains(&path.display().to_string()),
                 "{plant}: {refused}"
             );
-            verifier(&profile)?;
-            sound(&profile)?;
-            assert!(headers(&profile).is_ok(), "{plant}");
-            std::fs::remove_dir_all(&profile)?;
+            verifier(&data_dir)?;
+            sound(&data_dir)?;
+            assert!(headers(&data_dir).is_ok(), "{plant}");
+            std::fs::remove_dir_all(&data_dir)?;
             let _ = std::fs::remove_file(root.path().join("link"));
         }
         assert_eq!(std::fs::read_to_string(&outside)?, "keep");
 
         std::fs::create_dir_all(path.join("held"))?;
-        let refused = verifier(&profile)
+        let refused = verifier(&data_dir)
             .expect_err("a folder with files")
             .to_string();
         assert!(refused.contains(&path.display().to_string()), "{refused}");

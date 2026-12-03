@@ -139,7 +139,7 @@ impl Registries {
 /// core's "ReviewQ could not complete this request."
 #[derive(Clone, Copy, Debug)]
 pub struct ProviderTexts {
-    /// The provider's stored name, such as `gitlab`.
+    /// The provider's stored name, its ID.
     pub provider: &'static str,
     pub sentence: fn(ProblemKind, Option<Duration>) -> Cow<'static, str>,
 }

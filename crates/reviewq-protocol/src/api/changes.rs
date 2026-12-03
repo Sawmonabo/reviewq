@@ -260,7 +260,7 @@ impl DiscussionResolution {
         }
     }
 
-    /// GitLab's `resolved` flag for this resolution, or `None` when it has none.
+    /// The Git host's `resolved` flag for this resolution, or `None` when it has none.
     pub fn resolved(self) -> Option<bool> {
         match self {
             Self::Open => Some(false),

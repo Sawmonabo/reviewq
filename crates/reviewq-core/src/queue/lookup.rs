@@ -37,7 +37,7 @@ impl Queue<'_> {
     }
 
     /// The stored review at `address` when the store can vouch that its path is the one
-    /// GitLab gave at the last refresh: the last refresh under the current settings
+    /// the Git host gave at the last refresh: the last refresh under the current settings
     /// succeeded, the review is the only stored row with that origin, path and IID, and it
     /// is open and discovered in a configured project. `None` otherwise, so the caller asks
     /// the source.

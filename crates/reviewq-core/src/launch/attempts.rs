@@ -84,7 +84,7 @@ pub struct LaunchReceipt {
     pub state: LaunchState,
     pub run: Option<RunId>,
     pub session: Option<SessionKey>,
-    pub native: Option<AgentSessionId>,
+    pub agent_session_id: Option<AgentSessionId>,
     /// The job the agent was seen running, or else the job it acknowledged in its locator.
     pub job: Option<String>,
     /// The private locator the agent recorded before it started anything.
@@ -109,7 +109,7 @@ impl LaunchReceipt {
             target,
             locator: self.locator.clone(),
             checkout: self.checkout.clone(),
-            agent_id: self.native.clone(),
+            agent_id: self.agent_session_id.clone(),
             agent_job_id: self.job.clone(),
             agent_home: self.agent_home.clone(),
         }
@@ -289,7 +289,7 @@ impl LaunchStore for Core {
         })
     }
 
-    fn record_launch_native(
+    fn record_launch_session(
         &self,
         actor: Actor,
         id: DeliveryId,
@@ -304,7 +304,7 @@ impl LaunchStore for Core {
             let binding = proof.binding;
             let issuer = actor.key();
             self.store().write(move |tx| {
-                let native = binding.identity();
+                let identity = binding.identity();
                 let recorded = tx.execute(
                     "UPDATE launch_attempts SET agent_home=?2,agent_id=?3,
                        observed_model=coalesce(?4,observed_model),observed_effort=coalesce(?5,observed_effort),
@@ -314,10 +314,10 @@ impl LaunchStore for Core {
                        AND (agent_id IS NULL OR (agent_id=?3 AND agent_home=?2))
                        AND (?10 IS NULL OR agent_job_id IS NULL OR agent_job_id=?10)",
                     params![
-                        id.as_str(), bytes(native.agent_home()), native.agent_session_id().as_str(),
+                        id.as_str(), bytes(identity.agent_home()), identity.agent_session_id().as_str(),
                         settings.as_ref().map(|settings| &settings.model),
                         settings.as_ref().and_then(|settings| settings.effort.as_deref()), unix_millis().ok_or(Error::Internal)?,
-                        issuer.as_slice(), native.provider().as_str(), bytes(binding.cwd()),
+                        issuer.as_slice(), identity.provider().as_str(), bytes(binding.cwd()),
                         job,
                     ],
                 )?;
@@ -361,7 +361,7 @@ impl LaunchStore for Core {
         settings: Option<ObservedLaunchSettings>,
     ) -> BoxFuture<'_, Result<LeadTarget, Error>> {
         Box::pin(async move {
-            self.record_launch_native(actor.clone(), id.clone(), proof.clone(), None, settings)
+            self.record_launch_session(actor.clone(), id.clone(), proof.clone(), None, settings)
                 .await?;
             let terms = lead_terms(self, proof.binding.identity().provider())?;
             self.store()
@@ -388,14 +388,14 @@ impl LaunchStore for Core {
                 let stored = previous(tx, &actor, Some(&review), &submission, None)?
                     .ok_or(Error::NotFound)?;
                 let value = stored.value;
-                let native = proof.binding.identity().clone();
+                let identity = proof.binding.identity().clone();
                 let (Some(home), Some(checkout)) = (&value.agent_home, &value.checkout) else {
                     return Err(Error::Conflict);
                 };
-                if native.provider() != &value.provider
-                    || native.agent_home() != home
+                if identity.provider() != &value.provider
+                    || identity.agent_home() != home
                     || proof.binding.cwd() != checkout
-                    || value.native.as_ref().is_some_and(|expected| expected != native.agent_session_id())
+                    || value.agent_session_id.as_ref().is_some_and(|expected| expected != identity.agent_session_id())
                     || value.job.as_ref().is_some_and(|expected| expected != &job)
                 {
                     return Err(Error::Conflict);
@@ -405,7 +405,7 @@ impl LaunchStore for Core {
                 }
                 let claimed: bool = tx.query_row(
                     "SELECT EXISTS(SELECT 1 FROM launch_attempts WHERE id<>?1 AND provider=?4 AND agent_home=?2 AND agent_id=?3)",
-                    params![value.id.as_str(), bytes(native.agent_home()), native.agent_session_id().as_str(), native.provider().as_str()],
+                    params![value.id.as_str(), bytes(identity.agent_home()), identity.agent_session_id().as_str(), identity.provider().as_str()],
                     |row| row.get(0),
                 )?;
                 if claimed {
@@ -419,7 +419,7 @@ impl LaunchStore for Core {
                 tx.execute(
                     "UPDATE launch_attempts SET state='confirmed',agent_home=?2,agent_id=?3,agent_job_id=?4,
                       updated_at_ms=max(updated_at_ms,?5) WHERE id=?1 AND state='uncertain'",
-                    params![value.id.as_str(), bytes(native.agent_home()), native.agent_session_id().as_str(), job, time],
+                    params![value.id.as_str(), bytes(identity.agent_home()), identity.agent_session_id().as_str(), job, time],
                 )?;
                 crate::reports::passes::open_for_launch(tx, value.id.as_str(), time)?;
                 crate::events::record(tx, &[ResourceKey::Review(Some(review))])?;
@@ -579,10 +579,10 @@ impl LaunchStore for Core {
 /// Whether a launch of the context's agent made in the last 30 seconds, in the context's folder
 /// and home folder, may still become the context's session.
 pub(crate) fn pending_launches(db: &Connection, context: &HookContext) -> Result<bool, Error> {
-    let profile = context.agent_home.as_path().as_os_str().as_bytes();
-    let reserved_profile = serde_json::to_string(profile).map_err(|_| Error::Internal)?;
+    let home = context.agent_home.as_path().as_os_str().as_bytes();
+    let reserved_home = serde_json::to_string(home).map_err(|_| Error::Internal)?;
     // The provisional hint only drives the companion's bounded startup retries.
-    // Linkage still requires the exact registered native identity and transcript.
+    // Linkage still requires the exact registered agent identity and transcript.
     Ok(db.query_row(
         "SELECT EXISTS(
                        SELECT 1 FROM launch_attempts l JOIN reviews r USING(review_id)
@@ -600,8 +600,8 @@ pub(crate) fn pending_launches(db: &Connection, context: &HookContext) -> Result
             context.session_id.as_str(),
             context.cwd.as_path().as_os_str().as_bytes(),
             unix_millis().ok_or(Error::Internal)?.saturating_sub(30_000),
-            profile,
-            reserved_profile,
+            home,
+            reserved_home,
             context.provider.as_str(),
         ],
         |row| row.get(0),
@@ -658,10 +658,10 @@ fn register_bound(
             })
             .ok_or(Error::Conflict);
     }
-    let native = proof.binding.identity();
+    let identity = proof.binding.identity();
     let source = crate::queue::source(tx, &bound.review)?;
     let session_key = descriptor
-        .session_key(native.agent_session_id())
+        .session_key(identity.agent_session_id())
         .map_err(|_| Error::Internal)?;
     let registered = crate::sessions::linking::register(
         tx,
@@ -669,9 +669,9 @@ fn register_bound(
         RegisterLead {
             expected_settings: bound.settings,
             review: source,
-            provider: native.provider().clone(),
-            agent_home: native.agent_home().clone(),
-            agent_session_id: native.agent_session_id().clone(),
+            provider: identity.provider().clone(),
+            agent_home: identity.agent_home().clone(),
+            agent_session_id: identity.agent_session_id().clone(),
             session_key,
             cwd: proof.binding.cwd().clone(),
             native_source: proof.source,

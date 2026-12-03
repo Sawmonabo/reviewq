@@ -33,12 +33,12 @@ pub(super) const HISTORY_PAGES: u32 = 2_000;
 /// so keeping the history current never holds the queue back.
 const SPARE_PAGES: u32 = 20;
 
-/// How long a change GitLab stamped may take to show in its lists: GitLab stamps an update when
-/// it begins to save it, so a list read in that time may not hold it yet.
+/// How long a change the Git host stamped may take to show in its lists: the Git host stamps an
+/// update when it begins to save it, so a list read in that time may not hold it yet.
 const OVERLAP_MS: i64 = 60_000;
 
-/// The overlap of the open pass's read of what changed when GitLab's answer had no `Date`, and
-/// ReviewQ's own clock, which may be off from GitLab's, stands in for it.
+/// The overlap of the open pass's read of what changed when the Git host's answer had no
+/// `Date`, and ReviewQ's own clock, which may be off from the Git host's, stands in for it.
 const LOCAL_OVERLAP_MS: i64 = 10 * 60_000;
 
 const MAX_PAGE_SIZE: usize = 100;
@@ -179,11 +179,12 @@ impl ProjectHistoryStore for Core {
 }
 
 /// The merge request list a scan reads, with its Git hosting provider's sentences for a scan
-/// that stops short.
+/// that stops short and its short name, which the service log's lines about it give.
 #[derive(Clone, Copy)]
 pub(super) struct HistorySource<'a> {
     pub(super) listing: &'a dyn ReviewListing,
     pub(super) texts: &'static ProviderTexts,
+    pub(super) short_name: &'static str,
 }
 
 /// What a read of a project's changes found of the watched tickets: the open merge requests
@@ -252,14 +253,18 @@ impl<'a> Changes<'a> {
 }
 
 /// The open merge requests of `project` that name one of `keys`, for a ticket lookup and the
-/// queue refresh alike. It needs no stored history. GitLab lists a merge request it is merging
-/// apart from the open ones, and records the move between the two lists as an update, so one
-/// that moved between the reads of the two lists, and is in neither, is among what changed
-/// since the first read began. Those changes are read once, unsaved, and an open merge
+/// queue refresh alike. It needs no stored history. The Git host lists a merge request it is
+/// merging apart from the open ones, and records the move between the two lists as an update,
+/// so one that moved between the reads of the two lists, and is in neither, is among what
+/// changed since the first read began. Those changes are read once, unsaved, and an open merge
 /// request among them that names a key but was not listed is read again and included. More
 /// changes than [`HISTORY_PAGES`] hold in that time are `PayloadTooLarge`.
 pub(super) async fn open_matches(
-    source: &dyn ReviewListing,
+    HistorySource {
+        listing: source,
+        short_name,
+        ..
+    }: HistorySource<'_>,
     project: &ConfiguredProject,
     keys: Vec<TicketKey>,
 ) -> Result<Vec<MatchedReview>, Error> {
@@ -268,7 +273,7 @@ pub(super) async fn open_matches(
     let mut open = listing.reviews;
     let since = match listing.listed_at_ms {
         Some(listed_at) => listed_at.saturating_sub(OVERLAP_MS),
-        None => local_now_ms()?.saturating_sub(LOCAL_OVERLAP_MS),
+        None => local_now_ms(short_name)?.saturating_sub(LOCAL_OVERLAP_MS),
     };
     let mut changes = Changes::new(&watch);
     let mut seek = UpdateSeek::new(Some(since));
@@ -320,7 +325,8 @@ pub(super) async fn closed_matches(
             && error.kind() != Some(ProblemKind::Unfinished)
         {
             eprintln!(
-                "The refresh left the history of GitLab project {} as it stood. {}",
+                "The refresh left the history of {} project {} as it stood. {}",
+                source.short_name,
                 project.project_id,
                 with_full_stop(&error.to_string())
             );
@@ -362,19 +368,19 @@ pub(super) async fn closed_matches(
 /// projects under.
 ///
 /// The stored watermark keeps one promise: the history holds the newest state of every merge
-/// request last updated before it. GitLab stamps an update when it begins to save it, so a
-/// list may not yet hold one stamped up to [`OVERLAP_MS`] before GitLab's clock when it made
-/// the list. A scan therefore counts as seen only what is before where its next read starts
-/// and also more than that long before an update an answer held that came back before every
-/// page counted was asked for: GitLab made each of those pages at a clock past that update,
-/// so each holds every row of its part of the list stamped that long before it. That rests on
-/// the order of the requests alone, not on any clock. A scan of one page counts on its own
-/// newest update, as GitLab made the page after it. A scan whose first page has more after it
-/// reads the project's newest update, and then reads again from its start, so the count is
-/// held back neither by GitLab's clock nor to a minute behind where it stopped; that first
-/// page is read twice. A scan that stopped before the end resumes where it stopped, without
-/// the overlap, but only a scan that began within the stored history moves the watermark, so
-/// the next scan after one that read to the end reads the overlap again.
+/// request last updated before it. The Git host stamps an update when it begins to save it, so
+/// a list may not yet hold one stamped up to [`OVERLAP_MS`] before the Git host's clock when it
+/// made the list. A scan therefore counts as seen only what is before where its next read
+/// starts and also more than that long before an update an answer held that came back before
+/// every page counted was asked for: the Git host made each of those pages at a clock past that
+/// update, so each holds every row of its part of the list stamped that long before it. That
+/// rests on the order of the requests alone, not on any clock. A scan of one page counts on its
+/// own newest update, as the Git host made the page after it. A scan whose first page has more
+/// after it reads the project's newest update, and then reads again from its start, so the
+/// count is held back neither by the Git host's clock nor to a minute behind where it stopped;
+/// that first page is read twice. A scan that stopped before the end resumes where it stopped,
+/// without the overlap, but only a scan that began within the stored history moves the
+/// watermark, so the next scan after one that read to the end reads the overlap again.
 ///
 /// It runs before a closed pass for `keys`, which no merge request the open pass listed names,
 /// and answers the merge requests the scan read open naming one of them, in their current
@@ -388,6 +394,7 @@ pub(super) async fn catch_up(
     HistorySource {
         listing: source,
         texts,
+        ..
     }: HistorySource<'_>,
     project: &ConfiguredProject,
     settings: Option<Revision>,
@@ -452,13 +459,13 @@ pub(super) async fn catch_up(
     ))
 }
 
-/// ReviewQ's own clock, which stands in for GitLab's when its answer has no `Date`. That is
-/// written to the service log once.
-fn local_now_ms() -> Result<i64, Error> {
+/// ReviewQ's own clock, which stands in for the Git host's when its answer has no `Date`. That
+/// is written to the service log once, naming the Git host by its `short_name`.
+fn local_now_ms(short_name: &str) -> Result<i64, Error> {
     static TOLD: AtomicBool = AtomicBool::new(false);
     if !TOLD.swap(true, Ordering::Relaxed) {
         eprintln!(
-            "GitLab answered without a Date header, so ticket lookups read the open merge \
+            "{short_name} answered without a Date header, so ticket lookups read the open merge \
              requests' changes from ten minutes before ReviewQ's own clock."
         );
     }
@@ -505,9 +512,9 @@ fn changes(
 /// A closed row from before the watermark that the history does not hold was superseded. The
 /// history holds the newest state of every merge request last updated before its watermark: a
 /// scan moves the watermark past a time only when it began within the stored history, read
-/// the list past that time, and GitLab made each page it counts more than a minute of overlap
-/// after it, by when every update stamped then shows. So a merge request last updated before
-/// the watermark is held in its newest state, closed, or left out as open, and one last
+/// the list past that time, and the Git host made each page it counts more than a minute of
+/// overlap after it, by when every update stamped then shows. So a merge request last updated
+/// before the watermark is held in its newest state, closed, or left out as open, and one last
 /// updated after it has a newer state than the row. Either way the row is not its newest
 /// state, and saving it would bring back a closed state that a newer read removed. A row at
 /// or after the watermark may be one no read has counted yet, so it is saved; a stale one

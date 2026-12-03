@@ -1,4 +1,4 @@
-//! One circuit breaker per agent host, so a host or GitLab that fails for a passing reason
+//! One circuit breaker per agent host, so a host or the Git host that fails for a passing reason
 //! costs one try per wait, however many launches wait. A launch of the host that fails so
 //! opens its breaker: the host's launches wait there, holding no slot, ordered by how often
 //! each failed and then by when it entered the line. When the wait ends the first one ready
