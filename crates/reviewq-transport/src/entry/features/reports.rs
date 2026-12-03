@@ -7,7 +7,6 @@ pub(super) use quote::resolve as resolve_quote;
 pub(super) use table::read as read_table;
 pub(super) use window::read as read_window;
 
-pub(in crate::entry) use mutations::feedback_reference;
 pub(super) use mutations::{feedback, set_disposition, viewed};
 
 use std::sync::Arc;

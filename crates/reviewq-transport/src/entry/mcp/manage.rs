@@ -55,7 +55,7 @@ pub(super) async fn call(
         Tool::GetReview => operations::get(entry, actor, arguments(input)?).await,
         Tool::GetFindings => reviews::findings(tools, actor, arguments(input)?).await,
         Tool::ReadAgentTranscript => agents::transcript(tools, actor, arguments(input)?).await,
-        Tool::SendAgentMessage => operations::send(entry, actor, arguments(input)?).await,
+        Tool::SendAgentMessage => agents::send(tools, actor, arguments(input)?).await,
         Tool::StartReview => agents::start(tools, actor, arguments(input)?, until).await,
         Tool::AnswerAgentQuestion => workflow::answer(entry, actor, arguments(input)?).await,
         Tool::SetThreadFollowups => agents::followups(tools, actor, arguments(input)?).await,

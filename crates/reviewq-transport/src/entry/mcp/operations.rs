@@ -1,27 +1,22 @@
-//! The managing tools whose bodies still call the service's own routes: `get_review` reads a
-//! run's detail and its questions through them, and `send_agent_message` reads a finding's
-//! quote through the report feedback route's reader.
+//! The managing tool whose body still calls the service's own routes: `get_review` reads a
+//! run's questions through them.
 
 use reviewq_agents::tools::managing::reviews::{offset_page, versions};
 use reviewq_agents::tools::managing::{
-    CHOICE_RUNS, alternatives, dashboard, dashboard_session, list_limit, run_summary, select,
-    selection, unsaved_status,
+    alternatives, dashboard_session, list_limit, run_summary, selection, unsaved_status,
 };
 use reviewq_core::Error;
 use reviewq_core::actor::Actor;
-use reviewq_core::events::Snapshot;
 use reviewq_core::launch::{LaunchFound, project_receipt};
 use reviewq_core::queue::project_review;
 use reviewq_core::queue::resolve::{self as targets, ResolvedReview, resolve};
 use reviewq_core::sessions::messages::{project, recorded_state};
-use reviewq_core::sessions::{DeliveryReceipt, MessageBody, MessageReplay};
 use reviewq_protocol::ids::{RunId, SessionKey, SubmissionId};
-use reviewq_protocol::tools::managing::{GetReview, ReportRead, SendAgentMessage};
+use reviewq_protocol::tools::managing::{GetReview, ReportRead};
 use serde_json::{Value, json};
 
 use super::services;
-use crate::entry::features::reports;
-use crate::entry::pages::{PageQuery, parse, read_run};
+use crate::entry::pages::parse;
 use crate::entry::{Entry, questions};
 
 /// `get_review`: a review with its runs, and for the selected run its sessions, report,
@@ -63,17 +58,17 @@ pub(super) async fn get(entry: &Entry, actor: Actor, args: GetReview) -> Result<
     let (report, questions, action, sessions, recovery, delivery) = if let Some((run, session)) =
         &selected
     {
-        let detail = read_run(
-            entry,
-            actor.clone(),
-            run.clone(),
-            PageQuery {
-                limit: Some(list_limit(args.session_limit)?),
-                cursor: args.session_cursor.map(|id| id.as_str().to_owned()),
-            },
-        )
-        .await?
-        .data;
+        let detail = entry
+            .core
+            .sessions()
+            .run_detail(
+                actor.clone(),
+                run.clone(),
+                args.session_cursor.as_ref().map(|id| id.as_str()),
+                list_limit(args.session_limit)?,
+            )
+            .await?
+            .value;
         let lead: SessionKey = parse(detail.lead_session_key.as_str())?;
         let recovery = entry
             .core
@@ -228,103 +223,4 @@ async fn read_report(
             versions(services(entry), actor, run, cursor, limit).await
         }
     }
-}
-
-/// `send_agent_message`: sends a message to the lead of the run the call names or the only
-/// run of the review, and answers with its delivery receipt.
-pub(super) async fn send(
-    entry: &Entry,
-    actor: Actor,
-    args: SendAgentMessage,
-) -> Result<Value, Error> {
-    let tools = services(entry);
-    if !entry.sends_allowed {
-        return Err(Error::Forbidden);
-    }
-    let (review, target_session) =
-        match resolve(&entry.core, &entry.source, &actor, &args.target).await? {
-            ResolvedReview::Review(id, session) => (id, session),
-            ResolvedReview::Alternatives(urls) => return Ok(alternatives(urls)),
-        };
-    let session = targets::session(
-        target_session,
-        args.session_key.as_ref().map(|key| key.as_str()),
-    )?;
-    let text = MessageBody::new(args.text.as_str())?;
-    let submission: SubmissionId = parse(args.submission_id.as_str())?;
-    let report = args
-        .finding
-        .map(|finding| {
-            reports::feedback_reference(
-                finding.receipt_id,
-                finding.report_hash,
-                &finding.quote,
-                finding.quote_ref,
-            )
-        })
-        .transpose()?;
-    if let Some(receipt) = entry
-        .core
-        .sessions()
-        .replay_message(
-            actor.clone(),
-            MessageReplay {
-                review: review.clone(),
-                session: session.clone(),
-                submission: submission.clone(),
-                text: text.clone(),
-                report: report.clone(),
-            },
-        )
-        .await?
-    {
-        return send_result(entry, actor, receipt).await;
-    }
-    let (run, session) = if let Some(session) = session {
-        select(tools, &actor, review.clone(), Some(session)).await?
-    } else {
-        let choices = entry
-            .core
-            .queue()
-            .management_runs(actor.clone(), review.clone(), 0, CHOICE_RUNS)
-            .await?
-            .value;
-        if choices.total > 1 {
-            let runs: Vec<_> = choices
-                .runs
-                .iter()
-                .map(|run| run_summary(tools, &review, run))
-                .collect();
-            return Ok(json!({
-                "state":"ambiguous", "choices":runs, "total":choices.total,
-                "dashboard":dashboard(tools, &review, None),
-            }));
-        }
-        let lead = choices.runs.into_iter().next().ok_or(Error::NotFound)?;
-        (lead.run_id, lead.lead_session_key)
-    };
-    let receipt = entry
-        .core
-        .sessions()
-        .send_to_lead(actor.clone(), run, Some(session), submission, text, report)
-        .await?;
-    send_result(entry, actor, receipt).await
-}
-
-async fn send_result(
-    entry: &Entry,
-    actor: Actor,
-    receipt: Snapshot<DeliveryReceipt>,
-) -> Result<Value, Error> {
-    let target = receipt.value.target.clone();
-    let companion = entry
-        .store
-        .claude_companion_available(actor, target.clone())
-        .await?
-        .map(|available| json!({"available": available}));
-    Ok(json!({
-        "receipt":project(receipt)?.data,
-        "dashboard":dashboard(services(entry), target.review_id(), Some(target.run_id())),
-        "companion":companion,
-    }))
 }

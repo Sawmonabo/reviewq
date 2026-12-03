@@ -3,6 +3,7 @@
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use reviewq_protocol::api::reports::QuoteRef;
 use reviewq_protocol::api::sessions::messages::{
     MessageAttachment as WireAttachment, MessageHistoryItem, MessageHistoryPage,
 };
@@ -377,6 +378,40 @@ pub fn display_message_id(
         hash.update(value.as_bytes());
     }
     ResourceId::new(&URL_SAFE_NO_PAD.encode(hash.finalize())).map_err(|_| Error::Internal)
+}
+
+/// The report a feedback message quotes: the displayed version `receipt_id` with hash
+/// `report_hash`, and `text` at `range` when the feedback quotes part of it. The report
+/// feedback route and `send_agent_message` both check it here. A range whose length is not
+/// the text's, text with no range, or an ID that does not parse is `InvalidRequest`.
+pub fn feedback_reference(
+    receipt_id: ResourceId,
+    report_hash: ReportHash,
+    text: &str,
+    range: Option<QuoteRef>,
+) -> Result<ReportRef, Error> {
+    let quote = match range {
+        Some(range) => {
+            let quote = ReportQuote::new(MessageBody::new(text)?, range.offset.get())?;
+            if quote.length() != range.length.get() {
+                return Err(Error::InvalidRequest);
+            }
+            Some(quote)
+        }
+        None if text.is_empty() => None,
+        None => return Err(Error::InvalidRequest),
+    };
+    Ok(ReportRef {
+        receipt_id: receipt_id
+            .as_str()
+            .parse()
+            .map_err(|_| Error::InvalidRequest)?,
+        report_hash: report_hash
+            .as_str()
+            .parse()
+            .map_err(|_| Error::InvalidRequest)?,
+        quote,
+    })
 }
 
 fn read_page(

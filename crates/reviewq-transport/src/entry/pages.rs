@@ -7,17 +7,13 @@ use reviewq_core::Core;
 use reviewq_core::Error;
 use reviewq_core::decisions::{project, project_attention};
 use reviewq_core::events::Snapshot;
-use reviewq_core::queue::{
-    Context, MAX_QUEUE_PAGE, RunPosition, SessionPosition, project_review, provider,
-};
+use reviewq_core::queue::{Context, MAX_QUEUE_PAGE, RunPosition, project_review, provider};
 use reviewq_protocol::api::queue::{
     ReviewOverview, ReviewOverviewResponse, ReviewSelection, ReviewSelectionResponse, RunSummary,
 };
-use reviewq_protocol::api::sessions::{
-    RunDetail, RunDetailResponse, SessionMetadata, SessionSummary,
-};
+use reviewq_protocol::api::sessions::RunDetailResponse;
 use reviewq_protocol::ids::numbers::{EventCursor, SafeCount};
-use reviewq_protocol::ids::{PageCursor, ResourceId, ReviewId, RunId};
+use reviewq_protocol::ids::{PageCursor, ReviewId};
 use reviewq_protocol::reply::{Page, Success};
 use reviewq_protocol::timestamp::Timestamp;
 use serde::{Deserialize, Serialize};
@@ -28,8 +24,8 @@ use super::{ApiError, Entry};
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct PageQuery {
-    pub(super) limit: Option<u16>,
-    pub(super) cursor: Option<String>,
+    limit: Option<u16>,
+    cursor: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -47,11 +43,6 @@ enum PagePosition {
         review_id: String,
         started_at_ms: i64,
         run_id: String,
-    },
-    Run {
-        context: Context,
-        run_id: String,
-        session_key: String,
     },
 }
 
@@ -78,7 +69,6 @@ pub(super) async fn overview(
             started_at_ms,
             run_id: parse(&run_id)?,
         }),
-        _ => return Err(Error::CursorExpired.into()),
     };
     let Snapshot { value, cursor } = entry
         .core
@@ -145,92 +135,14 @@ pub(super) async fn run(
     Query(query): Query<PageQuery>,
 ) -> Result<Json<RunDetailResponse>, ApiError> {
     let actor = entry.auth.browser_actor(&headers, false)?;
-    Ok(Json(read_run(&entry, actor, parse(&run_id)?, query).await?))
-}
-
-pub(super) async fn read_run(
-    entry: &Entry,
-    actor: reviewq_core::actor::Actor,
-    id: RunId,
-    query: PageQuery,
-) -> Result<RunDetailResponse, Error> {
+    let run = parse(&run_id)?;
     let limit = query.limit()?;
-    let core = &entry.core;
-    let after = match query.position(core)? {
-        None => None,
-        Some(PagePosition::Run {
-            context,
-            run_id,
-            session_key,
-        }) => Some(SessionPosition {
-            context: context.try_into()?,
-            run_id: parse(&run_id)?,
-            session_key: parse(&session_key)?,
-        }),
-        _ => return Err(Error::CursorExpired),
-    };
-    let Snapshot { value, cursor } = entry.core.queue().read_run(actor, id, after, limit).await?;
-    let sessions = value
-        .sessions
-        .iter()
-        .map(|row| {
-            Ok(SessionSummary {
-                session_key: row.session_key.clone(),
-                parent_session_key: row.parent.clone(),
-                provider: provider(row.provider),
-                agent_session_id: ResourceId::new(row.native_id.as_str())
-                    .map_err(|_| Error::Internal)?,
-                cwd: row.cwd.as_path().display().to_string(),
-                metadata: session_metadata(&row.metadata),
-            })
-        })
-        .collect::<Result<Vec<_>, Error>>()?;
-    let next = value
-        .next_session
-        .map(|pos| {
-            encode_page(
-                core,
-                PagePosition::Run {
-                    context: pos.context.into(),
-                    run_id: pos.run_id.to_string(),
-                    session_key: pos.session_key.to_string(),
-                },
-            )
-        })
-        .transpose()?;
-    let data = RunDetail {
-        review_id: value.lead.review_id().clone(),
-        run_id: value.lead.run_id().clone(),
-        lead_session_key: value.lead.session_key().clone(),
-        lead_agent_session_id: ResourceId::new(
-            value.lead.binding().identity().native_id().as_str(),
-        )
-        .map_err(|_| Error::Internal)?,
-        lead_cwd: value.lead.binding().cwd().as_path().display().to_string(),
-        lead_metadata: session_metadata(&value.lead_metadata),
-        sessions: Page::new(sessions, next).ok_or(Error::Internal)?,
-        request_evidence: value
-            .request_evidence
-            .map(reviewq_core::launch::project_request_evidence)
-            .transpose()?,
-        launch: value
-            .launch
-            .map(reviewq_core::launch::project_run_launch)
-            .transpose()?,
-    };
-    success(data, cursor)
-}
-
-fn session_metadata(value: &reviewq_core::sessions::SessionMetadata) -> SessionMetadata {
-    SessionMetadata {
-        name: value.name.clone(),
-        status: value.status.clone(),
-        started_at: value
-            .started_at_ms
-            .and_then(Timestamp::from_unix_milliseconds),
-        model: value.model.clone(),
-        effort: value.effort.clone(),
-    }
+    let Snapshot { value, cursor } = entry
+        .core
+        .sessions()
+        .run_detail(actor, run, query.cursor.as_deref(), limit)
+        .await?;
+    Ok(Json(success(value, cursor)?))
 }
 
 pub(super) async fn resolve(

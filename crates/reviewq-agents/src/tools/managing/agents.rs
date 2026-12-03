@@ -1,16 +1,21 @@
 //! The managing tools that act on the agents of a review: `read_agent_transcript`,
-//! `start_review` and `set_thread_followups`. Each reads and calls through the core reads and
-//! commands the browser uses, so the actor's scope and the session's checks are the browser's.
+//! `send_agent_message`, `start_review` and `set_thread_followups`. Each reads and calls
+//! through the core reads and commands the browser uses, so the actor's scope and the
+//! session's checks are the browser's.
 
 use std::time::Duration;
 
 use reviewq_core::actor::Actor;
+use reviewq_core::events::Snapshot;
 use reviewq_core::followups::{
     MonitorCommand, MonitorReceipt, MonitorReplay, MonitorRequest, OriginalMonitorRequest,
     project_receipt, selection,
 };
 use reviewq_core::launch::{LaunchCommand, LaunchQueueState, LaunchReceipt, Started, Unsaved};
+use reviewq_core::providers::agents::services::Presence;
 use reviewq_core::queue::resolve::{self as targets, ResolvedReview, resolve};
+use reviewq_core::sessions::messages::{feedback_reference, project};
+use reviewq_core::sessions::{DeliveryReceipt, MessageBody, MessageReplay};
 use reviewq_core::transcripts::{ContentRequest, PageRequest};
 use reviewq_core::{Error, Result};
 use reviewq_protocol::api::followups::{EnrollmentState, MonitorState};
@@ -18,7 +23,8 @@ use reviewq_protocol::api::launch::LaunchState;
 use reviewq_protocol::api::transcripts::Direction;
 use reviewq_protocol::ids::{ReviewId, RunId, SessionKey, SubmissionId};
 use reviewq_protocol::tools::managing::{
-    FollowupAction, ReadAgentTranscript, SetThreadFollowups, StartReview, TranscriptRead,
+    FollowupAction, ReadAgentTranscript, SendAgentMessage, SetThreadFollowups, StartReview,
+    TranscriptRead,
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -157,6 +163,80 @@ pub async fn followups(
         )
         .await?;
     followup_output(services, result.value)
+}
+
+/// `send_agent_message`: sends a message to the lead of the run the call names or the only
+/// run of the review, and answers with its delivery receipt.
+pub async fn send(services: Services<'_>, actor: Actor, args: SendAgentMessage) -> Result<Value> {
+    let core = services.core;
+    if !services.sends_allowed {
+        return Err(Error::Forbidden);
+    }
+    let (review, target_session) =
+        match resolve(core, services.settings, &actor, &args.target).await? {
+            ResolvedReview::Review(id, session) => (id, session),
+            ResolvedReview::Alternatives(urls) => return Ok(alternatives(urls)),
+        };
+    let session = targets::session(
+        target_session,
+        args.session_key.as_ref().map(|key| key.as_str()),
+    )?;
+    let text = MessageBody::new(args.text.as_str())?;
+    let submission: SubmissionId = parse(args.submission_id.as_str())?;
+    let report = args
+        .finding
+        .map(|finding| {
+            feedback_reference(
+                finding.receipt_id,
+                finding.report_hash,
+                &finding.quote,
+                finding.quote_ref,
+            )
+        })
+        .transpose()?;
+    if let Some(receipt) = core
+        .sessions()
+        .replay_message(
+            actor.clone(),
+            MessageReplay {
+                review: review.clone(),
+                session: session.clone(),
+                submission: submission.clone(),
+                text: text.clone(),
+                report: report.clone(),
+            },
+        )
+        .await?
+    {
+        return message_output(services, actor, receipt).await;
+    }
+    let (run, session) = if let Some(session) = session {
+        select(services, &actor, review.clone(), Some(session)).await?
+    } else {
+        let choices = core
+            .queue()
+            .management_runs(actor.clone(), review.clone(), 0, CHOICE_RUNS)
+            .await?
+            .value;
+        if choices.total > 1 {
+            let runs: Vec<_> = choices
+                .runs
+                .iter()
+                .map(|run| run_summary(services, &review, run))
+                .collect();
+            return Ok(json!({
+                "state":"ambiguous", "choices":runs, "total":choices.total,
+                "dashboard":dashboard(services, &review, None),
+            }));
+        }
+        let lead = choices.runs.into_iter().next().ok_or(Error::NotFound)?;
+        (lead.run_id, lead.lead_session_key)
+    };
+    let receipt = core
+        .sessions()
+        .send_to_lead(actor.clone(), run, Some(session), submission, text, report)
+        .await?;
+    message_output(services, actor, receipt).await
 }
 
 /// `read_agent_transcript`: a page, one part's content, or a search of the selected session's
@@ -357,6 +437,26 @@ fn launch_output(services: Services<'_>, stored: LaunchReceipt) -> Result<Value>
         None
     };
     Ok(json!({"session":session,"dashboard":url,"receipt":receipt}))
+}
+
+/// The answer for a message: its receipt, the run's dashboard, and, for a Claude Code lead,
+/// whether its plugin's presence is live.
+async fn message_output(
+    services: Services<'_>,
+    actor: Actor,
+    receipt: Snapshot<DeliveryReceipt>,
+) -> Result<Value> {
+    let target = receipt.value.target.clone();
+    let companion = services
+        .core
+        .claude_companion_available(actor, target.clone())
+        .await?
+        .map(|available| json!({"available": available}));
+    Ok(json!({
+        "receipt":project(receipt)?.data,
+        "dashboard":dashboard(services, target.review_id(), Some(target.run_id())),
+        "companion":companion,
+    }))
 }
 
 /// One page of the transcript search for the selected session, through the search the

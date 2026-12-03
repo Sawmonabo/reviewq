@@ -65,6 +65,7 @@ pub(crate) mod presence;
 pub mod questions;
 pub mod readiness;
 pub mod recovery;
+mod run_detail;
 pub(crate) mod session_state;
 pub(crate) mod subagents;
 mod turns;

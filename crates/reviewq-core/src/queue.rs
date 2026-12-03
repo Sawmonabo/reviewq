@@ -3,8 +3,8 @@
 
 use std::time::Duration;
 
+use reviewq_protocol::ids::ReviewId;
 use reviewq_protocol::ids::numbers::Revision;
-use reviewq_protocol::ids::{ReviewId, RunId};
 use reviewq_store::Schema;
 use rusqlite::Connection;
 
@@ -26,10 +26,7 @@ pub use list::{
     QueuePhase, QueuePosition, QueueSortKey, SprintFilter, SprintPair, UnmatchedTicket,
 };
 pub use management::{FindingMatch, ManagementFilter, ManagementReviews, ManagementRuns};
-pub use overview::{
-    DiscussionCounts, ReviewOverview, RunDetail, RunPosition, RunSummary, SessionPosition,
-    SessionSummary,
-};
+pub use overview::{DiscussionCounts, ReviewOverview, RunPosition, RunSummary};
 pub use refresh::{
     MAX_PUBLICATION_REVIEWS, MatchedReview, RefreshAdmission, RefreshAttempt, RefreshReceipt,
     ScopedIssue, ScopedMatch, SourceFailure, SourceObservation, SourceSync, queue_sync,
@@ -148,20 +145,6 @@ impl Queue<'_> {
             .read(move |tx| snapshot(tx, overview::overview(tx, actor, review_id, after, limit)?))
             .await
     }
-
-    pub async fn read_run(
-        &self,
-        actor: Actor,
-        run_id: RunId,
-        after: Option<SessionPosition>,
-        limit: u16,
-    ) -> Result<Snapshot<RunDetail>, Error> {
-        check_limit(limit)?;
-        self.core
-            .store()
-            .read(move |tx| snapshot(tx, overview::run_detail(tx, actor, run_id, after, limit)?))
-            .await
-    }
 }
 
 impl Core {
@@ -226,14 +209,14 @@ pub(crate) fn prune_history(connection: &Connection) -> Result<(), Error> {
     Ok(())
 }
 
-fn check_limit(limit: u16) -> Result<(), Error> {
+pub(crate) fn check_limit(limit: u16) -> Result<(), Error> {
     if !(1..=MAX_QUEUE_PAGE).contains(&limit) {
         return Err(Error::InvalidRequest);
     }
     Ok(())
 }
 
-fn page_context(
+pub(crate) fn page_context(
     connection: &Connection,
     actor: &Actor,
     limit: u16,

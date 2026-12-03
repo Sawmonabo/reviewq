@@ -4,10 +4,10 @@ use axum::Json;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use reviewq_core::Error;
-use reviewq_core::sessions::{MessageBody, ReportQuote, ReportRef};
+use reviewq_core::sessions::MessageBody;
+use reviewq_core::sessions::messages::feedback_reference;
 use reviewq_protocol::api::reports as dto;
 use reviewq_protocol::api::sessions::DeliveryReceiptResponse;
-use reviewq_protocol::ids::{ReportHash, ResourceId};
 use reviewq_protocol::reply::Success;
 
 use crate::entry::error::{ApiBytes, ApiPath as Path};
@@ -83,28 +83,4 @@ pub(in crate::entry::features) async fn feedback(
         StatusCode::ACCEPTED,
         Json(reviewq_core::sessions::messages::project(receipt)?),
     ))
-}
-
-pub(in crate::entry) fn feedback_reference(
-    receipt_id: ResourceId,
-    report_hash: ReportHash,
-    text: &str,
-    range: Option<dto::QuoteRef>,
-) -> Result<ReportRef, Error> {
-    let quote = match range {
-        Some(range) => {
-            let quote = ReportQuote::new(MessageBody::new(text)?, range.offset.get())?;
-            if quote.length() != range.length.get() {
-                return Err(Error::InvalidRequest);
-            }
-            Some(quote)
-        }
-        None if text.is_empty() => None,
-        None => return Err(Error::InvalidRequest),
-    };
-    Ok(ReportRef {
-        receipt_id: parse(receipt_id.as_str())?,
-        report_hash: parse(report_hash.as_str())?,
-        quote,
-    })
 }

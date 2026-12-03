@@ -1,7 +1,7 @@
-//! One review with its runs, and one run with its sessions.
+//! One review with its runs.
 
 use reviewq_protocol::ids::numbers::Revision;
-use reviewq_protocol::ids::{AgentSessionId, ReviewId, RunId, SessionKey};
+use reviewq_protocol::ids::{ReviewId, RunId, SessionKey};
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::item::{ITEM_COLUMNS, ITEM_FROM, QueueItem, queue_item};
@@ -10,9 +10,9 @@ use super::{PageContext, focus, page_context};
 use crate::Error;
 use crate::actor::Actor;
 use crate::decisions::{self, Frontier};
-use crate::rows::{parse, parsed, path, text};
-use crate::sessions::identity::{HostProvider, LeadTarget};
-use crate::sessions::{lead_for_run, scope};
+use crate::rows::{parse, parsed, text};
+use crate::sessions::identity::HostProvider;
+use crate::sessions::scope;
 use crate::settings;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -46,33 +46,6 @@ pub struct ReviewOverview {
 pub struct DiscussionCounts {
     pub total: u32,
     pub open: Option<u32>,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct SessionSummary {
-    pub session_key: SessionKey,
-    pub parent: Option<SessionKey>,
-    pub provider: HostProvider,
-    pub native_id: AgentSessionId,
-    pub cwd: reviewq_utils::fs::AbsolutePath,
-    pub metadata: crate::sessions::SessionMetadata,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct SessionPosition {
-    pub context: PageContext,
-    pub run_id: RunId,
-    pub session_key: SessionKey,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct RunDetail {
-    pub lead: LeadTarget,
-    pub lead_metadata: crate::sessions::SessionMetadata,
-    pub sessions: Vec<SessionSummary>,
-    pub next_session: Option<SessionPosition>,
-    pub launch: Option<crate::launch::LaunchDetails>,
-    pub request_evidence: Option<crate::launch::RequestEvidence>,
 }
 
 pub(super) fn overview(
@@ -158,74 +131,5 @@ pub(super) fn overview(
         frontier: decisions::capture_frontier(connection, &review_id, &runs)?,
         runs,
         next_run,
-    })
-}
-
-pub(super) fn run_detail(
-    connection: &Connection,
-    actor: Actor,
-    run_id: RunId,
-    after: Option<SessionPosition>,
-    limit: u16,
-) -> Result<RunDetail, Error> {
-    let access = scope(connection, &actor)?;
-    let lead = lead_for_run(connection, &run_id)?.ok_or(Error::NotFound)?;
-    let source = super::identity(connection, lead.review_id())?;
-    allow_review(connection, access, lead.review_id(), &source)?;
-    let context = page_context(
-        connection,
-        &actor,
-        limit,
-        after.as_ref().map(|row| &row.context),
-    )?;
-    if after.as_ref().is_some_and(|row| row.run_id != run_id) {
-        return Err(Error::CursorExpired);
-    }
-    let lead_metadata =
-        crate::sessions::session_state::read_metadata(connection, lead.session_key().as_str())?;
-    let mut statement = connection.prepare_cached(
-        "SELECT s.session_key, s.parent_session_key, s.provider, s.agent_id, s.cwd,
-                s.agent_name, coalesce(s.agent_status, s.state), s.agent_started_at_ms,
-                coalesce(s.agent_model, c.model), coalesce(s.agent_effort, c.effort)
-         FROM sessions s LEFT JOIN session_presence c USING(session_key)
-         WHERE s.run_id=?1 AND s.session_key>?2 ORDER BY s.session_key LIMIT ?3",
-    )?;
-    let mut rows = statement.query(params![
-        run_id.as_str(),
-        after.as_ref().map_or("", |row| row.session_key.as_str()),
-        limit + 1
-    ])?;
-    let mut sessions = Vec::new();
-    while let Some(row) = rows.next()? {
-        let parent = row
-            .get::<_, Option<String>>(1)?
-            .map(|id| parse(&id))
-            .transpose()?;
-        sessions.push(SessionSummary {
-            session_key: parse(text(row, 0)?)?,
-            parent,
-            provider: parsed(row, 2)?,
-            native_id: parse(text(row, 3)?)?,
-            cwd: path(row.get(4)?)?,
-            metadata: crate::sessions::session_state::metadata_from_row(row, 5)?,
-        });
-    }
-    let next_session = if sessions.len() > usize::from(limit) {
-        sessions.pop();
-        sessions.last().map(|session| SessionPosition {
-            context,
-            run_id: run_id.clone(),
-            session_key: session.session_key.clone(),
-        })
-    } else {
-        None
-    };
-    Ok(RunDetail {
-        lead,
-        lead_metadata,
-        sessions,
-        next_session,
-        launch: crate::launch::run_launch_details(connection, &run_id)?,
-        request_evidence: crate::launch::request_evidence(connection, &run_id)?,
     })
 }
