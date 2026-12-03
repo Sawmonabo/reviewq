@@ -4,7 +4,7 @@ use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use data_encoding::HEXLOWER;
-use reviewq_agents::providers::AGENT_PROVIDERS;
+use reviewq_agents::AGENT_PROVIDERS;
 use reviewq_core::providers::agents::installer::files::{
     REGULAR, conflict, ensure_dir, exists, parent, private, refused_file, sync, write_json,
 };

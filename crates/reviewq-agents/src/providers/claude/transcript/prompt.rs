@@ -18,7 +18,7 @@ const MAX_NATIVE_PROMPT_BYTES: usize = 48_000;
 
 /// The end of the lead's file before a prompt is sent, which the prompt's readback starts
 /// from.
-pub fn claude_anchor(
+pub(crate) fn claude_anchor(
     session: &TranscriptSession,
     cancelled: &AtomicBool,
 ) -> Result<TranscriptAnchor, Error> {
@@ -43,7 +43,7 @@ pub fn claude_anchor(
 }
 
 /// Checks that the first user row after `anchor` is the prompt sent, with `entry` as its ID.
-pub fn claude_confirm_prompt(
+pub(crate) fn claude_confirm_prompt(
     session: &TranscriptSession,
     anchor: &TranscriptAnchor,
     entry: &InputId,

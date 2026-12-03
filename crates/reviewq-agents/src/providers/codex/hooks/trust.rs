@@ -26,7 +26,7 @@ const EXIT_GRACE: Duration = Duration::from_secs(1);
 
 /// What `revoke_hooks` did with Codex's trust in ReviewQ's own hooks.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum HookRevocation {
+pub(crate) enum HookRevocation {
     /// Codex no longer holds a trust entry for this many of them.
     Revoked(usize),
     /// Codex holds no trust entry for any of them.
@@ -135,7 +135,7 @@ impl Codex {
 /// server cannot be started or answers out of turn, refuses the write, or the exchange
 /// outlasts its deadline; the server is stopped and reaped either way. Once this wrote trust,
 /// the running Codex daemon is asked to reload it into its open conversations.
-pub async fn approve_hooks(
+pub(crate) async fn approve_hooks(
     executable: &Path,
     profile: &Path,
     command: &str,
@@ -171,7 +171,7 @@ pub async fn approve_hooks(
 /// success only once Codex lists each of them as untrusted, and fails as `approve_hooks` does.
 /// Once this removed trust, the running Codex daemon is asked to reload, so a conversation it
 /// holds open stops running hooks whose command the uninstall then removes.
-pub async fn revoke_hooks(
+pub(crate) async fn revoke_hooks(
     executable: &Path,
     profile: &Path,
     command: &str,

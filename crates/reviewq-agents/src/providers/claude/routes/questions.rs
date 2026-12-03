@@ -67,7 +67,10 @@ enum Outcome {
 
 /// Holds the question the body names open until it is answered in ReviewQ, then answers with
 /// the answers; `null` when the service stops first.
-pub(super) async fn watch(routes: &ClaudeRoutes, request: RouteRequest) -> Result<Box<RawValue>> {
+pub(super) async fn watch(
+    routes: &ClaudeRoutes<'_>,
+    request: RouteRequest,
+) -> Result<Box<RawValue>> {
     let command: Watch = request.decode()?;
     if !routes.core.sends_allowed() {
         return Err(Error::Unavailable);
@@ -113,7 +116,10 @@ pub(super) async fn watch(routes: &ClaudeRoutes, request: RouteRequest) -> Resul
 
 /// How the question the body names ended in the session: answered there, closed or no longer
 /// answerable.
-pub(super) async fn finish(routes: &ClaudeRoutes, request: RouteRequest) -> Result<Box<RawValue>> {
+pub(super) async fn finish(
+    routes: &ClaudeRoutes<'_>,
+    request: RouteRequest,
+) -> Result<Box<RawValue>> {
     let command: Finish = request.decode()?;
     let address = command.address.checked()?;
     let (lead, session) = routes.verified_context(command.context).await?;

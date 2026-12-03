@@ -15,7 +15,7 @@ use crate::commands::Failure;
 /// What the person needs to know about the agent's hooks after a link.
 #[derive(Clone, Copy, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub enum HooksNotice {
+pub(crate) enum HooksNotice {
     /// The agent does not trust them, and could not be made to.
     Pending,
     /// The agent trusts them, but ReviewQ has a reason to believe the linked conversation does
@@ -27,21 +27,21 @@ pub enum HooksNotice {
 /// once linked, and what to tell the person about the agent's hooks, when anything.
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct Linked {
-    pub review_id: ReviewId,
-    pub run_id: RunId,
-    pub lead_session_key: SessionKey,
+pub(crate) struct Linked {
+    pub(crate) review_id: ReviewId,
+    pub(crate) run_id: RunId,
+    pub(crate) lead_session_key: SessionKey,
     /// Always written by the link routes; absent from a registration reply that carries none.
     #[serde(default)]
-    pub rule: Option<Cow<'static, str>>,
+    pub(crate) rule: Option<Cow<'static, str>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub hooks_notice: Option<HooksNotice>,
+    pub(crate) hooks_notice: Option<HooksNotice>,
 }
 
 impl Linked {
     /// The reply to linking `lead`, with the standing `rule` and, when anything,
     /// `hooks_notice`.
-    pub fn new(lead: &LeadTarget, rule: &str, hooks_notice: Option<HooksNotice>) -> Self {
+    pub(crate) fn new(lead: &LeadTarget, rule: &str, hooks_notice: Option<HooksNotice>) -> Self {
         Self {
             review_id: lead.review_id().clone(),
             run_id: lead.run_id().clone(),
@@ -53,7 +53,7 @@ impl Linked {
 }
 
 /// Refuses a link or registration request of a protocol version other than 1.
-pub fn protocol(version: u16) -> Result<(), Error> {
+pub(crate) fn protocol(version: u16) -> Result<(), Error> {
     if version != 1 {
         return Err(Error::PreconditionFailed);
     }
@@ -61,7 +61,7 @@ pub fn protocol(version: u16) -> Result<(), Error> {
 }
 
 /// The link a link route answered with `status` and `body`, or the sentence for its refusal.
-pub fn link_result(status: u16, body: &[u8]) -> Result<Linked, Failure> {
+pub(crate) fn link_result(status: u16, body: &[u8]) -> Result<Linked, Failure> {
     if !(200..300).contains(&status) {
         let message = match status {
             401 => "ReviewQ did not accept the credential for this link.",
@@ -90,7 +90,7 @@ pub fn link_result(status: u16, body: &[u8]) -> Result<Linked, Failure> {
 
 /// What a link command prints for `linked` in the agent named `name`: the review's address on
 /// the dashboard at `browser`, and where to continue.
-pub fn link_text(browser: &str, linked: &Linked, name: &str) -> Result<String, Failure> {
+pub(crate) fn link_text(browser: &str, linked: &Linked, name: &str) -> Result<String, Failure> {
     let mut url = url::Url::parse(&format!("http://{browser}/"))?;
     url.query_pairs_mut()
         .append_pair("reviewId", linked.review_id.as_str())

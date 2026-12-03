@@ -8,7 +8,7 @@ use std::io::ErrorKind;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
-use reviewq_agents::providers::AGENT_PROVIDERS;
+use reviewq_agents::AGENT_PROVIDERS;
 use reviewq_core::providers::agents::installer::OwnedFile;
 
 use super::paths::Paths;
@@ -432,7 +432,7 @@ mod tests {
     use std::fs;
     use std::os::unix::fs::symlink;
 
-    use reviewq_agents::providers::AGENT_PROVIDERS;
+    use reviewq_agents::AGENT_PROVIDERS;
     use reviewq_core::providers::agents::installer::OwnedFile;
 
     use super::Folders;

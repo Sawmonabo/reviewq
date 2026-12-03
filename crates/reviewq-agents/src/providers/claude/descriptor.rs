@@ -9,7 +9,7 @@ use reviewq_core::providers::agents::descriptor::{
 };
 use reviewq_core::reports::refusals::CLAUDE_NOT_LINKED;
 
-pub const DESCRIPTOR: AgentDescriptor = AgentDescriptor {
+pub(crate) const DESCRIPTOR: AgentDescriptor = AgentDescriptor {
     id: "claude",
     name: "Claude Code",
     short_name: "Claude",
@@ -27,6 +27,7 @@ pub const DESCRIPTOR: AgentDescriptor = AgentDescriptor {
     home: AgentHome {
         variable: "CLAUDE_CONFIG_DIR",
         folder: ".claude",
+        relative_falls_back: false,
     },
     texts: AgentTexts {
         unusable: "Claude Code could not start, or answered what ReviewQ cannot read. Check that Claude Code is installed and up to date.",

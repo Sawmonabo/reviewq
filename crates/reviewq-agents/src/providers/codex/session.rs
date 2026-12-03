@@ -18,21 +18,21 @@ use super::recovery::CodexErrorInfo;
 
 #[derive(Deserialize)]
 pub(super) struct ThreadRead {
-    pub thread: Thread,
+    pub(crate) thread: Thread,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Thread {
-    pub id: String,
-    pub cwd: PathBuf,
+    pub(crate) id: String,
+    pub(crate) cwd: PathBuf,
     pub(super) parent_thread_id: Option<String>,
     source: Option<serde_json::Value>,
-    pub path: Option<PathBuf>,
-    pub status: ThreadState,
-    pub model: Option<String>,
-    pub model_provider: Option<String>,
-    pub reasoning_effort: Option<String>,
+    pub(crate) path: Option<PathBuf>,
+    pub(crate) status: ThreadState,
+    pub(crate) model: Option<String>,
+    pub(crate) model_provider: Option<String>,
+    pub(crate) reasoning_effort: Option<String>,
     name: Option<String>,
     agent_nickname: Option<String>,
     agent_role: Option<String>,
@@ -55,7 +55,7 @@ pub(super) enum ThreadState {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Turns {
-    pub data: Vec<Turn>,
+    pub(crate) data: Vec<Turn>,
     pub(super) next_cursor: Option<String>,
     pub(super) backwards_cursor: Option<String>,
 }
@@ -63,12 +63,12 @@ pub(super) struct Turns {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Turn {
-    pub id: String,
-    pub root_turn_id: Option<String>,
-    pub status: TurnState,
+    pub(crate) id: String,
+    pub(crate) root_turn_id: Option<String>,
+    pub(crate) status: TurnState,
     pub(super) completed_at: Option<i64>,
     pub(super) error: Option<TurnError>,
-    pub items: Vec<Item>,
+    pub(crate) items: Vec<Item>,
 }
 
 /// Where a turn is, read once from the turn's `status`. A status ReviewQ does not know keeps

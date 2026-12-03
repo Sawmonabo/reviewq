@@ -6,19 +6,93 @@
 use std::io::Write;
 use std::path::PathBuf;
 
-use reviewq_core::providers::agents::commands::{DaemonClient, DaemonRequest, RequestLimit};
+use reviewq_core::providers::agents::commands::{
+    AgentCommand, ArgKind, CommandArg, DaemonClient, DaemonRequest, RequestLimit, RequestProof,
+};
 use reviewq_core::sessions::identity::HostProvider;
 use reviewq_protocol::ids::AgentSessionId;
 use serde::Deserialize;
 
-use crate::commands::{Answer, Failure, INPUT_LIMIT, forward, read_input};
+use crate::commands::{Answer, Failure, INPUT_LIMIT, forward, read_input, text};
 use crate::link::{Linked, link_result, link_text};
 use crate::providers::chosen_home;
 use crate::providers::claude::descriptor::DESCRIPTOR;
-use crate::providers::claude::routes::{HOOK, LINK, REGISTRATION};
+use crate::providers::claude::routes::{self, LINK, REGISTRATION, proof_headers};
 
-pub mod bridge;
+pub(crate) mod bridge;
 mod tool_calls;
+
+/// `reviewq internal claude-hook`, which Claude Code's hooks run.
+pub(crate) const HOOK: AgentCommand = AgentCommand {
+    name: "claude-hook",
+    about: None,
+    args: &[],
+    always_succeeds: true,
+    run: |input| Box::pin(async move { run_hook(&*input.daemon).await }),
+};
+
+/// `reviewq internal claude-companion <session-id>`, which the plugin runs to link or register
+/// its session.
+pub(crate) const REGISTER: AgentCommand = AgentCommand {
+    name: "claude-companion",
+    about: None,
+    args: &[
+        CommandArg {
+            name: "session_id",
+            long: None,
+            kind: ArgKind::Positional,
+            help: None,
+            choices: &[],
+            requires: None,
+            allow_hyphen_values: false,
+        },
+        CommandArg {
+            name: "target",
+            long: Some("target"),
+            kind: ArgKind::Value,
+            help: None,
+            choices: &[],
+            requires: None,
+            allow_hyphen_values: true,
+        },
+        CommandArg {
+            name: "proof_stdin",
+            long: Some("proof-stdin"),
+            kind: ArgKind::Flag,
+            help: Some(
+                "Read the plugin's companion proof from standard input as `{\"proof\": ...}`",
+            ),
+            choices: &[],
+            requires: None,
+            allow_hyphen_values: false,
+        },
+        CommandArg {
+            name: "transcript",
+            long: Some("transcript"),
+            kind: ArgKind::Path,
+            help: Some(
+                "The file Claude Code keeps the conversation in, which it may not have written yet",
+            ),
+            choices: &[],
+            requires: Some("target"),
+            allow_hyphen_values: false,
+        },
+    ],
+    always_succeeds: false,
+    // The command line requires the session ID.
+    run: |input| {
+        Box::pin(async move {
+            register(
+                &*input.daemon,
+                text(&input.args, "session_id")?.unwrap_or_default(),
+                text(&input.args, "target")?,
+                input.args.flag("proof_stdin"),
+                input.args.one("transcript").map(PathBuf::from),
+            )
+            .await
+        })
+    },
+};
 
 /// The longest reply to a link or a registration read.
 const LINK_REPLY_LIMIT: usize = 16 * 1024;
@@ -64,14 +138,14 @@ struct Envelope<T> {
 }
 
 /// Claude Code's home folder: `CLAUDE_CONFIG_DIR`, else `.claude` under the user's home.
-pub fn home() -> Result<PathBuf, &'static str> {
+pub(crate) fn home() -> Result<PathBuf, &'static str> {
     chosen_home(&DESCRIPTOR.home).ok_or("cannot resolve the Claude configuration directory")
 }
 
 /// `path` under the home folder's real folder. Claude Code names its files under the home
 /// folder as it is configured, which may be a symlink, and the service knows the home folder by
 /// its real path.
-pub fn in_home(path: PathBuf) -> Result<PathBuf, Failure> {
+pub(crate) fn in_home(path: PathBuf) -> Result<PathBuf, Failure> {
     let home = home()?;
     Ok(match path.strip_prefix(&home) {
         Ok(rest) => home.canonicalize()?.join(rest),
@@ -82,7 +156,7 @@ pub fn in_home(path: PathBuf) -> Result<PathBuf, Failure> {
 /// `claude-companion`: links the session `session_id` to `target`, carrying the plugin's
 /// proof from standard input when `proof_stdin`, or without a target reads the session's
 /// registration. Prints `{linked,pendingLaunch,message,rule}` on one line.
-pub async fn register(
+pub(crate) async fn register(
     daemon: &dyn DaemonClient,
     session_id: String,
     target: Option<String>,
@@ -91,7 +165,9 @@ pub async fn register(
 ) -> Result<(), Failure> {
     let native: AgentSessionId = session_id.parse()?;
     let proof = if proof_stdin {
-        Some(serde_json::from_slice::<Proof>(&read_input(PROOF_INPUT_LIMIT)?)?.proof)
+        Some(request_proof(
+            serde_json::from_slice::<Proof>(&read_input(PROOF_INPUT_LIMIT)?)?.proof,
+        ))
     } else {
         None
     };
@@ -176,7 +252,7 @@ pub async fn register(
 /// subagent, other `SessionStart` sources and unlisted events are not forwarded. Fails on
 /// unreadable input or when ReviewQ does not answer; the caller ignores the failure so the
 /// session is never broken by this hook.
-pub async fn run_hook(daemon: &dyn DaemonClient) -> Result<(), Failure> {
+pub(crate) async fn run_hook(daemon: &dyn DaemonClient) -> Result<(), Failure> {
     let Some(bound) = std::env::var_os("REVIEWQ_CLAUDE_LINKED") else {
         return Ok(());
     };
@@ -216,7 +292,7 @@ pub async fn run_hook(daemon: &dyn DaemonClient) -> Result<(), Failure> {
         },
         "classic": event,
     }))?;
-    let reply = forward(daemon, HOOK, body).await?;
+    let reply = forward(daemon, routes::HOOK, body).await?;
     let Some(answer) = answer else {
         return Ok(());
     };
@@ -245,11 +321,19 @@ fn hold(reason: String) -> String {
 /// The plugin's proof a request carried, which travels on as a header, never in a body or
 /// argv. A request with none, from a session with no module yet, goes without it, and ReviewQ
 /// refuses it for a session it stores.
-fn plugin_proof(proof: Option<serde_json::Value>) -> Result<Option<String>, Failure> {
+fn plugin_proof(proof: Option<serde_json::Value>) -> Result<Option<RequestProof>, Failure> {
     match proof {
         None => Ok(None),
-        Some(serde_json::Value::String(proof)) => Ok(Some(proof)),
+        Some(serde_json::Value::String(proof)) => Ok(Some(request_proof(proof))),
         Some(_) => Err("Invalid ReviewQ companion proof.".into()),
+    }
+}
+
+/// The plugin's `proof`, which the request carries in its header.
+fn request_proof(proof: String) -> RequestProof {
+    RequestProof {
+        value: proof,
+        add: proof_headers,
     }
 }
 

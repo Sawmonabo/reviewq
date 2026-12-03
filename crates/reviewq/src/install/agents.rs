@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 
-use reviewq_agents::providers::AGENT_PROVIDERS;
+use reviewq_agents::AGENT_PROVIDERS;
 use reviewq_core::providers::agents::descriptor::AgentDescriptor;
 use reviewq_core::providers::agents::installer::{
     InstallContext, InstallError, ReleaseEntry, Stream, UnitSetting,
@@ -123,9 +123,10 @@ mod tests {
                 unit: home.join(".config/systemd/user/reviewq.service"),
                 start_socket: home.join(".config/systemd/user/reviewq-start.socket"),
                 start_door: home.join(".config/systemd/user/reviewq-start@.service"),
-                codex_home: home.join("codex home"),
-                claude_home: home.join("claude"),
-                claude_home_is_explicit: explicit,
+                agent_homes: vec![
+                    ("codex", home.join("codex home"), false),
+                    ("claude", home.join("claude"), explicit),
+                ],
             };
             let agents = contexts(&paths(named), None, None, None);
             let unit = service::unit(&paths(named), &template, &unit_settings(&agents))?;

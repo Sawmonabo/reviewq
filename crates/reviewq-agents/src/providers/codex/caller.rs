@@ -40,7 +40,7 @@ const PARENT_THREAD_ID: &str = "parent_thread_id";
 /// installation lacks. It holds nothing, so tool calls are read whether or not Codex is set up
 /// here, and it proves no thread: Codex itself does. Everything else answers as for a Codex
 /// that is not there.
-pub struct CodexSessions;
+pub(crate) struct CodexSessions;
 
 impl AgentSessions for CodexSessions {
     /// Reads the calling thread from `_meta`, with its parent thread and turn from the turn

@@ -40,7 +40,7 @@ struct ResponseValues {
 }
 
 /// The original tool invocation's ordered address in the verified rollout.
-pub async fn codex_opening(
+pub(crate) async fn codex_opening(
     binding: AgentBinding,
     path: PathBuf,
     call_id: String,
@@ -49,7 +49,7 @@ pub async fn codex_opening(
     codex_call(binding, None, path, call_id, position, None).await
 }
 
-pub async fn codex_question_opening(
+pub(crate) async fn codex_question_opening(
     session: TranscriptSession,
     path: PathBuf,
     call_id: String,
@@ -70,7 +70,7 @@ pub async fn codex_question_opening(
     })
 }
 
-pub async fn codex_question_answered(
+pub(crate) async fn codex_question_answered(
     session: TranscriptSession,
     path: PathBuf,
     key: QuestionKey,

@@ -1,11 +1,14 @@
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::OpenOptions;
 use std::io::{ErrorKind, Read};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use reviewq_agents::AGENT_PROVIDERS;
 use reviewq_platform::folders;
-use serde::Deserialize;
+use serde::de::{Error as _, IgnoredAny, MapAccess, Visitor};
+use serde::{Deserialize, Deserializer};
 
 const MAX_BYTES: u64 = 8192;
 /// The start door listens this far above the browser port.
@@ -13,16 +16,20 @@ const START_PORT_OFFSET: u16 = 4;
 type Failure = Box<dyn std::error::Error + Send + Sync>;
 
 #[derive(Deserialize)]
-#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+#[serde(default, rename_all = "camelCase")]
 pub(crate) struct Settings {
     pub port: u16,
     pub poll_seconds: u64,
     pub desktop_notifications: bool,
-    pub claude_command: Option<String>,
-    pub codex_command: Option<String>,
     pub chromium_command: Option<String>,
     pub wsl_distribution: Option<String>,
+    /// Each agent's program, by the setting's key in `runtime.json`.
+    #[serde(skip)]
+    agent_commands: BTreeMap<&'static str, String>,
 }
+
+/// An object that names each property once; reading it into a map would let the last win.
+struct OnceEach;
 
 impl Default for Settings {
     fn default() -> Self {
@@ -30,10 +37,9 @@ impl Default for Settings {
             port: 8766,
             poll_seconds: 300,
             desktop_notifications: true,
-            claude_command: None,
-            codex_command: None,
             chromium_command: None,
             wsl_distribution: None,
+            agent_commands: BTreeMap::new(),
         }
     }
 }
@@ -108,7 +114,8 @@ impl Settings {
                         && !value.starts_with('-')
                         && !value.chars().any(char::is_control)
                 }),
-                "claudeCommand" | "codexCommand" | "chromiumCommand" => {
+                "chromiumCommand" => value.as_str().is_some_and(valid_command),
+                key if agent_command_key(key).is_some() => {
                     value.as_str().is_some_and(valid_command)
                 }
                 _ => return Err(invalid("unexpected property")),
@@ -117,8 +124,13 @@ impl Settings {
                 return Err(invalid(key));
             }
         }
-        let mut settings: Self = serde_json::from_slice(&bytes)
+        let mut settings: Self = serde_json::from_slice::<OnceEach>(&bytes)
+            .and_then(|_| serde_json::from_slice(&bytes))
             .map_err(|_| invalid("duplicate or unsupported property"))?;
+        settings.agent_commands = fields
+            .iter()
+            .filter_map(|(key, value)| Some((agent_command_key(key)?, value.as_str()?.to_owned())))
+            .collect();
         if validation && !fields.contains_key("port") {
             settings.port = 8768;
         }
@@ -137,11 +149,32 @@ impl Settings {
 
     /// The program an agent's command setting names, by the setting's key in `runtime.json`.
     pub(crate) fn command(&self, key: &str) -> Option<&str> {
-        match key {
-            "codexCommand" => self.codex_command.as_deref(),
-            "claudeCommand" => self.claude_command.as_deref(),
-            _ => None,
+        self.agent_commands.get(key).map(String::as_str)
+    }
+}
+
+impl<'de> Deserialize<'de> for OnceEach {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_map(OnceEach)
+    }
+}
+
+impl<'de> Visitor<'de> for OnceEach {
+    type Value = Self;
+
+    fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("an object")
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self, A::Error> {
+        let mut seen = BTreeSet::new();
+        while let Some(key) = map.next_key::<String>()? {
+            map.next_value::<IgnoredAny>()?;
+            if !seen.insert(key) {
+                return Err(A::Error::custom("duplicate property"));
+            }
         }
+        Ok(self)
     }
 }
 
@@ -155,6 +188,14 @@ pub(crate) fn start_port(browser: u16) -> Option<u16> {
 /// The browser port whose start door is `start`, the inverse of [`start_port`].
 pub(crate) fn browser_port(start: u16) -> Option<u16> {
     start.checked_sub(START_PORT_OFFSET)
+}
+
+/// The agent's own key when `key` is the setting that names an agent's program.
+fn agent_command_key(key: &str) -> Option<&'static str> {
+    AGENT_PROVIDERS
+        .iter()
+        .map(|agent| agent.descriptor.command_config_key)
+        .find(|known| *known == key)
 }
 
 fn valid_command(value: &str) -> bool {

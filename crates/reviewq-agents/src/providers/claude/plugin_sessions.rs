@@ -27,37 +27,37 @@ use sha2::{Digest, Sha256};
 
 use crate::providers::claude::routes::session_proof;
 
-pub use host::ClaudeHost;
+pub(crate) use host::ClaudeHost;
 
 mod host;
 #[cfg(test)]
 mod tests;
 
 /// What the plugin answers a question with: each prompt and its answer.
-pub type ClaudeQuestionAnswers = BTreeMap<String, String>;
+pub(crate) type ClaudeQuestionAnswers = BTreeMap<String, String>;
 
 /// One heartbeat of the plugin: the presence core stores, and what Claude stores of it.
-pub struct ClaudeReport {
-    pub generation: String,
-    pub sequence: u64,
-    pub activity: Option<HostActivity>,
-    pub turn: Option<TurnId>,
-    pub step: Option<u64>,
-    pub question_id: Option<InputId>,
-    pub latest_prompt: Option<InputId>,
-    pub latest_prompt_turn: Option<TurnId>,
-    pub latest_prompt_manual: bool,
-    pub model: Option<String>,
-    pub effort: Option<String>,
+pub(crate) struct ClaudeReport {
+    pub(crate) generation: String,
+    pub(crate) sequence: u64,
+    pub(crate) activity: Option<HostActivity>,
+    pub(crate) turn: Option<TurnId>,
+    pub(crate) step: Option<u64>,
+    pub(crate) question_id: Option<InputId>,
+    pub(crate) latest_prompt: Option<InputId>,
+    pub(crate) latest_prompt_turn: Option<TurnId>,
+    pub(crate) latest_prompt_manual: bool,
+    pub(crate) model: Option<String>,
+    pub(crate) effort: Option<String>,
     /// The process hosting the session, as the heartbeat helper named its parent.
-    pub host: Option<ClaudeHost>,
+    pub(crate) host: Option<ClaudeHost>,
     /// The SHA-256 of the companion proof the report carried, which its generation's first
     /// report registers and every later report and plugin request must match.
-    pub proof: [u8; 32],
+    pub(crate) proof: [u8; 32],
 }
 
 impl ClaudeReport {
-    pub fn validate(&self) -> Result<(), Error> {
+    pub(crate) fn validate(&self) -> Result<(), Error> {
         if self.generation.len() != 32
             || !self
                 .generation
@@ -82,7 +82,7 @@ impl ClaudeReport {
     }
 
     /// The presence core stores of the report of `session`, and Claude's own steps of it.
-    pub fn into_steps(self, session: &SessionKey) -> (PresenceReport, PresenceSteps) {
+    pub(crate) fn into_steps(self, session: &SessionKey) -> (PresenceReport, PresenceSteps) {
         let key = session.as_str().to_owned();
         let turn = self.turn.as_ref().map(|value| value.as_str().to_owned());
         let step = self.step.map(|value| value as i64);
@@ -124,18 +124,17 @@ impl ClaudeReport {
 
 /// What a Claude lead's readiness reads: its session, the turn it runs, whether it is idle,
 /// the request its running turn answers and the settings of its last turn.
-pub struct ClaudeWorkflowContext {
-    pub session: TranscriptSession,
-    pub active_turn: Option<TurnId>,
-    pub active_prompt: Option<InputId>,
-    pub idle: bool,
-    pub request: Option<InputId>,
-    pub ready: Option<ReadyWorkflow>,
-    pub terminal: Option<TurnResult>,
+pub(crate) struct ClaudeWorkflowContext {
+    pub(crate) session: TranscriptSession,
+    pub(crate) active_turn: Option<TurnId>,
+    pub(crate) idle: bool,
+    pub(crate) request: Option<InputId>,
+    pub(crate) ready: Option<ReadyWorkflow>,
+    pub(crate) terminal: Option<TurnResult>,
 }
 
 /// The end of the presences Claude's plugin reported. It holds nothing.
-pub struct ClaudeExpiry;
+pub(crate) struct ClaudeExpiry;
 
 impl HostExpiry for ClaudeExpiry {
     fn ending(&self, db: &Connection) -> Result<Vec<EndingPresence>, Error> {
@@ -240,16 +239,20 @@ impl PluginWrite<'_> {
 /// memory. Every request of the module carries it but the registration, the link and the
 /// heartbeat, which registers and matches the proof itself. The plugin's command hooks run
 /// outside the module and carry none.
-pub struct PluginProof(AgentStore);
+pub(crate) struct PluginProof(AgentStore);
 
 impl PluginProof {
-    pub fn new(store: AgentStore) -> Self {
+    pub(crate) fn new(store: AgentStore) -> Self {
         Self(store)
     }
 
     /// Admits a request that only the module can make for `session`: one carrying the proof
     /// its generation registered with its first heartbeat.
-    pub async fn require(&self, headers: &HeaderMap, session: &SessionKey) -> Result<(), Error> {
+    pub(crate) async fn require(
+        &self,
+        headers: &HeaderMap,
+        session: &SessionKey,
+    ) -> Result<(), Error> {
         let proof = session_proof(headers)?;
         prove(&self.0, session.clone(), proof, false).await
     }
@@ -257,7 +260,7 @@ impl PluginProof {
     /// Admits a link of the session `binding` names: while its module is live or unknown,
     /// only a link carrying that module's proof, so another process cannot move the session to
     /// another review. A session whose module is gone, or that has none yet, links as it is.
-    pub async fn require_to_link(
+    pub(crate) async fn require_to_link(
         &self,
         headers: &HeaderMap,
         binding: &AgentBinding,
@@ -285,7 +288,7 @@ impl RequestProof for PluginProof {
 /// Whether `proof` is the one `session`'s stored generation registered, or the session may go
 /// without one: before its first report, or once its presence is gone when `admit_gone`.
 /// `Unauthorized` otherwise.
-pub async fn prove(
+pub(crate) async fn prove(
     store: &AgentStore,
     session: SessionKey,
     proof: Option<[u8; 32]>,
@@ -313,7 +316,7 @@ pub async fn prove(
 
 /// Stores a permission prompt the plugin reports in `session`: unbound while its presence is
 /// unknown, else bound to the running turn at its step, unless that turn ended.
-pub fn permission(session: &SessionKey) -> AgentWrite<PermissionChange, PermissionPresence> {
+pub(crate) fn permission(session: &SessionKey) -> AgentWrite<PermissionChange, PermissionPresence> {
     let key = session.as_str().to_owned();
     Box::new(move |tx, presence| {
         let db: &Connection = tx;
@@ -346,7 +349,7 @@ pub fn permission(session: &SessionKey) -> AgentWrite<PermissionChange, Permissi
 }
 
 /// Clears `session`'s permission prompt, bound or not, as its turn ends.
-pub fn turn_ended(session: &SessionKey) -> AgentWrite<()> {
+pub(crate) fn turn_ended(session: &SessionKey) -> AgentWrite<()> {
     let key = session.as_str().to_owned();
     Box::new(move |tx, ()| {
         let db: &Connection = tx;
@@ -360,7 +363,7 @@ pub fn turn_ended(session: &SessionKey) -> AgentWrite<()> {
 }
 
 /// Exact canonical native result, independent of JSON field order.
-pub fn claude_answer_digest(answers: &ClaudeQuestionAnswers) -> Option<ReportHash> {
+pub(crate) fn claude_answer_digest(answers: &ClaudeQuestionAnswers) -> Option<ReportHash> {
     if !(1..=4).contains(&answers.len()) {
         return None;
     }
@@ -401,8 +404,7 @@ pub(super) fn workflow_context(
                              AND m.state='started' AND m.actor_key IS NOT NULL AND m.purpose IN ('user','report_feedback')
                      )) THEN p.latest_user_item_id END,
            coalesce(s.state='working',0),
-           coalesce(s.state='idle' AND s.questions_pending=0 AND c.permission_turn_id IS NULL,0),
-           CASE WHEN s.state='working' AND p.turn_id=p.latest_user_turn_id THEN p.latest_user_item_id END
+           coalesce(s.state='idle' AND s.questions_pending=0 AND c.permission_turn_id IS NULL,0)
          FROM session_presence p JOIN claude_plugin_sessions c USING(session_key)
          JOIN sessions s USING(session_key)
          WHERE p.session_key=?1 AND reviewq_presence_live(p.seen_at_ms)",
@@ -414,22 +416,20 @@ pub(super) fn workflow_context(
                     row.get::<_, Option<String>>(2)?,
                     row.get::<_, bool>(3)?,
                     row.get::<_, bool>(4)?,
-                    row.get::<_, Option<String>>(5)?,
                 ))
             },
         )
         .optional()?;
-    let (active_turn, request, ready, idle, active_prompt) =
-        if let Some((generation, seen, request, working, idle, prompt)) = live {
+    let (active_turn, request, ready, idle) =
+        if let Some((generation, seen, request, working, idle)) = live {
             (
                 seen.filter(|_| working).as_deref().map(parse).transpose()?,
                 request.as_deref().map(parse).transpose()?,
                 fresh(db, &lead, &generation)?.1,
                 idle,
-                prompt.as_deref().map(parse).transpose()?,
             )
         } else {
-            (None, None, None, false, None)
+            (None, None, None, false)
         };
     let terminal = if let Some(turn) = turn {
         db.query_row(
@@ -449,7 +449,6 @@ pub(super) fn workflow_context(
     Ok(ClaudeWorkflowContext {
         session,
         active_turn,
-        active_prompt,
         idle,
         request,
         ready,

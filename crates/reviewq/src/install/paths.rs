@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use futures_util::future::BoxFuture;
+use reviewq_agents::AGENT_PROVIDERS;
 use reviewq_core::providers::agents::descriptor::AgentDescriptor;
 use reviewq_core::providers::agents::installer::InstallLock;
 use reviewq_core::providers::agents::installer::files::{
@@ -28,9 +29,9 @@ pub(crate) struct Paths {
     pub start_socket: PathBuf,
     /// `reviewq-start@.service`, the template each start door connection runs.
     pub start_door: PathBuf,
-    pub codex_home: PathBuf,
-    pub claude_home: PathBuf,
-    pub claude_home_is_explicit: bool,
+    /// Each agent's home folder by the agent's ID, in the list's order, and whether its
+    /// variable named it.
+    pub agent_homes: Vec<(&'static str, PathBuf, bool)>,
 }
 
 impl Paths {
@@ -41,20 +42,25 @@ impl Paths {
         // `HOME` is absolute here, so each folder has its fallback under it.
         let config_home = folders::config_home().ok_or("HOME is not set.")?;
         let state_home = folders::state_home().ok_or("HOME is not set.")?;
-        let codex_home = env::var_os("CODEX_HOME")
-            .map(PathBuf::from)
-            .filter(|path| path.is_absolute())
-            .unwrap_or_else(|| home.join(".codex"));
-        let claude_config_dir = env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from);
-        let claude_home_is_explicit = claude_config_dir.is_some();
-        let claude_home = claude_config_dir.unwrap_or_else(|| home.join(".claude"));
-        for path in [
-            &profile,
-            &config_home,
-            &state_home,
-            &codex_home,
-            &claude_home,
-        ] {
+        let agent_homes = AGENT_PROVIDERS
+            .iter()
+            .map(|agent| {
+                let rule = &agent.descriptor.home;
+                let named = env::var_os(rule.variable).map(PathBuf::from);
+                let named_is_used = named
+                    .as_ref()
+                    .is_some_and(|path| path.is_absolute() || !rule.relative_falls_back);
+                let path = match &named {
+                    Some(path) if named_is_used => path.clone(),
+                    _ => home.join(rule.folder),
+                };
+                (agent.descriptor.id, path, named.is_some())
+            })
+            .collect::<Vec<_>>();
+        for path in [&profile, &config_home, &state_home]
+            .into_iter()
+            .chain(agent_homes.iter().map(|(_, path, _)| path))
+        {
             absolute(path)?;
         }
         Ok(Self {
@@ -68,24 +74,19 @@ impl Paths {
             home,
             config_home,
             state_home,
-            codex_home,
-            claude_home,
-            claude_home_is_explicit,
+            agent_homes,
         })
     }
 
-    /// An agent's home folder, and whether its variable named it. Each agent's home keeps
-    /// the rule it has always had: Codex's falls back when its variable is not absolute, and
-    /// Claude Code's refuses that.
+    /// An agent's home folder, and whether its variable named it.
     pub(crate) fn agent_home(&self, descriptor: &AgentDescriptor) -> (PathBuf, bool) {
-        match descriptor.id {
-            "codex" => (
-                self.codex_home.clone(),
-                env::var_os(descriptor.home.variable).is_some(),
-            ),
-            "claude" => (self.claude_home.clone(), self.claude_home_is_explicit),
-            _ => (self.home.join(descriptor.home.folder), false),
-        }
+        self.agent_homes
+            .iter()
+            .find(|(agent, _, _)| *agent == descriptor.id)
+            .map_or_else(
+                || (self.home.join(descriptor.home.folder), false),
+                |(_, path, named)| (path.clone(), *named),
+            )
     }
 
     pub(super) fn prepare(&self) -> Result<(), Failure> {
@@ -253,9 +254,7 @@ mod tests {
             unit: home.join("config/systemd/user/reviewq.service"),
             start_socket: home.join("config/systemd/user/reviewq-start.socket"),
             start_door: home.join("config/systemd/user/reviewq-start@.service"),
-            codex_home: home.join("codex"),
-            claude_home: home.join("claude"),
-            claude_home_is_explicit: false,
+            agent_homes: Vec::new(),
             home,
         };
         let uninstall = paths.lock()?;

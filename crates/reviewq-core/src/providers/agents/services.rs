@@ -1,15 +1,24 @@
-//! What an agent may call back: the handles core gives an agent when it builds it. Each
-//! handle runs its work inside core's own reads and writes.
+//! What an agent may call back: the handles core gives an agent when it builds it, and what
+//! start-up found for it. Each handle runs its work inside core's own reads and writes, and
+//! none keeps core open.
 
-use std::sync::Arc;
+use std::path::PathBuf;
+use std::sync::Weak;
 
 use futures_util::future::BoxFuture;
+use reviewq_protocol::tools::Tool;
+use reviewq_protocol::tools::validate::Validators;
 use reviewq_store::WriteTransaction;
 use rusqlite::Transaction;
+use serde_json::value::RawValue;
+use serde_json::{Map, Value};
+use tokio::sync::watch;
+use tokio::time::Instant;
 
 use crate::actor::Actor;
 use crate::events::Snapshot;
 use crate::providers::agents::identity::SessionTarget;
+use crate::providers::agents::installer::InstallContext;
 use crate::providers::agents::provider::TranscriptAnchor;
 use crate::sessions::identity::LeadTarget;
 use crate::sessions::readiness::ReadyWorkflow;
@@ -19,25 +28,43 @@ use crate::sessions::{
     PresenceReport, PresenceSteps, ProvenSubagent, TurnResult,
 };
 use crate::transcripts::TranscriptSession;
-use crate::{Core, Result};
+use crate::{Core, Result, WeakCore};
 
-/// The handles an agent may call back.
-#[derive(Clone)]
+/// What an agent is built with.
 pub struct AgentServices {
-    pub sessions: Arc<dyn SessionCallbacks>,
-    pub presence: Arc<dyn Presence>,
-    pub polling: Arc<dyn Polling>,
-    pub questions: Arc<dyn QuestionCallbacks>,
+    /// Core while it is open, which implements `SessionCallbacks`, `Presence`, `Polling` and
+    /// `QuestionCallbacks`. An agent upgrades it for each request and keeps only this.
+    pub core: WeakCore,
+    /// The one way in for a tool call, which start-up and the router hold.
+    pub tools: Weak<dyn ToolDispatch>,
     pub store: AgentStore,
+    pub runtime: AgentRuntime,
+}
+
+/// What start-up found for one agent, before core opened.
+pub struct AgentRuntime {
+    /// The agent's program: its configured command, else its name in `~/.local/bin`. `None` in a
+    /// validation run.
+    pub command: Option<PathBuf>,
+    /// The agent's home folder, when it is a folder. `None` in a validation run.
+    pub home: Option<PathBuf>,
+    /// The WSL distribution a Windows terminal opens a session in.
+    pub wsl_distribution: Option<String>,
+    /// The installed service's context of the agent's install steps; `None` for a foreground
+    /// or validation run.
+    pub installed: Option<InstallContext>,
+    /// Turns true when the service begins to stop.
+    pub shutdown: watch::Receiver<bool>,
 }
 
 /// The store's ordinary read and write, handed to an agent for the rows of its own tables.
+/// `Unavailable` once core is gone.
 #[derive(Clone)]
-pub struct AgentStore(Core);
+pub struct AgentStore(WeakCore);
 
 impl AgentStore {
     pub fn new(core: &Core) -> Self {
-        Self(core.clone())
+        Self(core.downgrade())
     }
 
     /// One read in the store's read transaction.
@@ -46,7 +73,7 @@ impl AgentStore {
         T: Send + 'static,
         F: FnOnce(&Transaction<'_>) -> Result<T> + Send + 'static,
     {
-        self.0.store().read(f).await
+        self.0.upgrade()?.store().read(f).await
     }
 
     /// One write in the store's write transaction; what it changed is announced after commit.
@@ -55,8 +82,24 @@ impl AgentStore {
         T: Send + 'static,
         F: FnOnce(&mut WriteTransaction<'_>) -> Result<T> + Send + 'static,
     {
-        self.0.store().write(f).await
+        self.0.upgrade()?.store().write(f).await
     }
+}
+
+/// The one way in for an agent's tool call, which the dispatcher implements.
+pub trait ToolDispatch: Send + Sync {
+    /// Runs the managing tool call `tool` for `actor`, in its place among the tool calls and
+    /// within its deadline from `arrived`; its result's JSON text, within the managing bound.
+    fn manage(
+        &self,
+        actor: Actor,
+        tool: Tool,
+        input: Map<String, Value>,
+        arrived: Instant,
+    ) -> BoxFuture<'_, Result<Box<RawValue>>>;
+
+    /// The reviewing tools' input validators, compiled once at start-up; `Unavailable` before.
+    fn validators(&self) -> Result<&Validators>;
 }
 
 /// Sessions an agent's own routes report: launches waiting to be claimed and subagents.

@@ -147,7 +147,7 @@ impl Core {
     }
 
     /// A handle on this core that does not keep it open.
-    pub(crate) fn downgrade(&self) -> WeakCore {
+    pub fn downgrade(&self) -> WeakCore {
         WeakCore(Arc::downgrade(&self.0))
     }
 }
@@ -196,13 +196,14 @@ pub struct Options {
     pub stopping: watch::Receiver<bool>,
 }
 
-/// A core that memory held inside it reaches without keeping it open.
+/// A core that what it holds reaches without keeping it open: its own memory, and the agents
+/// in its registry.
 #[derive(Clone)]
-pub(crate) struct WeakCore(Weak<Inner>);
+pub struct WeakCore(Weak<Inner>);
 
 impl WeakCore {
-    /// The core while it is open; `Unavailable` once it closed.
-    pub(crate) fn upgrade(&self) -> Result<Core, Error> {
+    /// The core while it is open; `Unavailable` once it is gone.
+    pub fn upgrade(&self) -> Result<Core, Error> {
         self.0.upgrade().map(Core).ok_or(Error::Unavailable)
     }
 }

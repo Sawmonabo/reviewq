@@ -3,7 +3,6 @@ use std::time::Duration;
 
 use futures_util::future::BoxFuture;
 use reqwest::Client;
-use reviewq_agents::providers::claude::routes::proof_headers;
 use reviewq_core::providers::agents::commands::{
     DaemonClient, DaemonReply, DaemonRequest, RequestLimit,
 };
@@ -169,7 +168,7 @@ impl DaemonClient for Daemon {
             };
             let mut headers = self.0.bridge_headers()?;
             if let Some(proof) = &request.proof {
-                proof_headers(&mut headers, proof)?;
+                (proof.add)(&mut headers, &proof.value)?;
             }
             let path = format!("/api/v1{}", request.path);
             let response = bridge_as(&client, &self.0, &path, request.body, headers).await?;

@@ -46,6 +46,9 @@ pub struct AgentMark {
 pub struct AgentHome {
     pub variable: &'static str,
     pub folder: &'static str,
+    /// What the installer does when the variable names a relative path: use the folder under
+    /// the user's home instead, or keep it and refuse to install.
+    pub relative_falls_back: bool,
 }
 
 /// The agent's whole sentences.

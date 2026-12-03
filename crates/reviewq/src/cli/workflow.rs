@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use clap::Args;
 use reqwest::{Client, StatusCode};
-use reviewq_agents::providers::AGENT_PROVIDERS;
+use reviewq_agents::AGENT_PROVIDERS;
 use reviewq_core::providers::agents::commands::TerminalClaim;
 use reviewq_protocol::ids::{ResourceId, SessionKey};
 use reviewq_protocol::reply::Success;

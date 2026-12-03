@@ -5,7 +5,7 @@
 //! has Claude Code: what needs Claude Code itself answers `Unavailable` without it.
 
 use std::path::PathBuf;
-use std::sync::{Arc, LazyLock};
+use std::sync::{Arc, LazyLock, Weak};
 
 use futures_util::future::BoxFuture;
 use http::HeaderValue;
@@ -14,11 +14,11 @@ use reviewq_core::providers::agents::identity::{AgentBinding, AgentIdentity};
 use reviewq_core::providers::agents::routes::{
     HeaderMap, Method, Route, RouteAccess, RouteHandler, RouteRequest, reply,
 };
-use reviewq_core::providers::agents::services::{AgentStore, SessionCallbacks};
+use reviewq_core::providers::agents::services::{AgentStore, SessionCallbacks, ToolDispatch};
 use reviewq_core::sessions::identity::{HostProvider, LeadTarget};
 use reviewq_core::sessions::{ClaudeContext, link_proven};
 use reviewq_core::transcripts::TranscriptSession;
-use reviewq_core::{Core, Error, Result};
+use reviewq_core::{Core, Error, Result, WeakCore};
 use reviewq_protocol::api::queue::ReviewSelection;
 use reviewq_protocol::ids::lowercase_hex;
 use reviewq_protocol::tools::managing::MAX_MANAGEMENT_REQUEST_BYTES;
@@ -29,7 +29,6 @@ use serde_json::value::RawValue;
 use sha2::{Digest, Sha256};
 use tokio::sync::watch;
 
-use crate::dispatcher::Dispatcher;
 use crate::link::{Linked, protocol};
 use crate::providers::claude::Claude;
 use crate::providers::claude::plugin_sessions::PluginProof;
@@ -41,24 +40,24 @@ mod questions;
 mod tools;
 
 /// Links the session `claude-companion --target` runs for to a review.
-pub const LINK: &str = "/agents/claude/link";
+pub(crate) const LINK: &str = "/agents/claude/link";
 /// The registered lead of the session `claude-companion` runs for, if any.
-pub const REGISTRATION: &str = "/agents/claude/registration";
+pub(crate) const REGISTRATION: &str = "/agents/claude/registration";
 /// The plugin's report of its session's presence, which a held message is offered on.
-pub const HEARTBEAT: &str = "/agents/claude/heartbeat";
+pub(crate) const HEARTBEAT: &str = "/agents/claude/heartbeat";
 /// The plugin's check before it hands an offered message over.
-pub const DELIVERY_CHECK: &str = "/agents/claude/delivery-check";
+pub(crate) const DELIVERY_CHECK: &str = "/agents/claude/delivery-check";
 /// The plugin's hook events and how its send of a message ended.
-pub const HOOK: &str = "/agents/claude/hook";
+pub(crate) const HOOK: &str = "/agents/claude/hook";
 /// A question the session asks, held until it is answered.
-pub const QUESTION: &str = "/agents/claude/question";
+pub(crate) const QUESTION: &str = "/agents/claude/question";
 /// How a held question ended in the session.
-pub const QUESTION_FINISHED: &str = "/agents/claude/question-finished";
+pub(crate) const QUESTION_FINISHED: &str = "/agents/claude/question-finished";
 /// One managing tool call; the body names the tool.
-pub const MANAGING: &str = "/tools/managing";
+pub(crate) const MANAGING: &str = "/tools/managing";
 /// The proof the plugin's module made with its generation and keeps only in memory. It reaches
 /// the hidden command on standard input and travels on in this header.
-pub const PROOF_HEADER: &str = "x-reviewq-session-proof";
+pub(crate) const PROOF_HEADER: &str = "x-reviewq-session-proof";
 /// Largest body of the link, the registration, the heartbeat, the delivery check and the hook.
 const SESSION_BODY_LIMIT: usize = 16_384;
 /// Largest body of a held question.
@@ -77,25 +76,37 @@ static REVIEWING: LazyLock<Vec<(Tool, String)>> = LazyLock::new(|| {
         .collect()
 });
 
-/// What Claude Code's routes call besides Claude Code itself: core, the tool calls'
-/// dispatcher, and the service's shutdown, which ends a held question.
-pub struct RouteServices {
-    pub core: Core,
-    pub dispatcher: Arc<Dispatcher>,
-    pub shutdown: watch::Receiver<bool>,
+/// What Claude Code's routes call besides Claude Code itself: core and the tool calls'
+/// dispatcher while they are there, Claude Code's rows, and the service's shutdown, which
+/// ends a held question. None of them keeps core open.
+pub(crate) struct RouteServices {
+    pub(crate) core: WeakCore,
+    pub(crate) tools: Weak<dyn ToolDispatch>,
+    pub(crate) store: AgentStore,
+    pub(crate) shutdown: watch::Receiver<bool>,
 }
 
 /// What Claude Code's routes share: the services, the plugin's proof, and Claude Code when
 /// this installation has it.
-struct ClaudeRoutes {
-    core: Core,
-    dispatcher: Arc<Dispatcher>,
+struct SharedRoutes {
+    core: WeakCore,
+    dispatcher: Weak<dyn ToolDispatch>,
     proof: PluginProof,
     shutdown: watch::Receiver<bool>,
+    claude: Weak<Claude>,
+}
+
+/// What one request of Claude Code's routes reaches: core, which holds it open until the
+/// request ends, and what the routes share.
+struct ClaudeRoutes<'a> {
+    core: Core,
+    dispatcher: &'a Weak<dyn ToolDispatch>,
+    proof: &'a PluginProof,
+    shutdown: &'a watch::Receiver<bool>,
     claude: Option<Arc<Claude>>,
 }
 
-impl ClaudeRoutes {
+impl ClaudeRoutes<'_> {
     /// Claude Code, when this installation has it; `Unavailable` otherwise.
     fn present(&self) -> Result<&Claude> {
         self.claude.as_deref().ok_or(Error::Unavailable)
@@ -247,14 +258,22 @@ struct Registration {
 
 /// One of Claude Code's routes, answered over the state they share.
 struct Handler {
-    routes: Arc<ClaudeRoutes>,
+    routes: Arc<SharedRoutes>,
     route: ClaudeRoute,
 }
 
 impl RouteHandler for Handler {
     fn handle(&self, request: RouteRequest) -> BoxFuture<'_, Result<Box<RawValue>>> {
         Box::pin(async move {
-            let routes = &*self.routes;
+            let shared = &*self.routes;
+            let core = shared.core.upgrade()?;
+            let routes = &ClaudeRoutes {
+                core,
+                dispatcher: &shared.dispatcher,
+                proof: &shared.proof,
+                shutdown: &shared.shutdown,
+                claude: shared.claude.upgrade(),
+            };
             match self.route {
                 ClaudeRoute::Link => routes.link(request).await,
                 ClaudeRoute::Registration => routes.registration(request).await,
@@ -285,13 +304,13 @@ enum ClaudeRoute {
 }
 
 /// The path of the reviewing tool whose route segment is `segment`.
-pub fn reviewing_path(segment: &str) -> String {
+pub(crate) fn reviewing_path(segment: &str) -> String {
     format!("/tools/reviewing/{segment}")
 }
 
 /// The SHA-256 of the plugin's proof a request carries, which is what the store keeps; `None`
 /// when it carries none. One proof of 32 bytes in lowercase hex, or `Unauthorized`.
-pub fn session_proof(headers: &HeaderMap) -> Result<Option<[u8; 32]>> {
+pub(crate) fn session_proof(headers: &HeaderMap) -> Result<Option<[u8; 32]>> {
     match headers.get_all(PROOF_HEADER).iter().count() {
         0 => return Ok(None),
         1 => {}
@@ -311,7 +330,7 @@ pub fn session_proof(headers: &HeaderMap) -> Result<Option<[u8; 32]>> {
 
 /// Adds the plugin's `proof`, 32 bytes in lowercase hex, to a request's `headers`, marked
 /// sensitive; `InvalidRequest` for any other text.
-pub fn proof_headers(headers: &mut HeaderMap, proof: &str) -> Result<()> {
+pub(crate) fn proof_headers(headers: &mut HeaderMap, proof: &str) -> Result<()> {
     if !lowercase_hex(proof, 64) {
         return Err(Error::InvalidRequest);
     }
@@ -325,16 +344,17 @@ pub fn proof_headers(headers: &mut HeaderMap, proof: &str) -> Result<()> {
 /// Without it the reviewing and managing tools and the hook's stop and compaction events
 /// answer as with it, the link answers `Unavailable` once its protocol is checked, and every
 /// other route once it read the session's lead.
-pub(super) fn routes(services: RouteServices, claude: Option<Arc<Claude>>) -> Vec<Route> {
+pub(super) fn routes(services: RouteServices, claude: Weak<Claude>) -> Vec<Route> {
     let RouteServices {
         core,
-        dispatcher,
+        tools,
+        store,
         shutdown,
     } = services;
-    let routes = Arc::new(ClaudeRoutes {
-        proof: PluginProof::new(AgentStore::new(&core)),
+    let routes = Arc::new(SharedRoutes {
         core,
-        dispatcher,
+        dispatcher: tools,
+        proof: PluginProof::new(store),
         shutdown,
         claude,
     });

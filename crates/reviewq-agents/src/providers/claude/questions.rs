@@ -25,7 +25,7 @@ use super::Claude;
 use super::plugin_sessions::{ClaudeQuestionAnswers, claude_answer_digest};
 
 /// The most bytes of a question call's input that are read.
-pub const MAX_INPUT_BYTES: usize = 42 * 1024;
+pub(crate) const MAX_INPUT_BYTES: usize = 42 * 1024;
 
 const MAX_FORMS: usize = 64;
 const MAX_SESSION_FORMS: usize = 8;
@@ -59,7 +59,7 @@ struct Submission {
 }
 
 impl Claude {
-    pub fn watch_question(
+    pub(crate) fn watch_question(
         &self,
         session: TranscriptSession,
         address: HeldQuestion,
@@ -120,7 +120,7 @@ impl Claude {
         Ok(receiver)
     }
 
-    pub fn settle_question(
+    pub(crate) fn settle_question(
         &self,
         session: &TranscriptSession,
         address: &HeldQuestion,
@@ -266,7 +266,7 @@ struct ToolOption {
 }
 
 /// The questions of one call's input, or `None` when the input is not a valid question set.
-pub fn project(input: &[u8]) -> Option<Vec<Question>> {
+pub(crate) fn project(input: &[u8]) -> Option<Vec<Question>> {
     if input.len() > MAX_INPUT_BYTES {
         return None;
     }

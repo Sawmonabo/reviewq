@@ -2,7 +2,7 @@
 //! calls: the plugin proves the linked session and names the calling subagent, and the session
 //! ties the call to the Claude run it leads.
 
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use futures_util::future::BoxFuture;
 use reviewq_core::Error;
@@ -14,7 +14,7 @@ use reviewq_core::providers::agents::provider::{
     TranscriptAnchor,
 };
 use reviewq_core::providers::agents::routes::Route;
-use reviewq_core::providers::agents::services::AgentStore;
+use reviewq_core::providers::agents::transcript::TranscriptFormat;
 use reviewq_core::sessions::identity::{HostProvider, LeadTarget};
 use reviewq_core::sessions::readiness::{Readiness, ReadinessCheck};
 use reviewq_core::sessions::{
@@ -26,10 +26,10 @@ use reviewq_protocol::ids::{AgentSessionId, InputId, SessionKey, TurnId};
 use reviewq_utils::fs::AbsolutePath;
 use rusqlite::Connection;
 
-use super::cli::Cli;
 use super::descriptor::DESCRIPTOR;
 use super::plugin_sessions::{ClaudeExpiry, PluginProof};
 use super::routes::{RouteServices, routes};
+use super::transcript::CLAUDE;
 use super::transcript::locate::{claude_lead_source, inspect_claude_lead, verified_claude_child};
 use super::transcript::prompt::{claude_anchor, claude_confirm_prompt};
 use super::{Claude, jobs, readiness, validate_id};
@@ -38,7 +38,7 @@ use crate::providers::absent::{AbsentAgent, AbsentPart};
 /// Claude Code when this installation lacks its home folder. It fills the parts Claude Code
 /// fills below, so the registry still reads it as polling and not resuming a lost session.
 /// `absent` gives it Claude Code's routes and its check of the plugin's proof.
-pub const ABSENT: AbsentAgent = AbsentAgent {
+pub(crate) const ABSENT: AbsentAgent = AbsentAgent {
     descriptor: &DESCRIPTOR,
     sessions: &ClaudeSessions,
     direct_send: false,
@@ -48,42 +48,16 @@ pub const ABSENT: AbsentAgent = AbsentAgent {
     recovery: false,
     live_transcript: false,
     request_proof: None,
+    transcript: &CLAUDE,
     routes: Vec::new(),
 };
 
-/// Claude Code as one agent: the transcript side answers the questions and hands messages
-/// over, the presence its plugin reports tells whether a lead is ready, and the program
-/// launches, stops and reopens jobs. With a home folder but no program, links and the plugin
-/// still work, and the launcher and interrupt answer as an absent agent's. Each part is the
-/// object start-up already built and shares with its other holders.
-pub struct ClaudeCode {
-    claude: Arc<Claude>,
-    cli: Option<Arc<Cli>>,
-    store: AgentStore,
-    proof: PluginProof,
-    routes: Vec<Route>,
-}
-
-impl ClaudeCode {
-    pub fn new(claude: Arc<Claude>, cli: Option<Arc<Cli>>, store: AgentStore) -> Self {
-        Self {
-            proof: PluginProof::new(store.clone()),
-            claude,
-            cli,
-            store,
-            routes: Vec::new(),
-        }
-    }
-
-    /// Claude Code with its routes over `services`.
-    pub fn serving(mut self, services: RouteServices) -> Self {
-        self.routes = routes(services, Some(self.claude.clone()));
-        self
-    }
-}
-
-/// Claude Code is built only with its home folder; its program is the `Cli`.
-impl AgentProvider for ClaudeCode {
+/// Claude Code is built only with its home folder; its program is the `Cli`. The transcript
+/// side answers the questions and hands messages over, the presence its plugin reports tells
+/// whether a lead is ready, and the program launches, stops and reopens jobs. With a home
+/// folder but no program, links and the plugin still work, and the launcher and interrupt
+/// answer as an absent agent's.
+impl AgentProvider for Claude {
     fn descriptor(&self) -> &'static AgentDescriptor {
         &DESCRIPTOR
     }
@@ -101,25 +75,29 @@ impl AgentProvider for ClaudeCode {
     }
 
     fn launcher(&self) -> &dyn AgentLauncher {
-        match self.cli.as_deref() {
+        match self.cli.as_ref() {
             Some(cli) => cli,
             None => &AbsentPart,
         }
     }
 
     fn questions(&self) -> &dyn AgentQuestions {
-        self.claude.as_ref()
+        self
     }
 
     fn interrupts(&self) -> &dyn AgentInterrupts {
-        match self.cli.as_deref() {
+        match self.cli.as_ref() {
             Some(cli) => cli,
             None => &AbsentPart,
         }
     }
 
+    fn transcript(&self) -> &'static dyn TranscriptFormat {
+        &CLAUDE
+    }
+
     fn polled_send(&self) -> Option<&dyn PolledSend> {
-        Some(self.claude.as_ref())
+        Some(self)
     }
 
     fn request_proof(&self) -> Option<&dyn RequestProof> {
@@ -134,7 +112,7 @@ impl AgentProvider for ClaudeCode {
 /// A tool call is read as `ClaudeSessions` reads it; a session is proven from its transcript
 /// in the home folder, without the program; readiness is read from the turn the plugin
 /// reports, and the terminal from the program's jobs.
-impl AgentSessions for ClaudeCode {
+impl AgentSessions for Claude {
     fn read_caller(&self, claim: CallerClaim) -> Result<CallerLookup, Error> {
         ClaudeSessions.read_caller(claim)
     }
@@ -142,9 +120,8 @@ impl AgentSessions for ClaudeCode {
     fn prove(&self, session: AgentSessionId) -> BoxFuture<'_, Result<SessionProof, Error>> {
         Box::pin(async move {
             validate_id(&session)?;
-            let home = self.claude.home.clone();
-            self.claude
-                .blocking_read(move |stopped| inspect_claude_lead(home, session, stopped))
+            let home = self.home.clone();
+            self.blocking_read(move |stopped| inspect_claude_lead(home, session, stopped))
                 .await
         })
     }
@@ -171,13 +148,7 @@ impl AgentSessions for ClaudeCode {
         turn: Option<&'a TurnId>,
         call: &'a str,
     ) -> BoxFuture<'a, Result<ActiveCall, Error>> {
-        Box::pin(readiness::active_call(
-            &self.claude,
-            &self.store,
-            lead,
-            turn,
-            call,
-        ))
+        Box::pin(readiness::active_call(self, &self.store, lead, turn, call))
     }
 
     fn terminal<'a>(
@@ -185,7 +156,7 @@ impl AgentSessions for ClaudeCode {
         session: &'a TranscriptSession,
         open: bool,
     ) -> BoxFuture<'a, Result<TerminalHandoff, Error>> {
-        match self.cli.as_deref() {
+        match self.cli.as_ref() {
             Some(cli) => Box::pin(jobs::terminal(&cli.terminal, session, open)),
             None => Box::pin(async { Ok(TerminalHandoff::ConfigureProvider) }),
         }
@@ -200,7 +171,7 @@ impl AgentSessions for ClaudeCode {
 /// this installation lacks. It holds nothing, so tool calls are read whether or not Claude Code
 /// is set up here, and it proves no session: Claude Code itself does. Everything else answers
 /// as for a Claude Code that is not there.
-pub struct ClaudeSessions;
+pub(crate) struct ClaudeSessions;
 
 impl AgentSessions for ClaudeSessions {
     /// Reads the binding the plugin posted. Claude Code files only through its plugin, so an
@@ -290,25 +261,25 @@ impl PolledSend for Claude {
 
 /// A subagent the plugin reported of a lead's session, before it is proven from the lead's
 /// transcript.
-pub struct ClaudeChild {
-    pub generation: String,
-    pub sequence: u64,
-    pub id: AgentSessionId,
-    pub parent: Option<AgentSessionId>,
-    pub cwd: AbsolutePath,
-    pub activity: HostActivity,
-    pub metadata: SessionMetadata,
+pub(crate) struct ClaudeChild {
+    pub(crate) generation: String,
+    pub(crate) sequence: u64,
+    pub(crate) id: AgentSessionId,
+    pub(crate) parent: Option<AgentSessionId>,
+    pub(crate) cwd: AbsolutePath,
+    pub(crate) activity: HostActivity,
+    pub(crate) metadata: SessionMetadata,
 }
 
 /// What the plugin's routes ask of Claude Code's home folder.
 impl Claude {
     /// Whether the plugin's session runs in this installation's Claude Code home folder.
-    pub fn accepts_profile(&self, profile: &AbsolutePath) -> bool {
+    pub(crate) fn accepts_profile(&self, profile: &AbsolutePath) -> bool {
         profile == &self.home
     }
 
     /// Proves `child`, which the plugin reported, from the transcript of its lead `root`.
-    pub async fn prove_child(
+    pub(crate) async fn prove_child(
         &self,
         root: TranscriptSession,
         child: ClaudeChild,
@@ -347,7 +318,7 @@ impl Claude {
     }
 
     /// Proves the session a plugin hook names from its transcript in this home folder.
-    pub async fn prove(&self, context: ClaudeContext) -> Result<SessionProof, Error> {
+    pub(crate) async fn prove(&self, context: ClaudeContext) -> Result<SessionProof, Error> {
         if context.profile != self.home {
             return Err(Error::Forbidden);
         }
@@ -371,10 +342,10 @@ impl Claude {
 
 /// Claude Code without its home folder: `ABSENT` with Claude Code's routes over `services`,
 /// which answer as without it, and its check of the plugin's proof, which reads only the store.
-pub fn absent(services: RouteServices) -> AbsentAgent {
+pub(crate) fn absent(services: RouteServices) -> AbsentAgent {
     AbsentAgent {
-        request_proof: Some(Box::new(PluginProof::new(AgentStore::new(&services.core)))),
-        routes: routes(services, None),
+        request_proof: Some(Box::new(PluginProof::new(services.store.clone()))),
+        routes: routes(services, Weak::new()),
         ..ABSENT
     }
 }

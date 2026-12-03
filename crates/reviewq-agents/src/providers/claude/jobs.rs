@@ -17,12 +17,12 @@ use super::descriptor::DESCRIPTOR;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct Job {
+pub(crate) struct Job {
     pub(super) session_id: Option<String>,
     cwd: PathBuf,
-    pub kind: JobKind,
-    pub id: Option<String>,
-    pub pid: Option<u32>,
+    pub(crate) kind: JobKind,
+    pub(crate) id: Option<String>,
+    pub(crate) pid: Option<u32>,
     pub(super) name: Option<String>,
     pub(super) started_at: Option<i64>,
     pub(super) state: Option<JobState>,
@@ -31,7 +31,7 @@ pub struct Job {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub enum JobKind {
+pub(crate) enum JobKind {
     Interactive,
     Background,
     #[serde(other)]
@@ -51,7 +51,7 @@ pub(super) enum JobState {
 
 /// The `claude` program run in `cwd` with only the listed variables of the service's
 /// environment, and `CLAUDE_CONFIG_DIR` when `config_dir` is given.
-pub fn program_command(executable: &Path, config_dir: Option<&Path>, cwd: &Path) -> Command {
+pub(crate) fn program_command(executable: &Path, config_dir: Option<&Path>, cwd: &Path) -> Command {
     let mut command = Command::new(executable);
     command
         .env_clear()
@@ -104,7 +104,7 @@ pub fn program_command(executable: &Path, config_dir: Option<&Path>, cwd: &Path)
     command
 }
 
-pub async fn claude_job(
+pub(crate) async fn claude_job(
     command: Command,
     cwd: &Path,
     session_id: &str,

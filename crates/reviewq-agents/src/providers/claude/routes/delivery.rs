@@ -191,7 +191,10 @@ enum Outcome {
 
 /// The plugin's check before it hands the offered message over: the message, its report
 /// reference and its settings, when the lead may still take it.
-pub(super) async fn check(routes: &ClaudeRoutes, request: RouteRequest) -> Result<Box<RawValue>> {
+pub(super) async fn check(
+    routes: &ClaudeRoutes<'_>,
+    request: RouteRequest,
+) -> Result<Box<RawValue>> {
     let command: Check = request.decode()?;
     if !routes.core.sends_allowed() {
         return Err(Error::Unavailable);
@@ -216,7 +219,10 @@ pub(super) async fn check(routes: &ClaudeRoutes, request: RouteRequest) -> Resul
 /// The Claude plugin's hook events. Replies `{data:null}`, except `stopping`, which gets the
 /// gate's `StopCheckReply`, and `compacted`, which gets the read-back's `ReadbackReply`. A session
 /// that leads no review gets `{block:false}` and an empty text for those two.
-pub(super) async fn hook(routes: &ClaudeRoutes, request: RouteRequest) -> Result<Box<RawValue>> {
+pub(super) async fn hook(
+    routes: &ClaudeRoutes<'_>,
+    request: RouteRequest,
+) -> Result<Box<RawValue>> {
     let command: Hook = request.decode()?;
     if !routes.core.sends_allowed() && !command.sends_nothing() {
         return Err(Error::Unavailable);
@@ -346,7 +352,7 @@ pub(super) async fn hook(routes: &ClaudeRoutes, request: RouteRequest) -> Result
 /// `stopping`: the gate's reply for the session's lead, or a release when the session leads
 /// no review. The hook names no turn, so the gate counts its blocks per stop sequence.
 async fn gate_hook(
-    routes: &ClaudeRoutes,
+    routes: &ClaudeRoutes<'_>,
     context: &ClaudeCommand,
     stop_hook_active: bool,
 ) -> Result<Box<RawValue>> {
@@ -361,7 +367,10 @@ async fn gate_hook(
 
 /// `compacted`: the read-back for the session's lead, or an empty text when the session
 /// leads no review.
-async fn read_back_hook(routes: &ClaudeRoutes, context: &ClaudeCommand) -> Result<Box<RawValue>> {
+async fn read_back_hook(
+    routes: &ClaudeRoutes<'_>,
+    context: &ClaudeCommand,
+) -> Result<Box<RawValue>> {
     let text = read_back(&routes.core, reviewing_session(routes, context).await?).await?;
     reply(&text)
 }
@@ -369,7 +378,7 @@ async fn read_back_hook(routes: &ClaudeRoutes, context: &ClaudeCommand) -> Resul
 /// The linked session a gate or read-back hook names, from the store alone: neither reads the
 /// transcript. `None` when the session leads no review.
 async fn reviewing_session(
-    routes: &ClaudeRoutes,
+    routes: &ClaudeRoutes<'_>,
     context: &ClaudeCommand,
 ) -> Result<Option<HookSession>> {
     match routes.registered_lead(context).await {

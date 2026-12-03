@@ -92,9 +92,7 @@ impl FileTranscripts {
     ) -> Result<&'static dyn TranscriptFormat, Error> {
         match &self.formats {
             FormatSource::Fixed(formats) => Ok(formats(agent)),
-            FormatSource::Registered(core) => {
-                Ok(core.upgrade()?.providers()?.transcript_format(agent))
-            }
+            FormatSource::Registered(core) => core.upgrade()?.providers()?.transcript_format(agent),
         }
     }
 

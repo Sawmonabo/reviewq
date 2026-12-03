@@ -14,7 +14,7 @@ use reviewq_core::providers::agents::provider::{
     RequestProof, SkillOption, TrackedSession, TranscriptAnchor,
 };
 use reviewq_core::providers::agents::routes::Route;
-use reviewq_core::providers::agents::transcript::LiveTranscript;
+use reviewq_core::providers::agents::transcript::{LiveTranscript, TranscriptFormat};
 use reviewq_core::sessions::identity::LeadTarget;
 use reviewq_core::sessions::interrupt::{InterruptClaim, InterruptGuard, InterruptState};
 use reviewq_core::sessions::readiness::ReadyWorkflow;
@@ -35,7 +35,7 @@ use tokio::sync::broadcast;
 /// An agent whose home folder or program this installation does not have. Each agent's folder
 /// declares its own, beside the present agent's parts, naming the optional parts the present
 /// one fills.
-pub struct AbsentAgent {
+pub(crate) struct AbsentAgent {
     pub(crate) descriptor: &'static AgentDescriptor,
     /// The agent's own reader: it holds nothing and reads a tool call from the claim alone, so
     /// it answers whether or not the agent is set up here. It proves no session.
@@ -49,6 +49,8 @@ pub struct AbsentAgent {
     /// The agent's check of its plugin's proof, which reads only the store, so it answers as
     /// with the agent.
     pub(crate) request_proof: Option<Box<dyn RequestProof>>,
+    /// The format of the agent's own transcript files, which reads them without the agent.
+    pub(crate) transcript: &'static dyn TranscriptFormat,
     /// The agent's routes: each answers as it does without the agent, `Unavailable` where it
     /// needs it.
     pub(crate) routes: Vec<Route>,
@@ -86,6 +88,10 @@ impl AgentProvider for AbsentAgent {
 
     fn interrupts(&self) -> &dyn AgentInterrupts {
         &AbsentPart
+    }
+
+    fn transcript(&self) -> &'static dyn TranscriptFormat {
+        self.transcript
     }
 
     fn direct_send(&self) -> Option<&dyn DirectSend> {

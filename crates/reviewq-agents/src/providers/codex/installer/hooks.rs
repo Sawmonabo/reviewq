@@ -285,7 +285,7 @@ fn remove_service_note(state: &Path) -> Result<(), InstallFailure> {
 /// while ReviewQ owns hooks: removing the last of them removes it too. Called on the
 /// service's async threads, the writer hands the file's write and sync to a blocking thread,
 /// and the reader counts the latest time noted at once, before that write lands.
-pub fn trust_record(
+pub(crate) fn trust_record(
     cx: &InstallContext,
 ) -> (
     impl Fn() -> Option<SystemTime> + Send + Sync + 'static,

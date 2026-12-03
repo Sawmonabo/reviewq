@@ -17,7 +17,6 @@ use crate::providers::git_hosting::registry::GitHostingRegistry;
 use crate::providers::issue_trackers::descriptor::IssueTrackerDescriptor;
 use crate::providers::issue_trackers::registry::IssueTrackerRegistry;
 use crate::sessions::identity::HostProvider;
-use crate::transcripts::file::Formats;
 use crate::{Error, Result};
 
 pub mod agents;
@@ -26,27 +25,24 @@ pub mod git_hosting;
 pub mod http;
 pub mod issue_trackers;
 
-/// The built providers of all three kinds, which core features look a provider up in, each
-/// agent's transcript file format, and what the browser is told about them.
+/// The built providers of all three kinds, which core features look a provider up in, and what
+/// the browser is told about them.
 pub struct Registries {
     agents: AgentRegistry,
     git_hosting: GitHostingRegistry,
     issue_trackers: IssueTrackerRegistry,
-    transcript_formats: Formats,
     /// Built once here: no provider is added, removed or changed after start-up.
     lists: ProviderLists,
 }
 
 impl Registries {
-    /// Holds the three registries and the transcript formats, and builds the provider lists.
-    /// `Internal` when providers of two kinds share an ID, since one notifications column holds
-    /// both agent and Git hosting sources, or when an agent's ID is not a provider ID: ReviewQ
-    /// does not start.
+    /// Holds the three registries and builds the provider lists. `Internal` when providers of two
+    /// kinds share an ID, since one notifications column holds both agent and Git hosting
+    /// sources, or when an agent's ID is not a provider ID: ReviewQ does not start.
     pub fn new(
         agents: AgentRegistry,
         git_hosting: GitHostingRegistry,
         issue_trackers: IssueTrackerRegistry,
-        transcript_formats: Formats,
     ) -> Result<Self> {
         let mut ids: Vec<&'static str> = Vec::new();
         for id in agents
@@ -79,7 +75,6 @@ impl Registries {
             agents,
             git_hosting,
             issue_trackers,
-            transcript_formats,
             lists,
         })
     }
@@ -97,8 +92,8 @@ impl Registries {
     }
 
     /// The format of `agent`'s own transcript files, whether or not the agent is set up here.
-    pub fn transcript_format(&self, agent: HostProvider) -> &'static dyn TranscriptFormat {
-        (self.transcript_formats)(agent)
+    pub fn transcript_format(&self, agent: HostProvider) -> Result<&'static dyn TranscriptFormat> {
+        Ok(self.agents.get(agent)?.provider.transcript())
     }
 
     /// What the browser is told about every provider: each descriptor's listed values and each

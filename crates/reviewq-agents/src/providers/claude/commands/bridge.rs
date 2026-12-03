@@ -2,7 +2,9 @@
 //! the plugin's proof added, and the reply printed for the plugin.
 
 use reviewq_core::actions::{DECLARE, RECONCILE};
-use reviewq_core::providers::agents::commands::{DaemonClient, DaemonRequest, RequestLimit};
+use reviewq_core::providers::agents::commands::{
+    AgentCommand, ArgKind, CommandArg, DaemonClient, DaemonRequest, RequestLimit,
+};
 use reviewq_protocol::ids::AgentSessionId;
 use reviewq_protocol::reply::ErrorCode;
 use reviewq_protocol::tools::Tool;
@@ -11,7 +13,7 @@ use serde::Deserialize;
 
 use super::tool_calls::{managing_call, reviewing_call};
 use super::{home, plugin_proof, session_key};
-use crate::commands::{Failure, read_input};
+use crate::commands::{Failure, read_input, text};
 use crate::providers::claude::descriptor::DESCRIPTOR;
 use crate::providers::claude::plugin_sessions::{
     ClaudeHost, ClaudeQuestionAnswers, claude_answer_digest,
@@ -31,9 +33,49 @@ const ACTION_INPUT_LIMIT: usize = 80 * 1024;
 /// Largest reply printed for the plugin.
 const REPLY_LIMIT: usize = 256 * 1024;
 
+/// `reviewq internal claude-bridge <operation> <session-id>`, which the plugin runs for each
+/// of its requests.
+pub(crate) const BRIDGE: AgentCommand = AgentCommand {
+    name: "claude-bridge",
+    about: None,
+    args: &[
+        CommandArg {
+            name: "operation",
+            long: None,
+            kind: ArgKind::Positional,
+            help: None,
+            choices: &BridgeOperation::NAMES,
+            requires: None,
+            allow_hyphen_values: false,
+        },
+        CommandArg {
+            name: "session_id",
+            long: None,
+            kind: ArgKind::Positional,
+            help: None,
+            choices: &[],
+            requires: None,
+            allow_hyphen_values: false,
+        },
+    ],
+    always_succeeds: false,
+    // The command line requires both and takes only the operations' names.
+    run: |input| {
+        Box::pin(async move {
+            let name = text(&input.args, "operation")?.unwrap_or_default();
+            let operation = BridgeOperation::ALL
+                .into_iter()
+                .find_map(|(operation, known)| (known == name).then_some(operation))
+                .ok_or("unknown operation")?;
+            let session_id = text(&input.args, "session_id")?.unwrap_or_default();
+            run_bridge(&*input.daemon, operation, session_id).await
+        })
+    },
+};
+
 /// The plugin's requests, each the value of `claude-bridge`'s first argument.
 #[derive(Clone, Copy)]
-pub enum BridgeOperation {
+pub(crate) enum BridgeOperation {
     Heartbeat,
     DeliveryCheck,
     Hook,
@@ -48,7 +90,7 @@ pub enum BridgeOperation {
 impl BridgeOperation {
     /// Each operation with its name as `claude-bridge` takes it, in the order the help lists
     /// them.
-    pub const ALL: [(Self, &'static str); 9] = [
+    pub(crate) const ALL: [(Self, &'static str); 9] = [
         (Self::Heartbeat, "heartbeat"),
         (Self::DeliveryCheck, "delivery-check"),
         (Self::Hook, "hook"),
@@ -59,6 +101,17 @@ impl BridgeOperation {
         (Self::Ledger, "ledger"),
         (Self::Manage, "manage"),
     ];
+
+    /// The operations' names, in the same order.
+    pub(crate) const NAMES: [&'static str; 9] = {
+        let mut names = [""; 9];
+        let mut index = 0;
+        while index < names.len() {
+            names[index] = Self::ALL[index].1;
+            index += 1;
+        }
+        names
+    };
 }
 
 /// The reason in a refusal's reply.
@@ -87,7 +140,7 @@ struct Code {
 /// `session_id` from standard input, adds the session's context, or its key for an action, and
 /// sends the plugin's proof as its header; then prints the reply's body, or fails with the
 /// sentence for a refusal. A tool call goes to its tool's route instead.
-pub async fn run_bridge(
+pub(crate) async fn run_bridge(
     daemon: &dyn DaemonClient,
     operation: BridgeOperation,
     session_id: String,

@@ -32,25 +32,25 @@ pub(super) const COLUMNS: &str =
 
 /// One process, identified across pid reuse, reboots and pid namespaces.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ClaudeHost {
-    pub pid: u32,
+pub(crate) struct ClaudeHost {
+    pub(crate) pid: u32,
     /// Field 22 of `/proc/<pid>/stat`: when the process started, in clock ticks after boot.
-    pub start_time: u64,
+    pub(crate) start_time: u64,
     /// `/proc/sys/kernel/random/boot_id` of the machine it runs on.
-    pub boot_id: String,
+    pub(crate) boot_id: String,
     /// The `/proc/self/ns/pid` link of the process that read `pid`, which names the pid
     /// namespace that number belongs to.
-    pub pid_namespace: String,
+    pub(crate) pid_namespace: String,
 }
 
 impl ClaudeHost {
     /// The process that started this one, or `None` when it cannot be read.
-    pub fn parent() -> Option<Self> {
+    pub(crate) fn parent() -> Option<Self> {
         Self::of(std::os::unix::process::parent_id())
     }
 
     /// Process `pid` as this process sees it, or `None` when it cannot be read.
-    pub fn of(pid: u32) -> Option<Self> {
+    pub(crate) fn of(pid: u32) -> Option<Self> {
         Some(Self {
             pid,
             start_time: process::start_time(pid)?,
@@ -60,7 +60,7 @@ impl ClaudeHost {
     }
 
     /// Whether the pid names a process and every label fits and none is empty.
-    pub fn is_valid(&self) -> bool {
+    pub(crate) fn is_valid(&self) -> bool {
         self.pid != 0
             && [&self.boot_id, &self.pid_namespace]
                 .iter()
@@ -69,7 +69,7 @@ impl ClaudeHost {
 
     /// Whether this process names this service's own boot and pid namespace, read now.
     /// Anything unreadable is not.
-    pub fn is_local(&self) -> bool {
+    pub(crate) fn is_local(&self) -> bool {
         process::boot_id().is_some_and(|boot| boot == self.boot_id)
             && process::pid_namespace().is_some_and(|namespace| namespace == self.pid_namespace)
     }
@@ -78,7 +78,7 @@ impl ClaudeHost {
     /// service now runs on another boot, or on the same boot and pid namespace the process
     /// has ended (`process::ended`). Anything unreadable or unclear, and another pid namespace
     /// on the same boot, proves nothing.
-    pub fn is_dead(&self) -> bool {
+    pub(crate) fn is_dead(&self) -> bool {
         match process::boot_id() {
             None => false,
             Some(boot) if boot != self.boot_id => true,

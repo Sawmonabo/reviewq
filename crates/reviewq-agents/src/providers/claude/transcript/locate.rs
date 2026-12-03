@@ -19,7 +19,7 @@ use super::{CLAUDE, read_identity};
 
 /// The canonical path of the file that proves the Claude lead `binding` names: `path` when
 /// its rows prove it, or, with no `path`, the file found under the profile's project folders.
-pub fn verified_claude_source(
+pub(crate) fn verified_claude_source(
     binding: &AgentBinding,
     path: Option<&AbsolutePath>,
     cancelled: &AtomicBool,
@@ -40,7 +40,7 @@ pub fn verified_claude_source(
 /// only with its first row. `None` when `path` holds another conversation, or no path is
 /// given and no file is found. A path kept unwritten proves nothing, and every read of the
 /// file proves its rows.
-pub fn claude_lead_source(
+pub(crate) fn claude_lead_source(
     binding: &AgentBinding,
     path: Option<&AbsolutePath>,
     cancelled: &AtomicBool,
@@ -62,7 +62,7 @@ pub fn claude_lead_source(
 
 /// Reads the exact user's requested lead UUID in this profile. The cwd comes from
 /// the native row, since the configured review checkout is a separate choice.
-pub fn inspect_claude_lead(
+pub(crate) fn inspect_claude_lead(
     profile: AbsolutePath,
     native: AgentSessionId,
     cancelled: &AtomicBool,
@@ -146,7 +146,7 @@ pub fn inspect_claude_lead(
 
 /// The canonical path of a Claude subagent's file beside its root's file, when its rows
 /// prove the child.
-pub fn verified_claude_child(
+pub(crate) fn verified_claude_child(
     root: &TranscriptSession,
     child: &AgentBinding,
     cancelled: &AtomicBool,

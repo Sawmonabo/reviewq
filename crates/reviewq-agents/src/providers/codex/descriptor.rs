@@ -9,7 +9,7 @@ use reviewq_core::providers::agents::descriptor::{
 };
 use reviewq_core::reports::refusals::CODEX_NOT_LINKED;
 
-pub const DESCRIPTOR: AgentDescriptor = AgentDescriptor {
+pub(crate) const DESCRIPTOR: AgentDescriptor = AgentDescriptor {
     id: "codex",
     name: "Codex",
     short_name: "Codex",
@@ -28,6 +28,7 @@ pub const DESCRIPTOR: AgentDescriptor = AgentDescriptor {
     home: AgentHome {
         variable: "CODEX_HOME",
         folder: ".codex",
+        relative_falls_back: true,
     },
     texts: AgentTexts {
         unusable: "Codex answered with an error or a reply ReviewQ cannot read. Check that Codex and ReviewQ are up to date.",

@@ -17,7 +17,7 @@ use reviewq_core::providers::agents::services::AgentStore;
 use reviewq_core::reports;
 use reviewq_core::sessions::identity::{HostProvider, LeadTarget};
 use reviewq_core::sessions::{HookSession, link_proven};
-use reviewq_core::{Core, Error, Result};
+use reviewq_core::{Error, Result, WeakCore};
 use reviewq_protocol::api::queue::ReviewSelection;
 use reviewq_protocol::ids::{AgentSessionId, ResourceId};
 use reviewq_protocol::tools::calls::{CompactionReply, CompactionRequest, StopCheckRequest};
@@ -29,23 +29,23 @@ use crate::link::{HooksNotice, Linked, protocol};
 use crate::providers::codex::Codex;
 
 /// Links the Codex conversation a person runs `reviewq link` in to a review.
-pub const LINK: &str = "/agents/codex/link";
+pub(crate) const LINK: &str = "/agents/codex/link";
 /// The registered lead of a Codex conversation, which `reviewq action` asks for.
-pub const REGISTRATION: &str = "/agents/codex/registration";
+pub(crate) const REGISTRATION: &str = "/agents/codex/registration";
 /// Whether Codex's stop hook has reported on this installation; a signed control read the
 /// installer makes.
-pub const HOOKS: &str = "/agents/codex/hooks";
+pub(crate) const HOOKS: &str = "/agents/codex/hooks";
 /// Codex's `Stop` hook asks whether the conversation's turn may end.
-pub const STOP_CHECK: &str = "/agents/codex/stop-check";
+pub(crate) const STOP_CHECK: &str = "/agents/codex/stop-check";
 /// Codex's `SessionStart` hook after compaction asks for the reminder.
-pub const REMINDER: &str = "/agents/codex/reminder";
+pub(crate) const REMINDER: &str = "/agents/codex/reminder";
 /// Largest body of the link, registration, stop check and reminder.
 const MAX_HOOK_BODY_BYTES: usize = 4 * 1024;
 
-/// What Codex's routes share: core, whose review sources a link resolves its target in, the
-/// conversations whose hooks reported, and Codex when this installation has it.
+/// What Codex's routes share: core while it is open, whose review sources a link resolves its
+/// target in, the conversations whose hooks reported, and Codex when this installation has it.
 struct CodexRoutes {
-    core: Core,
+    core: WeakCore,
     store: AgentStore,
     reported: ReportedThreads,
     /// Set once the stored report of the stop hook is known, so later stop requests read
@@ -64,7 +64,8 @@ impl CodexRoutes {
     async fn link(&self, request: RouteRequest) -> Result<Box<RawValue>> {
         let command: LinkCommand = request.decode()?;
         protocol(command.protocol_version)?;
-        let source = self.core.settings().reader().await?;
+        let core = self.core.upgrade()?;
+        let source = core.settings().reader().await?;
         let codex = self.present()?;
         let thread: AgentSessionId = command
             .thread_id
@@ -74,9 +75,9 @@ impl CodexRoutes {
         if proof.binding.identity().provider() != HostProvider::Codex {
             return Err(Error::Forbidden);
         }
-        let linked = link_proven(&self.core, source.as_ref(), proof, command.target).await?;
+        let linked = link_proven(&core, source.as_ref(), proof, command.target).await?;
         let notice = self.hooks_notice(&codex, thread).await;
-        let rules = self.core.reports().rules()?;
+        let rules = core.reports().rules()?;
         reply(&Linked::new(&linked.value, rules.standing_rule(), notice))
     }
 
@@ -88,7 +89,7 @@ impl CodexRoutes {
         let proof = codex
             .prove(input.thread_id.parse().map_err(|_| Error::InvalidRequest)?)
             .await?;
-        let registered = self.core.sessions().lead(proof.binding).await?;
+        let registered = self.core.upgrade()?.sessions().lead(proof.binding).await?;
         let lead = registered.value.ok_or(Error::NotFound)?;
         reply(&selection(&lead))
     }
@@ -107,7 +108,7 @@ impl CodexRoutes {
         self.reported.record(&thread);
         self.note_stop_hook().await?;
         let checked = reports::stop_check(
-            &self.core.reports(),
+            &self.core.upgrade()?.reports(),
             HookSession::Codex(thread),
             request.turn_id,
             request.stop_hook_active,
@@ -122,8 +123,8 @@ impl CodexRoutes {
         let request: CompactionRequest = request.decode()?;
         let thread = thread(&request.thread_id)?;
         self.reported.record(&thread);
-        let text =
-            reports::reminder::reminder(&self.core.reports(), HookSession::Codex(thread)).await?;
+        let core = self.core.upgrade()?;
+        let text = reports::reminder::reminder(&core.reports(), HookSession::Codex(thread)).await?;
         reply(&CompactionReply {
             text: text.unwrap_or_default(),
         })
@@ -182,8 +183,8 @@ impl CodexRoutes {
 /// which the installer reads to say, until it has, that the hooks still await the user's trust.
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct HookReports {
-    pub stop_hook_reported: bool,
+pub(crate) struct HookReports {
+    pub(crate) stop_hook_reported: bool,
 }
 
 /// What Codex's daemon shows of ReviewQ's hooks in one open conversation.
@@ -275,14 +276,13 @@ enum CodexRoute {
     Reminder,
 }
 
-/// Codex's five routes over `core`. `codex` is Codex when
-/// this installation has it: without it the link and the registration answer `Unavailable`
-/// once the body passes its checks and the sources are read, and the other three answer as
-/// with it.
-pub(super) fn routes(core: &Core, codex: Weak<Codex>) -> Vec<Route> {
+/// Codex's five routes over `core` and `store`. `codex` is Codex when this installation has
+/// it: without it the link and the registration answer `Unavailable` once the body passes its
+/// checks and the sources are read, and the other three answer as with it.
+pub(super) fn routes(core: WeakCore, store: AgentStore, codex: Weak<Codex>) -> Vec<Route> {
     let routes = Arc::new(CodexRoutes {
-        core: core.clone(),
-        store: AgentStore::new(core),
+        core,
+        store,
         reported: ReportedThreads::default(),
         stop_hook_noted: AtomicBool::new(false),
         codex,

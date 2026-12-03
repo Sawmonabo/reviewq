@@ -11,14 +11,15 @@ use reviewq_core::providers::agents::provider::{
     LostSessionRecovery, SessionProof, TrackedSession,
 };
 use reviewq_core::providers::agents::routes::Route;
-use reviewq_core::providers::agents::transcript::LiveTranscript;
+use reviewq_core::providers::agents::services::AgentStore;
+use reviewq_core::providers::agents::transcript::{LiveTranscript, TranscriptFormat};
 use reviewq_core::sessions::identity::LeadTarget;
 use reviewq_core::sessions::interrupt::{InterruptClaim, InterruptGuard, InterruptState};
 use reviewq_core::sessions::readiness::{Readiness, ReadinessCheck, ReadyWorkflow};
 use reviewq_core::sessions::recovery::{Candidate, RecoveryAuthorization};
 use reviewq_core::sessions::{DeliveryObservation, DispatchGuard, MessageBody, ReportRef};
 use reviewq_core::transcripts::TranscriptSession;
-use reviewq_core::{Core, Error};
+use reviewq_core::{Error, WeakCore};
 use reviewq_protocol::api::sessions::TerminalHandoff;
 use reviewq_protocol::ids::{AgentSessionId, DeliveryId, TurnId};
 
@@ -26,12 +27,13 @@ use super::Codex;
 use super::caller::CodexSessions;
 use super::descriptor::DESCRIPTOR;
 use super::routes::routes;
+use super::transcript::CODEX;
 use crate::providers::absent::AbsentAgent;
 
 /// Codex when this installation lacks its program or its home folder. It fills the parts
 /// Codex fills below, so the registry still reads it as sent to directly and resuming a lost
 /// session. `absent` gives it Codex's routes.
-pub const ABSENT: AbsentAgent = AbsentAgent {
+pub(crate) const ABSENT: AbsentAgent = AbsentAgent {
     descriptor: &DESCRIPTOR,
     sessions: &CodexSessions,
     direct_send: true,
@@ -41,6 +43,7 @@ pub const ABSENT: AbsentAgent = AbsentAgent {
     recovery: true,
     live_transcript: true,
     request_proof: None,
+    transcript: &CODEX,
     routes: Vec::new(),
 };
 
@@ -72,6 +75,10 @@ impl AgentProvider for Codex {
 
     fn interrupts(&self) -> &dyn AgentInterrupts {
         self
+    }
+
+    fn transcript(&self) -> &'static dyn TranscriptFormat {
+        &CODEX
     }
 
     fn direct_send(&self) -> Option<&dyn DirectSend> {
@@ -231,10 +238,10 @@ impl LostSessionRecovery for Codex {
 }
 
 /// Codex when this installation lacks its program or its home folder, serving Codex's routes
-/// over `core`.
-pub fn absent(core: &Core) -> AbsentAgent {
+/// over `core` and `store`.
+pub(crate) fn absent(core: WeakCore, store: AgentStore) -> AbsentAgent {
     AbsentAgent {
-        routes: routes(core, Weak::new()),
+        routes: routes(core, store, Weak::new()),
         ..ABSENT
     }
 }

@@ -22,10 +22,10 @@ const MAX_ROW: u64 = 8 * 1024 * 1024;
 const REVIEWQ_TOOL: &str = "mcp__reviewq__";
 
 /// Where the input an action call answers ends, in which generation of the file.
-pub struct ClaudeOpening {
-    pub generation: String,
-    pub position: u64,
-    pub request: Option<InputId>,
+pub(crate) struct ClaudeOpening {
+    pub(crate) generation: String,
+    pub(crate) position: u64,
+    pub(crate) request: Option<InputId>,
 }
 
 /// Why a row naming the call refuses it, when it does.
@@ -79,7 +79,7 @@ impl Row {
 /// command is no input either: its queue entry holds no text. A call recorded under another
 /// ReviewQ tool's name came from a plugin loaded before the current tools and fails with
 /// `OutdatedTool`, which the plugin's client answers by asking for a reload.
-pub fn claude_workflow_opening(
+pub(crate) fn claude_workflow_opening(
     session: &TranscriptSession,
     call_id: &str,
     cancelled: &AtomicBool,

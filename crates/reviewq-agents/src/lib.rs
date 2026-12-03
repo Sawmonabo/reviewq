@@ -2,10 +2,11 @@
 //! one way in for their tool calls.
 
 pub use dispatcher::Dispatcher;
+pub use providers::{AGENT_PROVIDERS, chosen_home, default_executable};
 
-pub mod commands;
+mod commands;
 mod dispatcher;
-pub mod link;
+mod link;
 pub mod mcp;
-pub mod providers;
+mod providers;
 pub mod tools;

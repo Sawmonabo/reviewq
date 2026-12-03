@@ -5,24 +5,14 @@ use std::path::PathBuf;
 use reviewq_core::providers::agents::descriptor::AgentHome;
 use reviewq_core::providers::agents::installer::InstallFailure;
 use reviewq_core::providers::agents::registry::AgentRegistration;
-use reviewq_core::providers::agents::transcript::TranscriptFormat;
-use reviewq_core::sessions::identity::HostProvider;
 use reviewq_platform::folders::find_executable;
 
-pub mod absent;
-pub mod claude;
-pub mod codex;
+mod absent;
+mod claude;
+mod codex;
 
 /// Every agent, one line each, in the order commands ask them.
 pub const AGENT_PROVIDERS: &[AgentRegistration] = &[codex::REGISTRATION, claude::REGISTRATION];
-
-/// The transcript format of an agent.
-pub fn transcript_format(provider: HostProvider) -> &'static dyn TranscriptFormat {
-    match provider {
-        HostProvider::Codex => &codex::transcript::CODEX,
-        HostProvider::Claude => &claude::transcript::CLAUDE,
-    }
-}
 
 /// An agent's home folder: the folder its variable names, else its folder under the user's
 /// home. `None` unless the path is absolute.
@@ -73,41 +63,45 @@ pub(crate) fn own<T: serde::de::DeserializeOwned>(
 mod tests {
     use std::fs::{self, Permissions};
     use std::os::unix::fs::PermissionsExt;
-    use std::sync::Arc;
+    use std::path::Path;
+    use std::sync::{Arc, Weak};
 
+    use reviewq_core::providers::Registries;
     use reviewq_core::providers::agents::capabilities::Delivery;
-    use reviewq_core::providers::agents::provider::AgentProvider;
     use reviewq_core::providers::agents::registry::AgentRegistry;
-    use reviewq_core::providers::agents::services::AgentStore;
+    use reviewq_core::providers::agents::services::{
+        AgentRuntime, AgentServices, AgentStore, ToolDispatch,
+    };
+    use reviewq_core::providers::git_hosting::registry::GitHostingRegistry;
+    use reviewq_core::providers::git_hosting::services::GitHostingServices;
+    use reviewq_core::providers::http::HttpClient;
+    use reviewq_core::providers::issue_trackers::registry::IssueTrackerRegistry;
+    use reviewq_core::providers::issue_trackers::services::IssueTrackerServices;
     use reviewq_core::sessions::identity::HostProvider;
     use reviewq_core::{Core, Options};
     use reviewq_utils::fs::AbsolutePath;
 
-    use super::claude::Claude;
-    use super::claude::cli::Cli;
-    use super::claude::provider::ClaudeCode;
-    use super::codex::Codex;
-    use super::{claude, codex};
+    use super::AGENT_PROVIDERS;
+    use crate::Dispatcher;
 
-    /// No agent declares how a message reaches it or whether it resumes a lost session: the
-    /// registry reads both from the parts each agent fills, present or not. Nothing here runs
-    /// either program.
+    /// Each agent is built from what start-up found for it, and is present exactly when its
+    /// registration says so before core opens. No agent declares how a message reaches it or
+    /// whether it resumes a lost session: the registry reads both from the parts each agent
+    /// fills, present or not. Core's registry of built agents does not keep core open. Nothing
+    /// here runs either program.
     #[tokio::test]
-    async fn the_registry_reads_delivery_and_recovery_from_the_parts_each_agent_fills() {
+    async fn each_agent_builds_from_what_start_up_found_as_its_registration_says() {
         let folder = tempfile::tempdir().unwrap();
         fs::set_permissions(folder.path(), Permissions::from_mode(0o700)).unwrap();
-        let store = AgentStore::new(
-            &Core::open(Options {
-                database: AbsolutePath::from_canonical(folder.path().join("reviewq.sqlite3"))
-                    .unwrap(),
-                cursor_key: [0; 32],
-                sends_allowed: false,
-                validation: false,
-                stopping: tokio::sync::watch::channel(false).1,
-            })
-            .await
-            .unwrap(),
-        );
+        let core = Core::open(Options {
+            database: AbsolutePath::from_canonical(folder.path().join("reviewq.sqlite3")).unwrap(),
+            cursor_key: [0; 32],
+            sends_allowed: false,
+            validation: false,
+            stopping: tokio::sync::watch::channel(false).1,
+        })
+        .await
+        .unwrap();
         let program = folder.path().join("program");
         fs::write(&program, b"").unwrap();
         let [codex_home, claude_home] = ["codex", "claude"].map(|name| {
@@ -116,23 +110,45 @@ mod tests {
             fs::set_permissions(&home, Permissions::from_mode(0o700)).unwrap();
             home
         });
-        let codex: Arc<dyn AgentProvider> =
-            Arc::new(Codex::new(program.clone(), codex_home, None).unwrap());
-        let transcripts = Arc::new(Claude::new(claude_home.clone()).unwrap());
-        let claude: Arc<dyn AgentProvider> = Arc::new(ClaudeCode::new(
-            transcripts.clone(),
-            Some(Arc::new(Cli::new(program, claude_home, false).unwrap())),
-            store.clone(),
-        ));
-        let home_only = ClaudeCode::new(transcripts, None, store);
-        let present = AgentRegistry::new(vec![codex, claude]).unwrap();
-        let absent = AgentRegistry::new(vec![
-            Arc::new(codex::provider::ABSENT),
-            Arc::new(claude::provider::ABSENT),
-        ])
-        .unwrap();
+        let found = |command: Option<&Path>, home: Option<&Path>| AgentRuntime {
+            command: command.map(Path::to_owned),
+            home: home.map(Path::to_owned),
+            wsl_distribution: None,
+            installed: None,
+            shutdown: tokio::sync::watch::channel(false).1,
+        };
+        let build = |runtimes: [AgentRuntime; 2]| {
+            let mut present = Vec::new();
+            let mut built = Vec::new();
+            for (agent, runtime) in AGENT_PROVIDERS.iter().zip(runtimes) {
+                present.push((agent.present)(&runtime));
+                let tools: Weak<dyn ToolDispatch> = Weak::<Dispatcher>::new();
+                let services = AgentServices {
+                    core: core.downgrade(),
+                    tools,
+                    store: AgentStore::new(&core),
+                    runtime,
+                };
+                built.push((agent.build)(services).unwrap());
+            }
+            let registry = AgentRegistry::new(built).unwrap();
+            for (agent, present) in registry.iter().zip(present) {
+                assert_eq!(agent.provider.present(), present);
+            }
+            registry
+        };
+        let program = Some(program.as_path());
+        let full = build([
+            found(program, Some(&codex_home)),
+            found(program, Some(&claude_home)),
+        ]);
+        let home_only = build([
+            found(None, Some(&codex_home)),
+            found(None, Some(&claude_home)),
+        ]);
+        let none = build([found(None, None), found(None, None)]);
 
-        for registry in [&present, &absent] {
+        for registry in [&full, &none] {
             let codex = registry.get(HostProvider::Codex).unwrap();
             assert_eq!(codex.delivery, Delivery::Direct);
             assert!(codex.recovers_lost_session);
@@ -144,12 +160,32 @@ mod tests {
             let provider = &registry.get(id).unwrap().provider;
             (provider.present(), provider.has_program())
         };
-        assert_eq!(installed(&present, HostProvider::Codex), (true, true));
-        assert_eq!(installed(&absent, HostProvider::Codex), (false, false));
-        assert_eq!(installed(&present, HostProvider::Claude), (true, true));
-        assert_eq!(
-            (home_only.present(), home_only.has_program()),
-            (true, false)
+        assert_eq!(installed(&full, HostProvider::Codex), (true, true));
+        assert_eq!(installed(&home_only, HostProvider::Codex), (false, false));
+        assert_eq!(installed(&none, HostProvider::Codex), (false, false));
+        assert_eq!(installed(&full, HostProvider::Claude), (true, true));
+        assert_eq!(installed(&home_only, HostProvider::Claude), (true, false));
+        assert_eq!(installed(&none, HostProvider::Claude), (false, false));
+
+        let http = Arc::new(HttpClient::new().unwrap());
+        let hosting = GitHostingServices {
+            http: http.clone(),
+            scratch_dir: folder.path().to_owned(),
+            validation: false,
+            is_key: Arc::new(|_| false),
+        };
+        let trackers = IssueTrackerServices {
+            http,
+            validation: false,
+        };
+        let registries = Registries::new(
+            full,
+            GitHostingRegistry::new(&[], &hosting).unwrap(),
+            IssueTrackerRegistry::new(&[], &trackers).unwrap(),
         );
+        core.install_providers(registries.unwrap()).unwrap();
+        let weak = core.downgrade();
+        drop(core);
+        assert!(weak.upgrade().is_err());
     }
 }

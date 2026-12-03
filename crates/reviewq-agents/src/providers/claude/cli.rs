@@ -12,7 +12,7 @@ mod catalog;
 mod interrupt;
 mod launch;
 
-pub struct Cli {
+pub(crate) struct Cli {
     executable: PathBuf,
     home: AbsolutePath,
     home_is_explicit: bool,
@@ -22,7 +22,11 @@ pub struct Cli {
 }
 
 impl Cli {
-    pub fn new(executable: PathBuf, home: PathBuf, home_is_explicit: bool) -> Result<Self, Error> {
+    pub(crate) fn new(
+        executable: PathBuf,
+        home: PathBuf,
+        home_is_explicit: bool,
+    ) -> Result<Self, Error> {
         let terminal = TerminalProgram {
             executable: executable.clone(),
             home: home.clone(),
@@ -44,7 +48,7 @@ impl Cli {
     }
 
     /// Names the WSL distribution a Windows terminal opens a session in.
-    pub fn with_wsl_distribution(mut self, distribution: Option<String>) -> Self {
+    pub(crate) fn with_wsl_distribution(mut self, distribution: Option<String>) -> Self {
         self.terminal.wsl_distribution = distribution;
         self
     }

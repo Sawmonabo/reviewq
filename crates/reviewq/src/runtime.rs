@@ -4,20 +4,19 @@ use std::io::{Read, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Component, Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use data_encoding::HEXLOWER;
-use reviewq_agents::Dispatcher;
-use reviewq_agents::providers::{
-    AGENT_PROVIDERS, chosen_home, claude, codex, default_executable, transcript_format,
-};
+use reviewq_agents::{AGENT_PROVIDERS, Dispatcher, chosen_home, default_executable};
 use reviewq_core::actor::Actor;
 use reviewq_core::providers::Registries;
 use reviewq_core::providers::agents::installer::InstallLock;
 use reviewq_core::providers::agents::provider::AgentProvider;
 use reviewq_core::providers::agents::registry::AgentRegistry;
-use reviewq_core::providers::agents::services::AgentStore;
+use reviewq_core::providers::agents::services::{
+    AgentRuntime, AgentServices, AgentStore, ToolDispatch,
+};
 use reviewq_core::providers::git_hosting::registry::GitHostingRegistry;
 use reviewq_core::providers::git_hosting::services::GitHostingServices;
 use reviewq_core::providers::http::HttpClient;
@@ -126,24 +125,57 @@ pub(crate) async fn serve(profile: PathBuf, options: Serve) -> Result<(), Failur
         .unwrap_or(browser);
     let mut cursor_key = [0_u8; 32];
     getrandom::fill(&mut cursor_key).map_err(|_| reviewq_core::Error::Internal)?;
-    let codex_executable = default_executable(
-        "codex",
-        settings.codex_command.as_deref(),
-        options.validation,
-    );
-    let codex_home = (!options.validation)
-        .then(|| chosen_home(&codex::descriptor::DESCRIPTOR.home))
-        .flatten()
-        .filter(|home| home.is_dir());
-    let claude_home = (!options.validation)
-        .then(|| claude::commands::home().ok())
-        .flatten()
-        .filter(|path| path.is_dir());
-    // Sends need an agent set up here: Codex with its program and home folder, or Claude Code
-    // with its home folder.
-    let sends_allowed = !options.validation
-        && ((codex_executable.is_some() && codex_home.is_some()) || claude_home.is_some());
+    let distribution = if options.validation {
+        None
+    } else {
+        options
+            .wsl_distribution
+            .or(settings.wsl_distribution.clone())
+            .filter(|value| !value.is_empty())
+            .or_else(wsl::distribution)
+    };
+    // Only the installed service has the context of the agents' install steps.
+    let installed = options
+        .managed
+        .then(install::paths::Paths::resolve)
+        .and_then(Result::ok)
+        .filter(|paths| paths.profile == profile);
     let (shutdown, wait) = watch::channel(false);
+    // What each agent finds here, in the list's order: its program and home folder, neither in
+    // a validation run.
+    let found = AGENT_PROVIDERS
+        .iter()
+        .map(|agent| {
+            let descriptor = agent.descriptor;
+            AgentRuntime {
+                command: default_executable(
+                    descriptor.id,
+                    settings.command(descriptor.command_config_key),
+                    options.validation,
+                ),
+                home: (!options.validation)
+                    .then(|| chosen_home(&descriptor.home))
+                    .flatten()
+                    .filter(|home| home.is_dir()),
+                wsl_distribution: distribution.clone(),
+                installed: installed
+                    .as_ref()
+                    .map(|paths| install::agents::context(paths, descriptor, None, None, None)),
+                shutdown: wait.clone(),
+            }
+        })
+        .collect::<Vec<_>>();
+    // Sends need an agent set up here.
+    let sends_allowed = !options.validation
+        && AGENT_PROVIDERS
+            .iter()
+            .zip(&found)
+            .any(|(agent, runtime)| (agent.present)(runtime));
+    // Each agent's program for its repair after the start, when its home folder is there too.
+    let repair_commands = found
+        .iter()
+        .map(|runtime| runtime.command.clone().filter(|_| runtime.home.is_some()))
+        .collect::<Vec<_>>();
     let store = Arc::new(
         Core::open(Options {
             database: AbsolutePath::from_canonical(profile.join("reviewq.sqlite3"))?,
@@ -195,122 +227,28 @@ pub(crate) async fn serve(profile: PathBuf, options: Serve) -> Result<(), Failur
             is_key,
         },
     )?;
-    let distribution = if options.validation {
-        None
-    } else {
-        options
-            .wsl_distribution
-            .or(settings.wsl_distribution.clone())
-            .filter(|value| !value.is_empty())
-            .or_else(wsl::distribution)
-    };
-    // Only the installed service trusts the Codex hooks the installer wrote.
-    let installed = options
-        .managed
-        .then(install::paths::Paths::resolve)
-        .and_then(Result::ok)
-        .filter(|paths| paths.profile == profile);
-    let codex = match (codex_executable.as_ref(), codex_home.as_ref()) {
-        (Some(executable), Some(home)) => {
-            let metadata = home.canonicalize()?.metadata()?;
-            if metadata.uid() != rustix::process::getuid().as_raw() {
-                return Err("the selected Codex profile must belong to the service user".into());
-            }
-            let cx = installed.as_ref().map(|paths| {
-                install::agents::context(paths, &codex::descriptor::DESCRIPTOR, None, None, None)
-            });
-            let hook_command = cx.as_ref().and_then(codex::installer::hook_command);
-            Some(
-                codex::Codex::new(executable.clone(), home.clone(), None)?
-                    .with_hook_command(hook_command)
-                    .with_trust_record(cx.as_ref().map(codex::installer::trust_record))
-                    .with_wsl_distribution(distribution.clone())
-                    .serving(&store),
-            )
-        }
-        _ => None,
-    };
-    // Each agent's program for its repair after the start, when its home folder is there too.
-    let repair_commands = AGENT_PROVIDERS
-        .iter()
-        .map(|agent| {
-            let descriptor = agent.descriptor;
-            default_executable(
-                descriptor.id,
-                settings.command(descriptor.command_config_key),
-                options.validation,
-            )
-            .filter(|_| chosen_home(&descriptor.home).is_some_and(|home| home.is_dir()))
-        })
-        .collect::<Vec<_>>();
-    let claude_home_is_explicit =
-        std::env::var_os(claude::descriptor::DESCRIPTOR.home.variable).is_some();
-    let claude = claude_home
-        .clone()
-        .map(claude::Claude::new)
-        .transpose()?
-        .map(Arc::new);
-    let claude_executable = default_executable(
-        "claude",
-        settings.claude_command.as_deref(),
-        options.validation,
-    );
-    let claude_cli = claude_executable
-        .clone()
-        .zip(claude_home.clone())
-        .map(|(executable, home)| {
-            claude::cli::Cli::new(executable, home, claude_home_is_explicit)
-                .map(|cli| cli.with_wsl_distribution(distribution))
-        })
-        .transpose()?
-        .map(Arc::new);
-    // One dispatcher for every agent tool call: `/mcp` and Claude Code's managing route share
-    // its places.
+    // One dispatcher for every agent tool call: `/mcp` and an agent's managing route share its
+    // places.
     let dispatcher = Arc::new(Dispatcher::new(Core::clone(&store), endpoint.browser()));
-    let claude_routes = claude::routes::RouteServices {
-        core: Core::clone(&store),
-        dispatcher: dispatcher.clone(),
-        shutdown: wait.clone(),
-    };
-    // The registry holds every listed agent, in the list's order, and the same objects as the
-    // holders above. An agent this installation lacks is registered absent: Codex without its
-    // program or home folder, Claude Code without its home folder. Claude Code without its
-    // program is present, and its launcher and interrupt answer as an absent agent's.
-    let built: [Arc<dyn AgentProvider>; 2] = [
-        match codex.clone() {
-            Some(codex) => codex,
-            None => Arc::new(codex::provider::absent(&store)),
-        },
-        match claude {
-            Some(claude) => Arc::new(
-                claude::provider::ClaudeCode::new(
-                    claude,
-                    claude_cli.clone(),
-                    AgentStore::new(&store),
-                )
-                .serving(claude_routes),
-            ),
-            None => Arc::new(claude::provider::absent(claude_routes)),
-        },
-    ];
+    let tools: Weak<dyn ToolDispatch> = Arc::<Dispatcher>::downgrade(&dispatcher);
+    // The registry holds every listed agent, in the list's order, each built from what it
+    // found here; an agent this installation lacks is registered absent. No agent keeps core
+    // or the dispatcher alive.
     let agents = AgentRegistry::new(
         AGENT_PROVIDERS
             .iter()
-            .map(|registration| {
-                built
-                    .iter()
-                    .find(|agent| agent.descriptor().id == registration.descriptor.id)
-                    .cloned()
-                    .ok_or(reviewq_core::Error::Internal)
+            .zip(found)
+            .map(|(agent, runtime)| {
+                (agent.build)(AgentServices {
+                    core: store.downgrade(),
+                    tools: tools.clone(),
+                    store: AgentStore::new(&store),
+                    runtime,
+                })
             })
             .collect::<Result<_, _>>()?,
     )?;
-    store.install_providers(Registries::new(
-        agents,
-        git_hosting,
-        issue_trackers,
-        transcript_format,
-    )?)?;
+    store.install_providers(Registries::new(agents, git_hosting, issue_trackers)?)?;
     // The provider names every text an agent reads from a tool gives, built once and held by
     // core; the dispatcher makes the validators and the MCP tool list from them.
     store.install_tool_names(store.providers()?.tool_names()?)?;
@@ -326,13 +264,14 @@ pub(crate) async fn serve(profile: PathBuf, options: Serve) -> Result<(), Failur
         })
         .map(|agent| agent.provider.descriptor().id.parse::<HostProvider>())
         .collect::<Result<Vec<_>, _>>()?;
-    let hooks_codex = Arc::clone(
-        &store
-            .providers()?
-            .agents()
-            .get(HostProvider::Codex)?
-            .provider,
-    );
+    // Each agent ReviewQ trusts the hooks of, when it has its program.
+    let hook_trusts = store
+        .providers()?
+        .agents()
+        .iter()
+        .filter(|agent| agent.provider.has_program() && agent.provider.hook_trust().is_some())
+        .map(|agent| Arc::clone(&agent.provider))
+        .collect::<Vec<_>>();
     let (activate, startup) = watch::channel(StartupState::Verifying);
     let browser_desktop =
         (!options.validation && settings.desktop_notifications).then(BrowserDesktop::default);
@@ -458,8 +397,10 @@ pub(crate) async fn serve(profile: PathBuf, options: Serve) -> Result<(), Failur
                 ));
             }
         }
-        if let Some(paths) = installed.filter(|_| hooks_codex.has_program()) {
-            workers.push(tokio::spawn(check_codex_hooks(hooks_codex, paths)));
+        if let Some(paths) = installed {
+            for agent in hook_trusts {
+                workers.push(tokio::spawn(check_hooks(agent, paths.clone())));
+            }
         }
         activate.send_replace(StartupState::Operational);
         println!("ReviewQ http://{browser}/");
@@ -480,11 +421,11 @@ pub(crate) async fn serve(profile: PathBuf, options: Serve) -> Result<(), Failur
     start.map(|_| ())
 }
 
-/// Trusts ReviewQ's Codex hooks again when a Codex update or a moved entry left them
-/// untrusted. A running install trusts them itself and says so, so this waits for it.
-async fn check_codex_hooks(codex: Arc<dyn AgentProvider>, paths: install::paths::Paths) {
+/// Trusts ReviewQ's hooks in `agent` again when an update of the agent or a moved entry left
+/// them untrusted. A running install trusts them itself and says so, so this waits for it.
+async fn check_hooks(agent: Arc<dyn AgentProvider>, paths: install::paths::Paths) {
     paths.wait_unlocked().await;
-    if let Some(trust) = codex.hook_trust() {
+    if let Some(trust) = agent.hook_trust() {
         let _ = trust.approve_hooks().await;
     }
 }

@@ -2,50 +2,56 @@
 //! files, and the connection to the user's Codex that every live call goes through.
 
 use std::borrow::Cow;
+use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use reviewq_core::error::{ProblemKind, ProviderProblem};
-use reviewq_core::providers::agents::registry::AgentRegistration;
+use reviewq_core::providers::agents::provider::AgentProvider;
+use reviewq_core::providers::agents::registry::{AgentRegistration, BuildFailure};
 use reviewq_core::providers::agents::routes::Route;
+use reviewq_core::providers::agents::services::{AgentRuntime, AgentServices, AgentStore};
 use reviewq_core::sessions::terminal::TerminalProgram;
-use reviewq_core::{Core, Error};
+use reviewq_core::{Error, WeakCore};
 use reviewq_utils::fs::AbsolutePath;
 
-pub use self::caller::CodexSessions;
 use self::descriptor::DESCRIPTOR;
-pub use self::hooks::trust::{HookRevocation, approve_hooks, revoke_hooks};
+pub(crate) use self::hooks::trust::{HookRevocation, approve_hooks, revoke_hooks};
 
 mod attention;
 mod caller;
 mod catalog;
 mod children;
-pub mod commands;
+pub(crate) mod commands;
 mod connection;
 mod delivery;
-pub mod descriptor;
+pub(crate) mod descriptor;
 mod hooks;
-pub mod installer;
+pub(crate) mod installer;
 mod launch;
 mod live_transcript;
 mod polls;
-pub mod provider;
-pub mod questions;
+pub(crate) mod provider;
+pub(crate) mod questions;
 mod readiness;
 mod recovery;
-pub mod routes;
+pub(crate) mod routes;
 mod session;
-pub mod transcript;
+pub(crate) mod transcript;
 
 pub(crate) const REGISTRATION: AgentRegistration = AgentRegistration {
     descriptor: &descriptor::DESCRIPTOR,
     installer: &installer::INSTALLER,
+    hidden_commands: &[commands::HOOK],
+    commands: &[commands::LINK],
     current_session: Some(commands::current_session),
+    present: |runtime| program_and_home(runtime).is_some(),
+    build: Codex::build,
 };
 
 /// The name of ReviewQ's MCP server in Codex: its key in the `.mcp.json` of the Codex plugin
 /// ReviewQ installs, and the name Codex reports its startup under.
-pub const MCP_SERVER: &str = "reviewq";
+pub(crate) const MCP_SERVER: &str = "reviewq";
 
 /// Codex answered with an error or a reply ReviewQ cannot read, so asking again gets the same
 /// answer.
@@ -56,7 +62,7 @@ const UNUSABLE: Error = Error::Provider(ProviderProblem {
     retry_after: None,
 });
 
-pub struct Codex {
+pub(crate) struct Codex {
     executable: PathBuf,
     profile: AbsolutePath,
     hook_command: Option<String>,
@@ -77,7 +83,7 @@ pub struct Codex {
 
 impl Codex {
     /// Selects one provider executable and profile without starting a host or a turn.
-    pub fn new(
+    pub(crate) fn new(
         executable: PathBuf,
         profile: PathBuf,
         turn_settings: Option<(String, String)>,
@@ -124,14 +130,14 @@ impl Codex {
     }
 
     /// Names the WSL distribution a Windows terminal opens a thread in.
-    pub fn with_wsl_distribution(mut self, distribution: Option<String>) -> Self {
+    pub(crate) fn with_wsl_distribution(mut self, distribution: Option<String>) -> Self {
         self.terminal.wsl_distribution = distribution;
         self
     }
 
     /// Names the command of ReviewQ's own hooks in this profile, which `approve_hooks` may
     /// trust. Only the installed service knows it.
-    pub fn with_hook_command(mut self, command: Option<String>) -> Self {
+    pub(crate) fn with_hook_command(mut self, command: Option<String>) -> Self {
         self.hook_command = command;
         self
     }
@@ -139,7 +145,7 @@ impl Codex {
     /// Names where ReviewQ keeps when it last wrote Codex's trust in its hooks: `read` gives
     /// that time, and `note` records a new write made no earlier than the time it is given.
     /// Only the installed service has the record, whose owner keeps its format.
-    pub fn with_trust_record<R, N>(mut self, record: Option<(R, N)>) -> Self
+    pub(crate) fn with_trust_record<R, N>(mut self, record: Option<(R, N)>) -> Self
     where
         R: Fn() -> Option<std::time::SystemTime> + Send + Sync + 'static,
         N: Fn(std::time::SystemTime) + Send + Sync + 'static,
@@ -151,11 +157,41 @@ impl Codex {
         self
     }
 
-    /// Codex, serving its routes over `core`.
-    pub fn serving(self, core: &Core) -> Arc<Self> {
+    /// Codex, serving its routes over `core` and `store`.
+    pub(crate) fn serving(self, core: WeakCore, store: AgentStore) -> Arc<Self> {
         Arc::new_cyclic(|codex| Self {
-            routes: routes::routes(core, codex.clone()),
+            routes: routes::routes(core, store, codex.clone()),
             ..self
         })
     }
+
+    /// Codex as the service runs it: with its program and home folder, else absent. The home
+    /// folder must belong to the service user. Only the installed service knows ReviewQ's own
+    /// hook command and where it keeps when it last trusted them.
+    fn build(services: AgentServices) -> Result<Arc<dyn AgentProvider>, BuildFailure> {
+        let AgentServices {
+            core,
+            store,
+            runtime,
+            ..
+        } = services;
+        let Some((executable, home)) = program_and_home(&runtime) else {
+            return Ok(Arc::new(provider::absent(core, store)));
+        };
+        let metadata = home.canonicalize()?.metadata()?;
+        if metadata.uid() != rustix::process::getuid().as_raw() {
+            return Err("the selected Codex profile must belong to the service user".into());
+        }
+        let installed = runtime.installed.as_ref();
+        Ok(Codex::new(executable.clone(), home.clone(), None)?
+            .with_hook_command(installed.and_then(installer::hook_command))
+            .with_trust_record(installed.map(installer::trust_record))
+            .with_wsl_distribution(runtime.wsl_distribution.clone())
+            .serving(core, store))
+    }
+}
+
+/// Codex's program and home folder, which it is built only with.
+fn program_and_home(runtime: &AgentRuntime) -> Option<(&PathBuf, &PathBuf)> {
+    runtime.command.as_ref().zip(runtime.home.as_ref())
 }

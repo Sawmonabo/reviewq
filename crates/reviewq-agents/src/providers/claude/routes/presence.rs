@@ -62,7 +62,7 @@ struct HeartbeatResponse {
 /// proof, and answers with the session's label and, while sends are allowed, the held message
 /// offered to this generation.
 pub(super) async fn heartbeat(
-    routes: &ClaudeRoutes,
+    routes: &ClaudeRoutes<'_>,
     request: RouteRequest,
 ) -> Result<Box<RawValue>> {
     let command: Heartbeat = request.decode()?;

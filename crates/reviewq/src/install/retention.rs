@@ -574,9 +574,7 @@ mod tests {
             unit: home.join("config/systemd/user/reviewq.service"),
             start_socket: home.join("config/systemd/user/reviewq-start.socket"),
             start_door: home.join("config/systemd/user/reviewq-start@.service"),
-            codex_home: home.join("codex"),
-            claude_home: home.join("claude"),
-            claude_home_is_explicit: false,
+            agent_homes: Vec::new(),
             home,
         };
         paths.prepare()?;

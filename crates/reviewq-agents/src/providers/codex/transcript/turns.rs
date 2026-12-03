@@ -25,7 +25,7 @@ struct Metadata {
     effort: Option<String>,
 }
 
-pub async fn codex_turn_settings(
+pub(crate) async fn codex_turn_settings(
     binding: AgentBinding,
     path: PathBuf,
     turn: String,
@@ -42,7 +42,7 @@ pub async fn codex_turn_settings(
     .map(Option::flatten)
 }
 
-pub async fn codex_exact_turn_settings(
+pub(crate) async fn codex_exact_turn_settings(
     binding: AgentBinding,
     path: PathBuf,
     turn: String,
@@ -55,7 +55,7 @@ pub async fn codex_exact_turn_settings(
     .map(Option::flatten)
 }
 
-pub async fn codex_turn_started(
+pub(crate) async fn codex_turn_started(
     binding: AgentBinding,
     path: PathBuf,
     turn: String,

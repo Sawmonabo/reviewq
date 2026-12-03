@@ -27,6 +27,7 @@ use crate::providers::agents::provider::{
     SessionProof, SkillOption,
 };
 use crate::providers::agents::routes::Route;
+use crate::providers::agents::transcript::TranscriptFormat;
 use crate::providers::git_hosting::reviews::ReviewSource;
 use crate::providers::git_hosting::{GitHostingOrigin, MrIdentity};
 use crate::reports::reminder::Rules;
@@ -280,6 +281,10 @@ impl AgentProvider for Host {
     }
 
     fn interrupts(&self) -> &dyn AgentInterrupts {
+        unreachable!()
+    }
+
+    fn transcript(&self) -> &'static dyn TranscriptFormat {
         unreachable!()
     }
 

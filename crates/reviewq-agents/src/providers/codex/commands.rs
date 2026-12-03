@@ -6,33 +6,61 @@
 use std::io::Write;
 
 use reviewq_core::providers::agents::commands::{
-    DaemonClient, DaemonRequest, RequestLimit, TerminalClaim,
+    AgentCommand, ArgKind, CommandArg, DaemonClient, DaemonRequest, RequestLimit, TerminalClaim,
 };
 use reviewq_protocol::ids::{AgentSessionId, ResourceId, TurnId};
 use reviewq_protocol::tools::calls::{CompactionRequest, StopCheckRequest};
 use serde::Deserialize;
 
-use crate::commands::{Answer, Failure, INPUT_LIMIT, forward, read_input};
+use crate::commands::{Answer, Failure, INPUT_LIMIT, forward, read_input, text};
 use crate::link::{HooksNotice, link_result, link_text};
 use crate::providers::codex::descriptor::DESCRIPTOR;
-use crate::providers::codex::routes::{LINK, REGISTRATION, REMINDER, STOP_CHECK};
+use crate::providers::codex::routes::{self, REGISTRATION, REMINDER, STOP_CHECK};
 
-/// The help line of `reviewq link`, as printed: a command's help line ends without a full
-/// stop.
-pub const LINK_ABOUT: &str =
-    "Link the current Codex terminal to an exact review without opening a browser";
+/// `reviewq link <target>`, which a person runs in a Codex conversation. Its help line, as
+/// printed, ends without a full stop.
+pub(crate) const LINK: AgentCommand = AgentCommand {
+    name: "link",
+    about: Some("Link the current Codex terminal to an exact review without opening a browser"),
+    args: &[CommandArg {
+        name: "target",
+        long: None,
+        kind: ArgKind::Positional,
+        help: None,
+        choices: &[],
+        requires: None,
+        allow_hyphen_values: false,
+    }],
+    always_succeeds: false,
+    // The command line requires the target.
+    run: |input| {
+        Box::pin(async move {
+            let target = text(&input.args, "target")?.unwrap_or_default();
+            link(&*input.daemon, target).await
+        })
+    },
+};
+
+/// `reviewq internal codex-hook`, which Codex's installed hooks run.
+pub(crate) const HOOK: AgentCommand = AgentCommand {
+    name: "codex-hook",
+    about: None,
+    args: &[],
+    always_succeeds: true,
+    run: |input| Box::pin(async move { codex_hook(&*input.daemon).await }),
+};
 
 /// Shown by `reviewq link` when Codex does not trust ReviewQ's hooks and could not be made
 /// to, and by the installer when it could not make Codex trust them while no Codex `Stop`
 /// hook has reported on this installation.
-pub const HOOKS_PENDING: &str = "The ReviewQ hooks have not run in Codex yet: open /hooks in Codex to review and trust them. Until then ReviewQ still saves a review's findings and sections, the lead can still submit it, and a review that is not submitted still shows as unfinished; only the end-of-turn reminder and the reminder after compaction are missing.";
+pub(crate) const HOOKS_PENDING: &str = "The ReviewQ hooks have not run in Codex yet: open /hooks in Codex to review and trust them. Until then ReviewQ still saves a review's findings and sections, the lead can still submit it, and a review that is not submitted still shows as unfinished; only the end-of-turn reminder and the reminder after compaction are missing.";
 
 /// Shown by `reviewq link` when Codex trusts ReviewQ's hooks but ReviewQ has a reason to
 /// believe the linked conversation does not run them and no hook has reported from it:
 /// Codex's daemon holds it without them even after a reload, or it was created before ReviewQ
 /// last wrote that trust and the daemon cannot show it. A Codex conversation loads its hooks when
 /// Codex opens it, and ReviewQ reloads them only in the conversations the daemon holds.
-pub const HOOKS_RESTART: &str = "ReviewQ's hooks may not run in this Codex conversation yet. Codex loads a conversation's hooks when it opens the conversation, and this one may have been opened before they were approved; it runs them once Codex opens it again, for example after Codex restarts. Until then it misses the end-of-turn reminder and the reminder after compaction.";
+pub(crate) const HOOKS_RESTART: &str = "ReviewQ's hooks may not run in this Codex conversation yet. Codex loads a conversation's hooks when it opens the conversation, and this one may have been opened before they were approved; it runs them once Codex opens it again, for example after Codex restarts. Until then it misses the end-of-turn reminder and the reminder after compaction.";
 
 /// The longest reply to a link read.
 const LINK_REPLY_LIMIT: usize = 16 * 1024;
@@ -51,7 +79,7 @@ struct HookInput {
 /// `reviewq link <target>`: links the Codex conversation named by `CODEX_THREAD_ID` to the
 /// review `target` names, then prints where to continue, the rule and what the person needs to
 /// know about ReviewQ's hooks.
-pub async fn link(daemon: &dyn DaemonClient, target: String) -> Result<(), Failure> {
+pub(crate) async fn link(daemon: &dyn DaemonClient, target: String) -> Result<(), Failure> {
     let thread: AgentSessionId = std::env::var("CODEX_THREAD_ID")
         .ok()
         .and_then(|id| id.parse().ok())
@@ -61,7 +89,7 @@ pub async fn link(daemon: &dyn DaemonClient, target: String) -> Result<(), Failu
     }))?;
     let reply = daemon
         .post(DaemonRequest {
-            path: LINK.to_owned(),
+            path: routes::LINK.to_owned(),
             body,
             proof: None,
             reply_limit: LINK_REPLY_LIMIT,
@@ -89,7 +117,7 @@ pub async fn link(daemon: &dyn DaemonClient, target: String) -> Result<(), Failu
 /// `{"decision":"block","reason":…}` on one line, a reminder as its text. Any other event is not
 /// forwarded. Fails on unreadable input or when ReviewQ does not answer; the caller ignores the
 /// failure so the Codex session is never broken by this hook.
-pub async fn codex_hook(daemon: &dyn DaemonClient) -> Result<(), Failure> {
+pub(crate) async fn codex_hook(daemon: &dyn DaemonClient) -> Result<(), Failure> {
     let input: HookInput = serde_json::from_slice(&read_input(INPUT_LIMIT)?)?;
     let thread_id = ResourceId::new(&input.session_id).map_err(|_| "Invalid Codex thread.")?;
     let (path, body, answer) = match (input.hook_event_name.as_str(), input.source.as_deref()) {

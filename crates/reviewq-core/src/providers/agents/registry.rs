@@ -3,21 +3,36 @@
 use std::sync::Arc;
 
 use crate::providers::agents::capabilities::{AgentCapabilities, Delivery};
-use crate::providers::agents::commands::TerminalClaim;
+use crate::providers::agents::commands::{AgentCommand, TerminalClaim};
 use crate::providers::agents::descriptor::AgentDescriptor;
 use crate::providers::agents::installer::AgentInstaller;
 use crate::providers::agents::provider::AgentProvider;
+use crate::providers::agents::services::{AgentRuntime, AgentServices};
 use crate::sessions::identity::HostProvider;
 use crate::{Error, Result};
+
+/// Why an agent could not be built from what start-up found; printed as it is, and the
+/// service does not start.
+pub type BuildFailure = Box<dyn std::error::Error + Send + Sync>;
 
 /// What an agent's folder hands ReviewQ, fixed when ReviewQ is built: one list line per agent.
 pub struct AgentRegistration {
     pub descriptor: &'static AgentDescriptor,
     /// The agent's steps when ReviewQ is installed, started and uninstalled.
     pub installer: &'static dyn AgentInstaller,
+    /// Its commands under `reviewq internal`, which its own add-ons run.
+    pub hidden_commands: &'static [AgentCommand],
+    /// Its commands at the top level, which a person runs.
+    pub commands: &'static [AgentCommand],
     /// The session this process runs in, read from the agent's own environment. `Err` carries
     /// the agent's sentence, printed as is. `None`: the agent has no such command.
     pub current_session: Option<fn() -> std::result::Result<TerminalClaim, &'static str>>,
+    /// Whether this installation has the agent, from what start-up found for it. Read before
+    /// core opens, since whether the service may send depends on it, and by `build`.
+    pub present: fn(&AgentRuntime) -> bool,
+    /// The agent as the service runs it, or as an absent agent answers when `present` is
+    /// false. Fails, and the service does not start, when what start-up found cannot be used.
+    pub build: fn(AgentServices) -> std::result::Result<Arc<dyn AgentProvider>, BuildFailure>,
 }
 
 /// The built agents, in list order.

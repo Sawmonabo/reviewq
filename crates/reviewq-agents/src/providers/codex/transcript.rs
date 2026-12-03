@@ -32,18 +32,18 @@ use envelope::{Level, RecordType};
 
 mod envelope;
 mod failure;
-pub mod proof;
-pub mod questions;
-pub mod turns;
+pub(crate) mod proof;
+pub(crate) mod questions;
+pub(crate) mod turns;
 mod wait;
 
 /// The transcript format of Codex.
-pub static CODEX: CodexFormat = CodexFormat;
+pub(crate) static CODEX: CodexFormat = CodexFormat;
 /// The most bytes a read of turn settings or of a call's opening walks back from the end.
 const SEARCH_BYTES: u64 = 16 * 1024 * 1024;
 
 /// Codex's rollout files.
-pub struct CodexFormat;
+pub(crate) struct CodexFormat;
 
 impl TranscriptFormat for CodexFormat {
     fn agent(&self) -> HostProvider {
@@ -214,7 +214,7 @@ impl ToolProof for CodexProof<'_> {
 }
 
 /// The canonical `path` when its rows prove the Codex session `binding` names.
-pub async fn verified_codex_source(
+pub(crate) async fn verified_codex_source(
     binding: AgentBinding,
     path: PathBuf,
     parent: Option<TranscriptParent>,
@@ -233,7 +233,7 @@ pub async fn verified_codex_source(
 }
 
 /// Checks that `path` is still the session's file and that `anchor` still points into it.
-pub async fn verify_codex_live_source(
+pub(crate) async fn verify_codex_live_source(
     session: TranscriptSession,
     path: AbsolutePath,
     anchor: SourceAnchor,
@@ -259,7 +259,7 @@ pub async fn verify_codex_live_source(
 }
 
 /// A tool part's state from the `status` Codex writes for the item.
-pub fn status_state(value: Option<&str>) -> TranscriptToolState {
+pub(crate) fn status_state(value: Option<&str>) -> TranscriptToolState {
     match value {
         Some("in_progress" | "inProgress" | "running") => TranscriptToolState::Running,
         Some("completed" | "success") => TranscriptToolState::Completed,

@@ -26,18 +26,18 @@ use struson::reader::{JsonReader, JsonStreamReader};
 
 use questions::{QUESTION_LOOKAHEAD_BYTES, attach_outcomes};
 
-pub mod locate;
-pub mod prompt;
+pub(crate) mod locate;
+pub(crate) mod prompt;
 mod questions;
 mod records;
 mod tasks;
-pub mod workflow;
+pub(crate) mod workflow;
 
 /// The transcript format of Claude Code.
-pub static CLAUDE: ClaudeFormat = ClaudeFormat;
+pub(crate) static CLAUDE: ClaudeFormat = ClaudeFormat;
 
 /// Claude Code's project files, and a lead's subagent files beside them.
-pub struct ClaudeFormat;
+pub(crate) struct ClaudeFormat;
 
 impl TranscriptFormat for ClaudeFormat {
     fn agent(&self) -> HostProvider {

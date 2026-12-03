@@ -19,7 +19,7 @@ use crate::notifications::NativeOccurrence;
 use crate::providers::agents::descriptor::AgentDescriptor;
 use crate::providers::agents::identity::{AgentBinding, AgentIdentity};
 use crate::providers::agents::routes::{HeaderMap, Route};
-use crate::providers::agents::transcript::LiveTranscript;
+use crate::providers::agents::transcript::{LiveTranscript, TranscriptFormat};
 use crate::sessions::identity::{HostProvider, LeadTarget};
 use crate::sessions::interrupt::{InterruptClaim, InterruptGuard, InterruptState};
 use crate::sessions::readiness::{Readiness, ReadinessCheck, ReadyWorkflow};
@@ -60,6 +60,9 @@ pub trait AgentProvider: Send + Sync {
 
     /// Stopping a session's turn. Without the program it answers `Unavailable`.
     fn interrupts(&self) -> &dyn AgentInterrupts;
+
+    /// The format of its own transcript files, whether or not it is set up here.
+    fn transcript(&self) -> &'static dyn TranscriptFormat;
 
     /// Sending a message now, for an agent ReviewQ sends to directly.
     fn direct_send(&self) -> Option<&dyn DirectSend> {

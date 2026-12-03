@@ -18,8 +18,8 @@ const ATTEMPTS: usize = 5;
 /// A profile file's bytes and permission bits.
 #[derive(Clone)]
 pub(super) struct Existing {
-    pub bytes: Vec<u8>,
-    pub mode: u32,
+    pub(crate) bytes: Vec<u8>,
+    pub(crate) mode: u32,
 }
 
 /// What `replace` did with a profile config.

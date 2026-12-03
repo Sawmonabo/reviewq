@@ -4,7 +4,9 @@
 use std::net::SocketAddr;
 use std::sync::{Arc, OnceLock};
 
+use futures_util::future::BoxFuture;
 use reviewq_core::actor::Actor;
+use reviewq_core::providers::agents::services::ToolDispatch;
 use reviewq_core::{Core, Error};
 use reviewq_protocol::tools::deadlines::{NOT_STARTED, ToolDeadline, unknown_tool_deadline};
 use reviewq_protocol::tools::validate::Validators;
@@ -85,25 +87,6 @@ impl Dispatcher {
             .map_err(|_| Error::Unanswered(deadline.timed_out))?
     }
 
-    /// Runs the managing tool call `tool` from the Claude bridge for `actor`: in its place and
-    /// within its deadline from `arrived`, as an MCP call runs, and within the same bound on its
-    /// result. Returns the result's JSON text, encoded and measured once. Fails with
-    /// `InvalidRequest` for an input the tool cannot read, with `PayloadTooLarge` for a result
-    /// above the bound, and otherwise as the tool does.
-    pub async fn manage(
-        &self,
-        actor: Actor,
-        tool: Tool,
-        input: Map<String, Value>,
-        arrived: Instant,
-    ) -> Result<Box<RawValue>, Error> {
-        self.in_turn(tool.name(), arrived, async {
-            let until = Self::cut(tool.name(), arrived);
-            managing::call(self.services()?, actor, tool, input, until).await
-        })
-        .await
-    }
-
     /// What the managing tools read and call; `Unavailable` before start-up gave core the
     /// provider names.
     pub(crate) fn services(&self) -> Result<Services<'_>, Error> {
@@ -125,6 +108,30 @@ impl Dispatcher {
 pub(crate) struct Prepared {
     pub(crate) validators: Validators,
     pub(crate) tools: Arc<[rmcp::model::Tool]>,
+}
+
+impl ToolDispatch for Dispatcher {
+    /// Runs the managing tool call `tool` from the Claude bridge for `actor`: in its place and
+    /// within its deadline from `arrived`, as an MCP call runs, and within the same bound on its
+    /// result. Returns the result's JSON text, encoded and measured once. Fails with
+    /// `InvalidRequest` for an input the tool cannot read, with `PayloadTooLarge` for a result
+    /// above the bound, and otherwise as the tool does.
+    fn manage(
+        &self,
+        actor: Actor,
+        tool: Tool,
+        input: Map<String, Value>,
+        arrived: Instant,
+    ) -> BoxFuture<'_, Result<Box<RawValue>, Error>> {
+        Box::pin(self.in_turn(tool.name(), arrived, async move {
+            let until = Self::cut(tool.name(), arrived);
+            managing::call(self.services()?, actor, tool, input, until).await
+        }))
+    }
+
+    fn validators(&self) -> Result<&Validators, Error> {
+        Ok(&self.prepared()?.validators)
+    }
 }
 
 /// The time limit of the tool `name`, or the short one for a name no tool has.

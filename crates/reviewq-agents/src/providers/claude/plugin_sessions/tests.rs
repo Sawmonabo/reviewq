@@ -173,7 +173,6 @@ async fn open(path: std::path::PathBuf) -> Core {
         agents.unwrap(),
         GitHostingRegistry::new(&[], &hosting).unwrap(),
         IssueTrackerRegistry::new(&[], &trackers).unwrap(),
-        crate::providers::transcript_format,
     );
     store.install_providers(registries.unwrap()).unwrap();
     sql(

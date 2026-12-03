@@ -68,7 +68,7 @@ struct TitledQuestion {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct ToolQuestion {
+pub(crate) struct ToolQuestion {
     id: String,
     header: String,
     question: String,
@@ -676,7 +676,7 @@ fn valid_native_id(value: &Value) -> bool {
     value.as_i64().is_some() || value.as_str().is_some_and(|id| visible(id, 256, false))
 }
 
-pub fn project_questions(input: Vec<ToolQuestion>) -> Option<Vec<Question>> {
+pub(crate) fn project_questions(input: Vec<ToolQuestion>) -> Option<Vec<Question>> {
     if input.is_empty() || input.len() > MAX_QUESTIONS {
         return None;
     }

@@ -15,7 +15,7 @@ use reviewq_core::providers::agents::provider::HookApproval;
 use reviewq_utils::text::with_full_stop;
 use serde::Deserialize;
 
-pub use self::hooks::trust_record;
+pub(crate) use self::hooks::trust_record;
 use crate::providers::codex::commands::HOOKS_PENDING;
 use crate::providers::codex::descriptor::DESCRIPTOR;
 use crate::providers::codex::routes::{HOOKS, HookReports};
@@ -206,7 +206,7 @@ impl AgentInstaller for CodexInstaller {
 }
 
 /// The command of the Codex hooks this installation writes.
-pub fn hook_command(cx: &InstallContext) -> Option<String> {
+pub(crate) fn hook_command(cx: &InstallContext) -> Option<String> {
     hooks::command(cx).ok()
 }
 

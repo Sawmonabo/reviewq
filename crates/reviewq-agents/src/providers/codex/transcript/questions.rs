@@ -109,7 +109,7 @@ impl ReplyProof {
     }
 }
 
-pub async fn observe_async_questions(
+pub(crate) async fn observe_async_questions(
     session: TranscriptSession,
     started_at_ms: i64,
     known: Vec<ObservedAgentQuestion>,
@@ -124,7 +124,7 @@ pub async fn observe_async_questions(
     .map_err(|_| Error::Unavailable)?
 }
 
-pub async fn locate_question_forms(
+pub(crate) async fn locate_question_forms(
     session: TranscriptSession,
     path: PathBuf,
     forms: &mut [QuestionForm],
@@ -161,7 +161,7 @@ pub async fn locate_question_forms(
     }
 }
 
-pub async fn verify_pending_async_question(
+pub(crate) async fn verify_pending_async_question(
     mut session: TranscriptSession,
     path: std::path::PathBuf,
     mut evidence: ObservedAgentQuestion,

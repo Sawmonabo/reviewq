@@ -22,7 +22,7 @@ use crate::tools::reviewing;
 /// reply with `fieldErrors` for a refused input. A body that is not a `ToolCallRequest` is
 /// `InvalidRequest`.
 pub(super) async fn reviewing(
-    routes: &ClaudeRoutes,
+    routes: &ClaudeRoutes<'_>,
     request: RouteRequest,
     tool: Tool,
 ) -> Result<Box<RawValue>> {
@@ -30,9 +30,10 @@ pub(super) async fn reviewing(
     let session = call.binding.session_key.clone();
     let caller = ClaudeSessions.read_caller(CallerClaim::Bound(call.binding))?;
     routes.proof.require(&request.headers, &session).await?;
+    let tools = routes.dispatcher.upgrade().ok_or(Error::Unavailable)?;
     let result = reviewing::call(
         &routes.core,
-        &routes.dispatcher.prepared()?.validators,
+        tools.validators()?,
         HostProvider::Claude,
         caller,
         tool,
@@ -48,7 +49,7 @@ pub(super) async fn reviewing(
 /// turn and runs within its deadline as an MCP call does, and its result has the same bound.
 /// The result's text is the one the tool measured, written as it is.
 pub(super) async fn managing(
-    routes: &ClaudeRoutes,
+    routes: &ClaudeRoutes<'_>,
     request: RouteRequest,
 ) -> Result<Box<RawValue>> {
     let call: ManageRequest = request.decode()?;
@@ -58,6 +59,8 @@ pub(super) async fn managing(
     // The deadline runs from the request's arrival, before its body was read.
     routes
         .dispatcher
+        .upgrade()
+        .ok_or(Error::Unavailable)?
         .manage(Actor::agent(), tool, call.input, request.arrived)
         .await
 }
