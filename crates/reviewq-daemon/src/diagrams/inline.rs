@@ -1,13 +1,18 @@
+//! The drawing hints added to transcript output: core's output step calls them for each part
+//! inside its page-size loop, so the page limit counts them.
+
 use std::sync::Arc;
 
 use reviewq_core::actor::Actor;
+use reviewq_core::markdown::drawing_digest;
 use reviewq_core::transcripts::{
     self, ContentReference, FileContentRef, LiveContentRef, VisibleItem, VisiblePart, content,
 };
 use reviewq_protocol::api::transcripts::TranscriptPart;
 use reviewq_protocol::ids::{ReportHash, RunId, SessionKey};
 
-use crate::diagrams::{self, Owner};
+use super::Owner;
+use super::hints::{known, observe};
 use crate::http::ApiState;
 
 pub(crate) struct InlineDisplay<'a> {
@@ -28,31 +33,29 @@ impl InlineDisplay<'_> {
         if !self.entry.drawings.enabled() {
             return;
         }
-        let (text, display) = match projected {
-            TranscriptPart::AssistantText { text, display, .. }
-            | TranscriptPart::UserPrompt { text, display, .. }
-            | TranscriptPart::Assignment { text, display, .. }
-            | TranscriptPart::Plan { text, display, .. } => (text.as_str(), display),
-            TranscriptPart::ToolCall { .. }
-            | TranscriptPart::ToolResult { .. }
-            | TranscriptPart::UserQuestion { .. } => return,
+        let (TranscriptPart::AssistantText { text, display, .. }
+        | TranscriptPart::UserPrompt { text, display, .. }
+        | TranscriptPart::Plan { text, display, .. }) = projected
+        else {
+            return;
         };
+        let text = text.as_str();
         if !text.contains("mermaid") {
             return;
         }
         if let Some(reference) = witness(text).and_then(|source| {
             content::reference(&self.entry.core, self.run, self.session, &source).ok()
         }) {
-            let owner = Owner::Native {
+            let owner = Owner::Transcript {
                 run: self.run.to_string(),
                 session: self.session.to_string(),
                 source: reference.as_str().to_owned(),
                 window: None,
             };
             *display = if complete {
-                diagrams::observe(self.entry, self.actor, owner, text, self.font.as_ref())
+                observe(self.entry, self.actor, owner, text, self.font.as_ref())
             } else {
-                diagrams::known(self.entry, self.actor, owner, text)
+                known(self.entry, self.actor, owner, text)
             };
         }
     }
@@ -93,7 +96,7 @@ impl transcripts::InlineDisplay for InlineDisplay<'_> {
                 entry: entry.id.clone(),
                 turn: entry.turn.clone()?,
                 part: index,
-                hash: diagrams::digest(text),
+                hash: drawing_digest(text),
             }))
         });
     }

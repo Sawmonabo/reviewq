@@ -20,7 +20,6 @@ pub use display_index::{
     build_report_display_index,
 };
 pub use draft_pages::{DraftPosition, DraftSelection, MAX_DRAFT_PAGE_BYTES, read_draft};
-pub use drawings::{DrawingOutput, MAX_DRAWING_BYTES};
 pub use findings::{
     DraftFindingState, FindingAssessment, FindingFields, FindingOutcome, FindingPatch,
     FindingRecord, MAX_ACTIVE_FINDINGS, default_category, save_finding, set_finding_outcome,
@@ -59,7 +58,6 @@ pub(crate) mod delivery_failures;
 mod display_index;
 mod dispositions;
 mod draft_pages;
-mod drawings;
 mod field_checks;
 pub(crate) mod findings;
 pub mod passes;

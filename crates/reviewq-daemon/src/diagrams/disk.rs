@@ -1,15 +1,16 @@
-use std::fs::{self, DirBuilder, Metadata, OpenOptions};
-use std::io::{ErrorKind, Read, Write};
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
+use std::fs::{self, DirBuilder, Metadata};
+use std::io::{ErrorKind, Write};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime};
 
 use reviewq_core::Error;
-use reviewq_core::markdown::DRAWING_RECIPE;
-use reviewq_core::reports::{DrawingOutput, MAX_DRAWING_BYTES};
+use reviewq_core::markdown::{DRAWING_RECIPE, drawing_digest};
 use reviewq_protocol::ids::ReportHash;
-use sha2::{Digest, Sha256};
+use reviewq_utils::fs::{FileRule, Mode, read_regular};
+
+use super::{DrawingOutput, MAX_DRAWING_BYTES};
 
 const DIRECTORY: &str = "diagram-cache";
 const PREFIX: &str = "drawing-";
@@ -17,6 +18,14 @@ const STAGE: &str = ".drawing-stage-";
 const MAX_FILES: usize = 16;
 const MAX_BYTES: usize = 1024 * 1024;
 const RETAIN: Duration = Duration::from_secs(120);
+/// A stored drawing: the user's own regular file, private to them, with one link and at most
+/// `MAX_DRAWING_BYTES`.
+const STORED: FileRule = FileRule {
+    owner: true,
+    private_mode: Mode::NoGroupOrOther,
+    single_link: true,
+    limit: Some(MAX_DRAWING_BYTES as u64),
+};
 
 pub(super) struct Disk {
     root: PathBuf,
@@ -121,7 +130,7 @@ impl Disk {
         let key = Key {
             source,
             font: output.font,
-            svg: checksum(&output.svg),
+            svg: drawing_digest(&output.svg),
         };
         let mut ready = self.ready.lock().map_err(|_| Error::Internal)?;
         if ready.iter().any(|saved| {
@@ -165,8 +174,7 @@ impl Disk {
             .ok_or(Error::NotFound)?;
         let saved = &ready[index];
         let svg = read(&self.root.join(saved.key.filename()))
-            .ok()
-            .filter(|(text, _)| checksum(text) == saved.key.svg && super::svg::valid(text));
+            .filter(|(text, _)| drawing_digest(text) == saved.key.svg && super::svg::valid(text));
         let Some((text, _)) = svg else {
             discard(&self.root, saved)?;
             ready.remove(index);
@@ -218,36 +226,22 @@ fn discard(root: &Path, saved: &Saved) -> Result<(), Error> {
 }
 
 fn inspect(path: &Path, key: Key) -> Option<Saved> {
-    let (svg, published) = read(path).ok()?;
+    let (svg, published) = read(path)?;
     let saved = Saved {
         key,
         bytes: svg.len(),
         published,
     };
-    (!saved.expired() && checksum(&svg) == saved.key.svg && super::svg::valid(&svg))
+    (!saved.expired() && drawing_digest(&svg) == saved.key.svg && super::svg::valid(&svg))
         .then_some(saved)
 }
 
-fn read(path: &Path) -> std::io::Result<(String, SystemTime)> {
-    let file = OpenOptions::new()
-        .read(true)
-        .custom_flags((rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK).bits() as i32)
-        .open(path)?;
-    let metadata = file.metadata()?;
-    if !metadata.is_file()
-        || !private(&metadata)
-        || metadata.nlink() != 1
-        || metadata.len() > MAX_DRAWING_BYTES as u64
-    {
-        return Err(ErrorKind::InvalidData.into());
-    }
-    let mut svg = String::new();
-    file.take(MAX_DRAWING_BYTES as u64 + 1)
-        .read_to_string(&mut svg)?;
-    if svg.len() > MAX_DRAWING_BYTES {
-        return Err(ErrorKind::InvalidData.into());
-    }
-    Ok((svg, metadata.modified()?))
+/// The text of a stored drawing and when it was written, opened without following a link and
+/// read under `STORED`; `None` when it breaks the rule or is not UTF-8.
+fn read(path: &Path) -> Option<(String, SystemTime)> {
+    let (bytes, metadata) = read_regular(path, &STORED).ok()?;
+    let svg = String::from_utf8(bytes).ok()?;
+    Some((svg, metadata.modified().ok()?))
 }
 
 pub(super) fn private_directory(path: PathBuf, create: bool) -> Option<PathBuf> {
@@ -264,8 +258,4 @@ pub(super) fn private_directory(path: PathBuf, create: bool) -> Option<PathBuf> 
 
 fn private(info: &Metadata) -> bool {
     info.uid() == rustix::process::getuid().as_raw() && info.mode() & 0o077 == 0
-}
-
-fn checksum(source: &str) -> ReportHash {
-    ReportHash::from_sha256(Sha256::digest(source.as_bytes()).into())
 }

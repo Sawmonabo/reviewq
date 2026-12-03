@@ -9,7 +9,7 @@ use reviewq_core::sessions::identity::HostProvider;
 use reviewq_store::events::Subscription;
 
 /// Sends the messages waiting for sessions of `agent`, at most `CONCURRENCY` at a time.
-pub(crate) async fn dispatch_deliveries(
+pub(super) async fn dispatch_deliveries(
     core: Core,
     agent: HostProvider,
     mut commits: Subscription,
@@ -85,7 +85,7 @@ pub(crate) async fn dispatch_deliveries(
     }
 }
 
-pub(crate) async fn wait_until_due(due: Option<i64>) {
+pub(super) async fn wait_until_due(due: Option<i64>) {
     let Some(due) = due else {
         return std::future::pending::<()>().await;
     };

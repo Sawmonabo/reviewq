@@ -10,11 +10,11 @@ use axum::response::Response;
 use reviewq_core::Error;
 use reviewq_core::markdown::DRAWING_RECIPE;
 
-use crate::diagrams::{Locator, TOKEN, authorized};
+use crate::diagrams::hints::authorized;
+use crate::diagrams::{Locator, TOKEN};
 use crate::http::ApiState;
 use crate::http::error::ApiError;
 use crate::http::extract::{ApiPath as Path, BrowserRead};
-use crate::http::reply::parse;
 
 pub(crate) async fn read(
     State(entry): State<Arc<ApiState>>,
@@ -26,9 +26,9 @@ pub(crate) async fn read(
         return Err(Error::CursorExpired.into());
     }
     authorized(&entry, actor, &locator.owner, locator.source_hash.as_str()).await?;
-    let renderer = entry.drawings.renderer.as_ref().ok_or(Error::NotFound)?;
-    let svg = renderer
-        .read(parse(locator.source_hash.as_str())?, parse(&locator.font)?)
+    let svg = entry
+        .drawings
+        .read(locator.source_hash.as_str(), &locator.font)
         .await?;
     Ok(Response::builder()
         .header(header::CONTENT_TYPE, "image/svg+xml")

@@ -10,8 +10,6 @@ use std::time::Duration;
 use reviewq_agents::{AGENT_PROVIDERS, Dispatcher, chosen_home, default_executable};
 use reviewq_core::Core;
 use reviewq_core::providers::Registries;
-use reviewq_core::providers::agents::installer::InstallLock;
-use reviewq_core::providers::agents::provider::AgentProvider;
 use reviewq_core::providers::agents::registry::AgentRegistry;
 use reviewq_core::providers::agents::services::{
     AgentRuntime, AgentServices, AgentStore, ToolDispatch,
@@ -21,7 +19,6 @@ use reviewq_core::providers::git_hosting::services::GitHostingServices;
 use reviewq_core::providers::http::HttpClient;
 use reviewq_core::providers::issue_trackers::registry::IssueTrackerRegistry;
 use reviewq_core::providers::issue_trackers::services::IssueTrackerServices;
-use reviewq_core::sessions::DELIVERY;
 use reviewq_core::sessions::identity::HostProvider;
 use reviewq_git_hosting::GIT_HOSTING_PROVIDERS;
 use reviewq_issue_trackers::ISSUE_TRACKER_PROVIDERS;
@@ -31,11 +28,11 @@ use reviewq_utils::fs::AbsolutePath;
 use tokio::net::TcpListener;
 use tokio::sync::{Notify, Semaphore, watch};
 
-use diagrams::DrawingRenderer;
 use endpoint::{RUNTIME, ServiceEndpoint, ServiceIdentity, data_dir_id, executable_file, publish};
 use http::ApiState;
 use http::desktop_channel::BrowserDesktop;
-use installation::{AfterStart, Installation};
+use installation::Installation;
+use jobs::{DesktopSenders, JobContext, Repairs, Scheduler};
 use runtime_settings::Settings;
 use startup::StartupState;
 
@@ -250,18 +247,13 @@ pub async fn run(options: Options) -> Result<(), Error> {
         .chromium_command
         .as_deref()
         .and_then(folders::find_executable);
-    let drawing_renderer = {
-        let (web, data_dir) = (web.clone(), data_dir.clone());
-        tokio::task::spawn_blocking(move || diagrams::Chromium::open(chromium, web, data_dir))
-            .await
-            .ok()
-            .flatten()
-            .map(|browser| Arc::new(browser) as Arc<dyn DrawingRenderer>)
-    };
+    let drawings =
+        diagrams::Cache::open(chromium, web.clone(), data_dir.clone(), wait.clone()).await;
+    let refresh_wakeup = Arc::new(Notify::new());
     let state = Arc::new(ApiState {
         core: Core::clone(&store),
-        refresh_wakeup: Notify::new(),
-        drawings: diagrams::Cache::new(drawing_renderer, wait.clone()),
+        refresh_wakeup: refresh_wakeup.clone(),
+        drawings,
         browser_desktop: browser_desktop.clone(),
         system: Some(Arc::new(system::System::new(
             &data_dir,
@@ -271,22 +263,11 @@ pub async fn run(options: Options) -> Result<(), Error> {
         stopped_page: web.join("stopped.html"),
         commits: store.store().watch_events(),
         shutdown: wait.clone(),
-        startup: startup.clone(),
+        startup,
         event_slots: Arc::new(Semaphore::new(32)),
         auth: http::auth::Auth::new(endpoint.clone())?,
         dispatcher,
     });
-    tokio::spawn(jobs::resume_launches::resume_saved_launches(
-        state.clone(),
-        startup.clone(),
-    ));
-    if !validation {
-        tokio::spawn(jobs::refresh_queue::poll_source(
-            state.clone(),
-            Duration::from_secs(settings.poll_seconds),
-            startup,
-        ));
-    }
     let router = http::router::router(state, &web, retained_assets.as_deref(), agent_verifier)?;
     let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     installation.publish_bridge(&endpoint)?;
@@ -313,65 +294,42 @@ pub async fn run(options: Options) -> Result<(), Error> {
         &wait,
     )
     .await;
-    let mut workers = Vec::new();
-    if matches!(&start, Ok(true)) {
-        for agent in senders {
-            workers.push(tokio::spawn(jobs::deliver_messages::dispatch_deliveries(
-                (*store).clone(),
-                agent,
-                store.subscribe(&[DELIVERY]),
-            )));
-        }
-        workers.push(tokio::spawn(jobs::workflow::run(
-            store.clone(),
-            validation,
-            wait.clone(),
-        )));
-        if let Some(desktop) = browser_desktop {
-            workers.push(jobs::desktop_notifications::start(
-                store.clone(),
-                browser,
-                desktop,
-                windows,
-            ));
-        }
-        if installed {
-            workers.push(tokio::spawn(installation.repair_start_socket()));
-            let lock: Arc<dyn InstallLock> = Arc::new(AfterStart(installation.clone()));
-            for (agent, command) in AGENT_PROVIDERS.iter().zip(repair_commands) {
-                if let Some(mut cx) = installation.agent_context(agent.descriptor, command) {
-                    cx.mcp_url = Some(endpoint.mcp_url());
-                    workers.push(tokio::spawn(
-                        agent.installer.repair_after_start(cx, lock.clone()),
-                    ));
-                }
-            }
-            for agent in hook_trusts {
-                workers.push(tokio::spawn(check_hooks(agent, installation.clone())));
-            }
-        }
+    let jobs = if matches!(&start, Ok(true)) {
         startup::operational(&activate);
+        let jobs = Scheduler::start(
+            &store,
+            JobContext {
+                validation,
+                poll_interval: (!validation).then(|| Duration::from_secs(settings.poll_seconds)),
+                refresh_wakeup,
+                shutdown: wait.clone(),
+                senders,
+                desktop: browser_desktop.map(|page| DesktopSenders {
+                    browser,
+                    page,
+                    windows,
+                }),
+                repairs: installed.then(|| Repairs {
+                    installation: installation.clone(),
+                    mcp_url: endpoint.mcp_url(),
+                    commands: repair_commands,
+                    hook_trusts,
+                }),
+            },
+        );
         println!("ReviewQ http://{browser}/");
+        Some(jobs)
     } else {
         shutdown.send_replace(true);
-    }
+        None
+    };
     while listeners.join_next().await.is_some() {}
     stop.abort();
-    for worker in workers {
-        worker.abort();
-        let _ = worker.await;
+    if let Some(jobs) = jobs {
+        jobs.stop().await;
     }
     fs::remove_file(data_dir.join(RUNTIME))?;
     store.close().await?;
     installation.clear_bridge(&endpoint)?;
     start.map(|_| ())
-}
-
-/// Trusts ReviewQ's hooks in `agent` again when an update of the agent or a moved entry left
-/// them untrusted. A running install trusts them itself and says so, so this waits for it.
-async fn check_hooks(agent: Arc<dyn AgentProvider>, installation: Arc<dyn Installation>) {
-    installation.wait_unlocked().await;
-    if let Some(trust) = agent.hook_trust() {
-        let _ = trust.approve_hooks().await;
-    }
 }

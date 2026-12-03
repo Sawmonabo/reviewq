@@ -16,9 +16,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use futures_util::future::BoxFuture;
 use reviewq_core::Error;
-use reviewq_core::reports::{DrawingOutput, MAX_DRAWING_BYTES};
 use reviewq_protocol::ids::ReportHash;
 use rustix::process::{Pid, Signal, kill_process_group};
 use serde::{Deserialize, Serialize};
@@ -28,7 +26,7 @@ use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 use tower_http::services::{ServeDir, ServeFile};
 
-use super::DrawingRenderer;
+use super::{DrawingOutput, MAX_DRAWING_BYTES};
 
 const JOBS: &str = "diagram-jobs";
 const FONT_OBSERVATION: Duration = Duration::from_secs(120);
@@ -62,6 +60,54 @@ impl Chromium {
             font: Mutex::new(None),
             disk,
         })
+    }
+
+    pub(super) fn can_draw(&self, font: Option<&ReportHash>) -> bool {
+        self.executable.is_some()
+            && font.is_none_or(|font| {
+                self.font.lock().is_ok_and(|known| {
+                    known.as_ref().is_none_or(|(current, when)| {
+                        when.elapsed() >= FONT_OBSERVATION || current == font
+                    })
+                })
+            })
+    }
+
+    pub(super) async fn draw(&self, source: String) -> Result<DrawingOutput, Error> {
+        let output = self.produce(source).await?;
+        if let Ok(mut known) = self.font.lock() {
+            *known = Some((output.font.clone(), Instant::now()));
+        }
+        Ok(output)
+    }
+
+    pub(super) fn ready_font(&self, source: &ReportHash) -> Result<Option<ReportHash>, Error> {
+        self.disk.font(source)
+    }
+
+    pub(super) async fn publish(
+        &self,
+        source: ReportHash,
+        drawing: DrawingOutput,
+    ) -> Result<(), Error> {
+        let disk = self.disk.clone();
+        tokio::task::spawn_blocking(move || disk.publish(source, drawing))
+            .await
+            .map_err(|_| Error::Unavailable)?
+    }
+
+    pub(super) async fn read(&self, source: ReportHash, font: ReportHash) -> Result<String, Error> {
+        let disk = self.disk.clone();
+        tokio::task::spawn_blocking(move || disk.read(&source, &font))
+            .await
+            .map_err(|_| Error::Unavailable)?
+    }
+
+    pub(super) async fn expire(&self) -> Result<(), Error> {
+        let disk = self.disk.clone();
+        tokio::task::spawn_blocking(move || disk.expire())
+            .await
+            .map_err(|_| Error::Unavailable)?
     }
 
     async fn produce(&self, source: String) -> Result<DrawingOutput, Error> {
@@ -162,85 +208,6 @@ impl Chromium {
     }
 }
 
-fn reclaim_jobs(profile: &Path) {
-    let Some(jobs) = super::disk::private_directory(profile.join(JOBS), false) else {
-        return;
-    };
-    let Ok(items) = fs::read_dir(&jobs) else {
-        return;
-    };
-    let owner = rustix::process::getuid().as_raw();
-    for item in items.flatten() {
-        let name = item.file_name();
-        if let Some(suffix) = name.to_str().and_then(|name| name.strip_prefix("render-"))
-            && suffix.len() == 12
-            && suffix.bytes().all(|byte| byte.is_ascii_alphanumeric())
-            && fs::symlink_metadata(item.path())
-                .is_ok_and(|info| info.is_dir() && info.uid() == owner)
-        {
-            let _ = fs::remove_dir_all(item.path());
-        }
-    }
-    let _ = fs::remove_dir(jobs);
-}
-
-impl DrawingRenderer for Chromium {
-    fn can_draw(&self, font: Option<&ReportHash>) -> bool {
-        self.executable.is_some()
-            && font.is_none_or(|font| {
-                self.font.lock().is_ok_and(|known| {
-                    known.as_ref().is_none_or(|(current, when)| {
-                        when.elapsed() >= FONT_OBSERVATION || current == font
-                    })
-                })
-            })
-    }
-    fn draw(&self, source: String) -> BoxFuture<'_, Result<DrawingOutput, Error>> {
-        Box::pin(async move {
-            let output = self.produce(source).await?;
-            if let Ok(mut known) = self.font.lock() {
-                *known = Some((output.font.clone(), Instant::now()));
-            }
-            Ok(output)
-        })
-    }
-
-    fn ready_font(&self, source: &ReportHash) -> Result<Option<ReportHash>, Error> {
-        self.disk.font(source)
-    }
-
-    fn publish(
-        &self,
-        source: ReportHash,
-        drawing: DrawingOutput,
-    ) -> BoxFuture<'_, Result<(), Error>> {
-        let disk = self.disk.clone();
-        Box::pin(async move {
-            tokio::task::spawn_blocking(move || disk.publish(source, drawing))
-                .await
-                .map_err(|_| Error::Unavailable)?
-        })
-    }
-
-    fn read(&self, source: ReportHash, font: ReportHash) -> BoxFuture<'_, Result<String, Error>> {
-        let disk = self.disk.clone();
-        Box::pin(async move {
-            tokio::task::spawn_blocking(move || disk.read(&source, &font))
-                .await
-                .map_err(|_| Error::Unavailable)?
-        })
-    }
-
-    fn expire(&self) -> BoxFuture<'_, Result<(), Error>> {
-        let disk = self.disk.clone();
-        Box::pin(async move {
-            tokio::task::spawn_blocking(move || disk.expire())
-                .await
-                .map_err(|_| Error::Unavailable)?
-        })
-    }
-}
-
 struct Server(JoinHandle<()>);
 impl Drop for Server {
     fn drop(&mut self) {
@@ -289,6 +256,28 @@ impl Output {
         let font = font.parse().map_err(|_| Error::InvalidRequest)?;
         Ok(DrawingOutput { svg, font })
     }
+}
+
+fn reclaim_jobs(profile: &Path) {
+    let Some(jobs) = super::disk::private_directory(profile.join(JOBS), false) else {
+        return;
+    };
+    let Ok(items) = fs::read_dir(&jobs) else {
+        return;
+    };
+    let owner = rustix::process::getuid().as_raw();
+    for item in items.flatten() {
+        let name = item.file_name();
+        if let Some(suffix) = name.to_str().and_then(|name| name.strip_prefix("render-"))
+            && suffix.len() == 12
+            && suffix.bytes().all(|byte| byte.is_ascii_alphanumeric())
+            && fs::symlink_metadata(item.path())
+                .is_ok_and(|info| info.is_dir() && info.uid() == owner)
+        {
+            let _ = fs::remove_dir_all(item.path());
+        }
+    }
+    let _ = fs::remove_dir(jobs);
 }
 
 async fn local_only(State(job): State<Arc<Job>>, request: Request, next: Next) -> Response {

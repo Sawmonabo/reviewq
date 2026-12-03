@@ -34,7 +34,8 @@ mod routes;
 pub(crate) struct ApiState {
     /// The running core: it seals and opens page cursors.
     pub(crate) core: Core,
-    pub(crate) refresh_wakeup: Notify,
+    /// Asks the queue's timed refresh to run now.
+    pub(crate) refresh_wakeup: Arc<Notify>,
     pub(crate) drawings: diagrams::Cache,
     pub(crate) browser_desktop: Option<BrowserDesktop>,
     pub(crate) system: Option<Arc<System>>,

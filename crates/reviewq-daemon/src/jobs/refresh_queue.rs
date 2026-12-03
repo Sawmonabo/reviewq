@@ -1,59 +1,29 @@
-//! The queue's timed refresh: once the service is operational, a refresh every poll interval
-//! or when one is asked for, after any wait the Git host or issue tracker asked of ReviewQ.
+//! The queue's timed refresh: a refresh every poll interval or when one is asked for, after any
+//! wait the Git host or issue tracker asked of ReviewQ.
 
 use std::sync::Arc;
 use std::time::Duration;
 
+use reviewq_core::Core;
 use tokio::sync::{Notify, watch};
 
-use crate::http::ApiState;
-use crate::startup::StartupState;
-
-impl ApiState {
-    /// The longer wait GitLab or Jira still asks of ReviewQ, or `None` when neither does.
-    async fn source_pause(&self) -> Option<Duration> {
-        let source = self.core.settings().connections().await.ok()?;
-        let gitlab = source
-            .reader
-            .as_ref()
-            .map(|connection| connection.reviews.rate_pause());
-        let jira = source.tickets.as_ref().map(|tickets| tickets.rate_pause());
-        gitlab
-            .into_iter()
-            .chain(jira)
-            .max()
-            .filter(|wait| !wait.is_zero())
-    }
-}
-
-pub(crate) async fn poll_source(
-    entry: Arc<ApiState>,
+/// Refreshes the queue every `interval`, or sooner when `wakeup` asks, until shutdown.
+pub(super) async fn poll_source(
+    core: Core,
     interval: Duration,
-    mut startup: watch::Receiver<StartupState>,
+    wakeup: Arc<Notify>,
+    mut shutdown: watch::Receiver<bool>,
 ) {
-    let mut shutdown = entry.shutdown.clone();
-    tokio::select! {
-        _ = shutdown.wait_for(|stop| *stop) => return,
-        result = startup.wait_for(|state| *state == StartupState::Operational) => {
-            if result.is_err() { return; }
-        },
-    }
     while !*shutdown.borrow_and_update() {
         tokio::select! {
             _ = shutdown.changed() => break,
             () = tokio::time::sleep(interval) => {},
-            () = entry.refresh_wakeup.notified() => {},
+            () = wakeup.notified() => {},
         }
-        if !wait_out_pause(
-            || entry.source_pause(),
-            &entry.refresh_wakeup,
-            &mut shutdown,
-        )
-        .await
-        {
+        if !wait_out_pause(|| source_pause(&core), &wakeup, &mut shutdown).await {
             break;
         }
-        let queue = entry.core.queue();
+        let queue = core.queue();
         tokio::select! {
             _ = shutdown.changed() => break,
             _ = queue.refresh() => {},
@@ -61,9 +31,10 @@ pub(crate) async fn poll_source(
     }
 }
 
-/// Waits while `pause` reports a wait GitLab or Jira asked for, so a rate-limited service is
-/// not asked again before then. It checks again after each wait and after each `wakeup`, which
-/// saving Settings sends: a new address can end the wait at once. `false` on shutdown.
+/// Waits while `pause` reports a wait the Git host or issue tracker asked for, so a
+/// rate-limited service is not asked again before then. It checks again after each wait and
+/// after each `wakeup`, which saving Settings sends: a new address can end the wait at once.
+/// `false` on shutdown.
 async fn wait_out_pause<F: Future<Output = Option<Duration>>>(
     pause: impl Fn() -> F,
     wakeup: &Notify,
@@ -77,6 +48,22 @@ async fn wait_out_pause<F: Future<Output = Option<Duration>>>(
         }
     }
     true
+}
+
+/// The longer wait the Git host or issue tracker still asks of ReviewQ, or `None` when neither
+/// does.
+async fn source_pause(core: &Core) -> Option<Duration> {
+    let source = core.settings().connections().await.ok()?;
+    let git_hosting = source
+        .reader
+        .as_ref()
+        .map(|connection| connection.reviews.rate_pause());
+    let issue_tracker = source.tickets.as_ref().map(|tickets| tickets.rate_pause());
+    git_hosting
+        .into_iter()
+        .chain(issue_tracker)
+        .max()
+        .filter(|wait| !wait.is_zero())
 }
 
 #[cfg(test)]

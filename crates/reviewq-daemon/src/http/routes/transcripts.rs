@@ -34,8 +34,9 @@ use reviewq_protocol::api::transcripts::{
 use reviewq_protocol::ids::{RunId, SessionKey, TranscriptGeneration, TranscriptItemId};
 use serde::{Deserialize, Serialize};
 
+use crate::diagrams::hints::{client_font, observe};
 use crate::diagrams::inline::InlineDisplay;
-use crate::diagrams::{self, Owner};
+use crate::diagrams::{Owner, TranscriptWindowOwner};
 use crate::http::ApiState;
 use crate::http::error::ApiError;
 use crate::http::extract::{ApiPath as Path, ApiQuery as Query, BrowserRead};
@@ -200,7 +201,7 @@ pub(crate) async fn page(
         actor: &actor,
         run: &run,
         session: &session,
-        font: diagrams::client_font(&headers),
+        font: client_font(&headers),
     };
     let body = entry
         .core
@@ -236,17 +237,17 @@ pub(crate) async fn content(
         )
         .await?;
     if result.data.complete && result.data.offset.get() == 0 && !result.data.reset {
-        result.data.display = diagrams::observe(
+        result.data.display = observe(
             &entry,
             &actor,
-            Owner::Native {
+            Owner::Transcript {
                 run,
                 session,
                 source,
                 window: None,
             },
             result.data.text.as_str(),
-            diagrams::client_font(&headers).as_ref(),
+            client_font(&headers).as_ref(),
         );
     }
     Ok(Json(result))
@@ -283,12 +284,12 @@ pub(crate) async fn document(
         next,
         result,
     } = verified.value;
-    let font = diagrams::client_font(&headers);
-    let drawing_owner = |byte_start| Owner::Native {
+    let font = client_font(&headers);
+    let drawing_owner = |byte_start| Owner::Transcript {
         run: run.clone(),
         session: session.clone(),
         source: query.reference.clone(),
-        window: Some(diagrams::NativeWindowOwner {
+        window: Some(TranscriptWindowOwner {
             byte_start,
             sha256: hash.to_string(),
         }),
@@ -301,7 +302,7 @@ pub(crate) async fn document(
             for block in blocks {
                 let mut display = (drawings_left > 0)
                     .then(|| {
-                        diagrams::observe(
+                        observe(
                             &entry,
                             &actor,
                             drawing_owner(u64::from(block.span.byte_start)),
@@ -335,9 +336,7 @@ pub(crate) async fn document(
             canonical,
         } => {
             let display = (bytes.start == 0 && bytes.end == byte_length)
-                .then(|| {
-                    diagrams::observe(&entry, &actor, drawing_owner(0), &markdown, font.as_ref())
-                })
+                .then(|| observe(&entry, &actor, drawing_owner(0), &markdown, font.as_ref()))
                 .flatten();
             TranscriptDocumentResult::Source {
                 reason,
@@ -525,7 +524,7 @@ pub(crate) async fn parts(
         actor: &actor,
         run: &run,
         session: &session,
-        font: diagrams::client_font(&headers),
+        font: client_font(&headers),
     };
     let page = entry
         .core
@@ -553,7 +552,7 @@ pub(crate) async fn result(
         actor: &actor,
         run: &run,
         session: &session,
-        font: diagrams::client_font(&headers),
+        font: client_font(&headers),
     };
     let result = entry
         .core

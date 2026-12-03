@@ -1,123 +1,65 @@
 //! Disposable official drawings. A saved digest is never a document permission.
 
 use std::collections::VecDeque;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use axum::http::HeaderMap;
-use futures_util::future::BoxFuture;
 use reviewq_core::Error;
 use reviewq_core::actor::Actor;
-/// The key of a drawing made ahead, owned with the diagram source it digests.
-pub(crate) use reviewq_core::markdown::drawing_digest as digest;
-use reviewq_core::markdown::{DRAWING_RECIPE, mermaid_sources};
-use reviewq_core::reports::DrawingOutput;
-use reviewq_core::transcripts::ContentRequest;
+use reviewq_core::markdown::{DRAWING_RECIPE, drawing_digest, mermaid_sources};
 use reviewq_protocol::api::reports::{DocumentDisplay, DrawingHint};
 use reviewq_protocol::ids::{PageCursor, ReportHash, RunId};
+use reviewq_utils::idle_cache::{Boundary, IdleCache};
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
 use crate::http::ApiState;
 use crate::http::reply::parse;
-pub(super) use chromium::Chromium;
+use chromium::Chromium;
 
 mod chromium;
 mod disk;
+pub(crate) mod hints;
 pub(crate) mod inline;
 mod svg;
 
 pub(crate) const TOKEN: &[u8] = b"reviewq-official-drawing-v1";
+/// The largest drawing the renderer stores and reads back; `MAX_SAVED_SVG_BYTES` in
+/// `web/src/api/drawings.ts` is the browser's twin.
+const MAX_DRAWING_BYTES: usize = 64 * 1024;
 const BACKOFF: Duration = Duration::from_secs(15);
 const BACKOFF_RECORDS: usize = 32;
 const PENDING: usize = 4;
 const COLLECT: Duration = Duration::from_secs(60);
 
-/// The service that draws official Mermaid drawings and keeps them on disk.
-pub(crate) trait DrawingRenderer: Send + Sync {
-    fn can_draw(&self, font: Option<&ReportHash>) -> bool;
-    fn draw(&self, source: String) -> BoxFuture<'_, Result<DrawingOutput, Error>>;
-    fn ready_font(&self, source: &ReportHash) -> Result<Option<ReportHash>, Error>;
-    fn publish(
-        &self,
-        source: ReportHash,
-        drawing: DrawingOutput,
-    ) -> BoxFuture<'_, Result<(), Error>>;
-    fn read(&self, source: ReportHash, font: ReportHash) -> BoxFuture<'_, Result<String, Error>>;
-    fn expire(&self) -> BoxFuture<'_, Result<(), Error>>;
+struct DrawingOutput {
+    svg: String,
+    /// Fingerprint of the fonts the fixed producer page actually used.
+    font: ReportHash,
 }
 
+/// The drawing service: the renderer, when it opened, and the queue of drawings it makes ahead.
 pub(crate) struct Cache {
-    pub(crate) renderer: Option<Arc<dyn DrawingRenderer>>,
+    renderer: Option<Arc<Chromium>>,
     state: Mutex<Producer>,
 }
 
-#[derive(Default)]
-struct Producer {
-    running: bool,
-    active: Option<ReportHash>,
-    pending: VecDeque<Job>,
-    retry: VecDeque<(ReportHash, Instant)>,
-}
-
-struct Job {
-    actor: Actor,
-    owner: Owner,
-    source: String,
-    hash: ReportHash,
-    font: Option<ReportHash>,
-}
-
-#[derive(Clone, Deserialize, Serialize)]
-#[serde(rename_all = "snake_case", tag = "kind")]
-pub(crate) enum Owner {
-    Report {
-        run: String,
-        receipt: String,
-        report_hash: String,
-    },
-    Native {
-        run: String,
-        session: String,
-        source: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        window: Option<NativeWindowOwner>,
-    },
-}
-
-#[derive(Clone, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
-pub(crate) struct NativeWindowOwner {
-    pub(crate) byte_start: u64,
-    pub(crate) sha256: String,
-}
-
-#[derive(Deserialize, Serialize)]
-pub(crate) struct Locator {
-    pub(crate) owner: Owner,
-    pub(crate) source_hash: ReportHash,
-    pub(crate) recipe: String,
-    pub(crate) font: String,
-}
-
-impl Owner {
-    pub(crate) fn report(run: &RunId, receipt: &str, hash: &ReportHash) -> Self {
-        Self::Report {
-            run: run.to_string(),
-            receipt: receipt.to_owned(),
-            report_hash: hash.to_string(),
-        }
-    }
-}
-
 impl Cache {
-    pub(crate) fn enabled(&self) -> bool {
-        self.renderer.is_some()
-    }
-
-    pub(crate) fn new(
-        renderer: Option<Arc<dyn DrawingRenderer>>,
+    /// Opens the renderer over the stored drawings in `data_dir`, which draws only when
+    /// `executable` is given, and expires stored drawings every minute until shutdown.
+    pub(crate) async fn open(
+        executable: Option<PathBuf>,
+        web: PathBuf,
+        data_dir: PathBuf,
         mut shutdown: watch::Receiver<bool>,
     ) -> Self {
+        let renderer =
+            tokio::task::spawn_blocking(move || Chromium::open(executable, web, data_dir))
+                .await
+                .ok()
+                .flatten()
+                .map(Arc::new);
         if let Some(renderer) = &renderer {
             let weak = Arc::downgrade(renderer);
             tokio::spawn(async move {
@@ -138,35 +80,87 @@ impl Cache {
             state: Mutex::new(Producer::default()),
         }
     }
+
+    pub(crate) fn enabled(&self) -> bool {
+        self.renderer.is_some()
+    }
+
+    /// The stored drawing of `source` in `font`; `NotFound` when there is none or no renderer.
+    pub(crate) async fn read(&self, source: &str, font: &str) -> Result<String, Error> {
+        let renderer = self.renderer.as_ref().ok_or(Error::NotFound)?;
+        renderer.read(parse(source)?, parse(font)?).await
+    }
 }
 
-pub(crate) fn client_font(headers: &HeaderMap) -> Option<ReportHash> {
-    headers
-        .get("x-reviewq-drawing-font")?
-        .to_str()
-        .ok()?
-        .parse()
-        .ok()
+struct Producer {
+    running: bool,
+    active: Option<ReportHash>,
+    pending: VecDeque<Job>,
+    /// Drawings that failed or were cut, not queued again for `BACKOFF`.
+    retry: IdleCache<ReportHash, ()>,
 }
 
-pub(crate) fn observe(
-    entry: &Arc<ApiState>,
-    actor: &Actor,
+impl Default for Producer {
+    fn default() -> Self {
+        Self {
+            running: false,
+            active: None,
+            pending: VecDeque::new(),
+            retry: IdleCache::new(BACKOFF_RECORDS, BACKOFF, Boundary::KeepBelow),
+        }
+    }
+}
+
+struct Job {
+    actor: Actor,
     owner: Owner,
-    markdown: &str,
-    font: Option<&ReportHash>,
-) -> Option<DocumentDisplay> {
-    let prepare = entry.drawings.renderer.as_ref()?.can_draw(font);
-    observe_markdown(entry, actor, owner, markdown, prepare, font)
+    source: String,
+    hash: ReportHash,
+    font: Option<ReportHash>,
 }
 
-pub(crate) fn known(
-    entry: &Arc<ApiState>,
-    actor: &Actor,
-    owner: Owner,
-    markdown: &str,
-) -> Option<DocumentDisplay> {
-    observe_markdown(entry, actor, owner, markdown, false, None)
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case", tag = "kind")]
+pub(crate) enum Owner {
+    Report {
+        run: String,
+        receipt: String,
+        report_hash: String,
+    },
+    /// Sealed as `native`, so a transcript's drawing reference keeps its length and the
+    /// transcript page fits as many items as before.
+    #[serde(rename = "native")]
+    Transcript {
+        run: String,
+        session: String,
+        source: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        window: Option<TranscriptWindowOwner>,
+    },
+}
+
+impl Owner {
+    pub(crate) fn report(run: &RunId, receipt: &str, hash: &ReportHash) -> Self {
+        Self::Report {
+            run: run.to_string(),
+            receipt: receipt.to_owned(),
+            report_hash: hash.to_string(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
+pub(crate) struct TranscriptWindowOwner {
+    pub(crate) byte_start: u64,
+    pub(crate) sha256: String,
+}
+
+#[derive(Deserialize, Serialize)]
+pub(crate) struct Locator {
+    pub(crate) owner: Owner,
+    pub(crate) source_hash: ReportHash,
+    pub(crate) recipe: String,
+    pub(crate) font: String,
 }
 
 fn observe_markdown(
@@ -183,10 +177,10 @@ fn observe_markdown(
         return None;
     }
     let mut state = entry.drawings.state.lock().ok()?;
-    state.retry.retain(|(_, start)| start.elapsed() < BACKOFF);
+    state.retry.expire(Instant::now(), |()| false);
     let mut hints = Vec::new();
     for source in graphs {
-        let hash = digest(&source);
+        let hash = drawing_digest(&source);
         let Ok(ready) = renderer.ready_font(&hash) else {
             continue;
         };
@@ -225,7 +219,7 @@ fn observe_markdown(
             && state.pending.len() < PENDING
             && state.active.as_ref() != Some(&hash)
             && !state.pending.iter().any(|job| job.hash == hash)
-            && !state.retry.iter().any(|(previous, _)| previous == &hash)
+            && state.retry.get(&hash).is_none()
         {
             state.pending.push_back(Job {
                 actor: actor.clone(),
@@ -246,7 +240,7 @@ fn observe_markdown(
     })
 }
 
-async fn build(entry: Arc<ApiState>, renderer: Arc<dyn DrawingRenderer>) {
+async fn build(entry: Arc<ApiState>, renderer: Arc<Chromium>) {
     let mut shutdown = entry.shutdown.clone();
     loop {
         let Job {
@@ -273,9 +267,9 @@ async fn build(entry: Arc<ApiState>, renderer: Arc<dyn DrawingRenderer>) {
         let finished = tokio::select! {
             _ = shutdown.changed() => break,
             result = async {
-                authorized(&entry, actor.clone(), &owner, hash.as_str()).await?;
+                hints::authorized(&entry, actor.clone(), &owner, hash.as_str()).await?;
                 let output = renderer.draw(source).await?;
-                authorized(&entry, actor, &owner, hash.as_str()).await?;
+                hints::authorized(&entry, actor, &owner, hash.as_str()).await?;
                 renderer.publish(hash.clone(), output).await
             } => result.is_ok(),
         };
@@ -283,84 +277,7 @@ async fn build(entry: Arc<ApiState>, renderer: Arc<dyn DrawingRenderer>) {
             return;
         };
         if !finished {
-            if state.retry.len() == BACKOFF_RECORDS {
-                state.retry.pop_front();
-            }
-            state.retry.push_back((hash, Instant::now()));
+            let _ = state.retry.insert(hash, (), Instant::now(), |()| false);
         }
     }
-}
-
-pub(crate) async fn authorized(
-    entry: &ApiState,
-    actor: Actor,
-    owner: &Owner,
-    hash: &str,
-) -> Result<(), Error> {
-    match owner {
-        Owner::Report {
-            run,
-            receipt,
-            report_hash,
-        } => {
-            let value = entry
-                .core
-                .reports()
-                .read_version(actor, parse(run)?, Some(parse(receipt)?), false)
-                .await?
-                .value;
-            if value
-                .report
-                .is_none_or(|report| report.reference.sha256.as_str() != report_hash)
-            {
-                return Err(Error::CursorExpired);
-            }
-        }
-        Owner::Native {
-            run,
-            session,
-            source,
-            window,
-        } => {
-            let markdown = if let Some(window) = window {
-                entry
-                    .core
-                    .transcripts()
-                    .drawing_source(
-                        actor,
-                        (parse(run)?, parse(session)?),
-                        source,
-                        window.byte_start,
-                        parse(&window.sha256)?,
-                    )
-                    .await?
-            } else {
-                let reply = entry
-                    .core
-                    .transcripts()
-                    .content(
-                        actor,
-                        parse(run)?,
-                        parse(session)?,
-                        ContentRequest {
-                            reference: source.clone(),
-                            cursor: None,
-                        },
-                        64 * 1024,
-                    )
-                    .await?;
-                if !reply.data.complete || reply.data.reset {
-                    return Err(Error::CursorExpired);
-                }
-                reply.data.text.as_str().to_owned()
-            };
-            if !mermaid_sources(&markdown)
-                .iter()
-                .any(|graph| digest(graph).as_str() == hash)
-            {
-                return Err(Error::CursorExpired);
-            }
-        }
-    }
-    Ok(())
 }

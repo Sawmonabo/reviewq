@@ -1,3 +1,6 @@
+//! Offering each due desktop notification: to an open browser page first, then to the Windows
+//! sender or `notify-send`.
+
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -8,7 +11,6 @@ use reviewq_core::Error;
 use reviewq_core::notifications::{DESKTOP, DesktopClaim, DesktopFallback, DesktopReason};
 use reviewq_platform::desktop::{DesktopOutcome, windows::WindowsDesktop};
 use reviewq_platform::folders::find_executable;
-use tokio::task::JoinHandle;
 
 use crate::http::desktop_channel::{BrowserDesktop, BrowserOffer};
 
@@ -56,12 +58,14 @@ impl Desktop {
     }
 }
 
-pub(crate) fn start(
+/// Picks the desktop sender and subscribes to desktop notification changes at once; the
+/// returned loop offers each due notification until the scheduler stops it.
+pub(super) fn prepare(
     store: Arc<Core>,
     address: SocketAddr,
     browser: BrowserDesktop,
     windows: Result<Option<WindowsDesktop>, crate::Error>,
-) -> JoinHandle<()> {
+) -> impl Future<Output = ()> + Send + 'static {
     let native = match windows {
         Ok(Some(windows)) => DesktopFallback::windows(address, windows),
         Ok(None) => {
@@ -80,7 +84,7 @@ pub(crate) fn start(
         native,
     };
     let mut commits = store.subscribe(&[DESKTOP]);
-    tokio::spawn(async move {
+    async move {
         loop {
             commits.mark_seen();
             let notifications = store.notifications();
@@ -107,5 +111,5 @@ pub(crate) fn start(
                 () = super::deliver_messages::wait_until_due(due) => {},
             }
         }
-    })
+    }
 }

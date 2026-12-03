@@ -33,7 +33,8 @@ use reviewq_protocol::reply::{Page, Success};
 use reviewq_protocol::tools::managing::FindingState;
 use serde::{Deserialize, Serialize};
 
-use crate::diagrams::{self, Owner};
+use crate::diagrams::Owner;
+use crate::diagrams::hints::{client_font, observe};
 use crate::http::ApiState;
 use crate::http::error::ApiError;
 use crate::http::extract::{
@@ -208,7 +209,7 @@ async fn view(
     view: View,
 ) -> Result<Json<Success<dto::ReportView>>, ApiError> {
     let actor = entry.auth.browser_actor(&headers, false)?;
-    let font = diagrams::client_font(&headers);
+    let font = client_font(&headers);
     let stored = entry
         .core
         .reports()
@@ -222,7 +223,7 @@ async fn view(
     let mut body = stored.value;
     let mut display = None;
     if let Some((report, markdown)) = body.report.as_ref().zip(body.markdown.as_deref()) {
-        display = diagrams::observe(
+        display = observe(
             &entry,
             &actor,
             Owner::report(
@@ -592,7 +593,7 @@ async fn read_window(
     Path((run, receipt)): Path<(String, String)>,
     Query(query): Query<WindowQuery>,
 ) -> Result<Response, ApiError> {
-    let font = diagrams::client_font(&headers);
+    let font = client_font(&headers);
     let run: RunId = parse(&run)?;
     let report = dto::ReportReference {
         receipt_id: parse(&receipt)?,
@@ -648,7 +649,7 @@ async fn read_window(
             let mut projected = Vec::with_capacity(blocks.len());
             let mut include_table = true;
             for block in blocks {
-                let mut display = diagrams::observe(
+                let mut display = observe(
                     &entry,
                     &actor,
                     Owner::report(&run, report.receipt_id.as_str(), &report.sha256),
