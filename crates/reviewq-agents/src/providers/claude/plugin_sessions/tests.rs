@@ -25,7 +25,7 @@ use reviewq_core::{Core, Error, Options};
 use reviewq_utils::fs::AbsolutePath;
 
 use super::{ClaudeHost, ClaudeReport, permission, prove, turn_ended, workflow_context};
-use crate::providers::{claude, codex};
+use crate::providers::absent_agents;
 
 #[tokio::test]
 async fn a_restarted_plugin_session_is_unknown_until_its_host_is_proven_dead() {
@@ -158,10 +158,7 @@ async fn open(path: std::path::PathBuf) -> Core {
     .await
     .unwrap();
     let http = Arc::new(HttpClient::new().unwrap());
-    let agents = AgentRegistry::new(vec![
-        Arc::new(codex::provider::ABSENT),
-        Arc::new(claude::provider::ABSENT),
-    ]);
+    let agents = AgentRegistry::new(absent_agents(&store));
     let trackers = IssueTrackerServices {
         http: http.clone(),
         validation: false,

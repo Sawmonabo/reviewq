@@ -29,15 +29,21 @@ EXPORT_SCHEMA = $(RUST_COMMAND) run --locked --quiet -p reviewq-protocol --bin e
 
 check: file-names provider-names deny types-check rust-check web-check
 
-# A provider's name under crates/ appears only in its own folder and in its kind's list file.
-# rg exits 1 when it finds nothing, which is the pass; 0 (a hit) and 2 (an error) fail.
+# A provider's name under crates/ appears only in its own folder, on its `mod` line in its kind's
+# list file and in that file's one line of the list. rg's 2 is an error; grep exits 1 when no
+# other line is left, which is the pass, and 0 (a hit) and 2 (an error) fail.
 provider-names:
-	@rg --ignore-case --line-number 'codex|claude|gitlab|jira' crates \
+	@lists='^crates/(reviewq-agents/src/providers|reviewq-git-hosting/src/lib|reviewq-issue-trackers/src/lib)\.rs:[0-9]+:'; \
+	hits=$$(rg --ignore-case --line-number 'codex|claude|gitlab|jira' crates \
 		--glob '!crates/reviewq-agents/src/providers/{codex,claude}{.rs,/**}' \
-		--glob '!crates/reviewq-agents/src/providers.rs' \
-		--glob '!crates/reviewq-git-hosting/src/{gitlab.rs,gitlab/**,lib.rs}' \
-		--glob '!crates/reviewq-issue-trackers/src/{jira.rs,jira/**,lib.rs}'; \
-	[ $$? -eq 1 ] || { printf '%s\n' 'A provider name appears outside its own folder, or rg failed.' >&2; exit 1; }
+		--glob '!crates/reviewq-git-hosting/src/{gitlab.rs,gitlab/**}' \
+		--glob '!crates/reviewq-issue-trackers/src/{jira.rs,jira/**}'); \
+	[ $$? -le 1 ] || { printf '%s\n' 'rg failed.' >&2; exit 1; }; \
+	printf '%s\n' "$$hits" | grep --extended-regexp --invert-match -e '^$$' \
+		-e "$${lists}mod [a-z_]+;$$" \
+		-e "$${lists}pub const [A-Z_]+_PROVIDERS: &\[[A-Za-z]+\] = &\[[a-z_]+::REGISTRATION(, [a-z_]+::REGISTRATION)*\];$$" \
+		-e "$${lists} +[a-z_]+::REGISTRATION,$$"; \
+	[ $$? -eq 1 ] || { printf '%s\n' 'A provider name appears outside its own folder, or grep failed.' >&2; exit 1; }
 
 # No Rust file or folder is named for a kind of thing (AGENTS.md).
 file-names:

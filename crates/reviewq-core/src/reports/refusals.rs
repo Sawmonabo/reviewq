@@ -14,34 +14,27 @@ use crate::{Core, Error};
 /// The agent that made a reviewing tool call, whose sentence refuses a caller tied to no
 /// review.
 pub(crate) struct CallingAgent {
-    core: Core,
-    provider: ProviderId,
+    /// The agent's not-linked sentence from its registered descriptor, or why the registry
+    /// could not give it, which is the refusal then.
+    not_linked: Result<&'static str, Error>,
 }
 
 impl CallingAgent {
     pub(crate) fn new(core: &Core, provider: &ProviderId) -> Self {
         Self {
-            core: core.clone(),
-            provider: provider.clone(),
+            not_linked: core
+                .providers()
+                .and_then(|providers| providers.agents().get(provider))
+                .map(|agent| agent.descriptor().texts.not_linked),
         }
     }
 
     /// What a caller tied to no review does next, with the link command the user types in
     /// the agent: its descriptor's sentence, where `{tool}` stands for the tool's name.
     fn not_linked(&self, tool: Tool) -> Error {
-        match self
-            .core
-            .providers()
-            .and_then(|providers| providers.agents().get(&self.provider))
-        {
-            Ok(agent) => root(
-                &agent
-                    .descriptor()
-                    .texts
-                    .not_linked
-                    .replace("{tool}", tool.as_str()),
-            ),
-            Err(error) => error,
+        match &self.not_linked {
+            Ok(sentence) => root(&sentence.replace("{tool}", tool.as_str())),
+            Err(error) => error.clone(),
         }
     }
 }

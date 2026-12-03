@@ -447,21 +447,7 @@ pub(crate) fn register(
 
 /// The registered lead of `run_id`, or `None` for a run with none.
 pub fn lead_for_run(connection: &Connection, run_id: &RunId) -> Result<Option<LeadTarget>, Error> {
-    let mut statement = connection.prepare_cached(
-        "SELECT r.review_id, r.lead_session_key, s.provider, s.agent_home, s.agent_id, s.cwd
-         FROM runs r JOIN sessions s ON s.run_id=r.run_id AND s.session_key=r.lead_session_key
-         WHERE r.run_id=?1 AND s.parent_session_key IS NULL",
-    )?;
-    let mut rows = statement.query([run_id.as_str()])?;
-    let Some(row) = rows.next()? else {
-        return Ok(None);
-    };
-    let target = SessionTarget::new(parse(text(row, 0)?)?, run_id.clone(), parse(text(row, 1)?)?);
-    let identity = AgentIdentity::new(parsed(row, 2)?, path(row.get(3)?)?, parse(text(row, 4)?)?);
-    Ok(Some(LeadTarget::new(
-        target,
-        AgentBinding::new(identity, path(row.get(5)?)?),
-    )))
+    Ok(current_lead(connection, run_id)?.map(|(lead, _)| lead))
 }
 
 /// The lead whose registered session of `provider` is `agent_id`, on a review of a configured
@@ -688,15 +674,11 @@ pub(in crate::sessions) fn allow_target(
 /// Whether `lead` is a lead whose agent reports its presence, that is its run's current lead
 /// and that its own session may reach; `NotFound` otherwise.
 pub fn ensure_lead(db: &Connection, lead: &LeadTarget) -> Result<(), Error> {
-    let identity = lead.binding().identity();
-    let reports_presence: bool = db
-        .prepare_cached("SELECT reports_presence FROM sessions WHERE session_key=?1")?
-        .query_row([lead.session_key().as_str()], |row| row.get(0))
-        .optional()?
-        .unwrap_or(false);
-    if !reports_presence || lead_for_run(db, lead.run_id())?.as_ref() != Some(lead) {
-        return Err(Error::NotFound);
+    match current_lead(db, lead.run_id())? {
+        Some((current, true)) if current == *lead => {}
+        _ => return Err(Error::NotFound),
     }
+    let identity = lead.binding().identity();
     allow_target(db, &Actor::agent_session(identity.clone()), lead)
 }
 
@@ -758,6 +740,27 @@ async fn register_proven(
             },
         )
         .await
+}
+
+/// The registered lead of `run_id` and whether its agent reports its presence, from one row.
+fn current_lead(
+    connection: &Connection,
+    run_id: &RunId,
+) -> Result<Option<(LeadTarget, bool)>, Error> {
+    let mut statement = connection.prepare_cached(
+        "SELECT r.review_id, r.lead_session_key, s.provider, s.agent_home, s.agent_id, s.cwd,
+                s.reports_presence
+         FROM runs r JOIN sessions s ON s.run_id=r.run_id AND s.session_key=r.lead_session_key
+         WHERE r.run_id=?1 AND s.parent_session_key IS NULL",
+    )?;
+    let mut rows = statement.query([run_id.as_str()])?;
+    let Some(row) = rows.next()? else {
+        return Ok(None);
+    };
+    let target = SessionTarget::new(parse(text(row, 0)?)?, run_id.clone(), parse(text(row, 1)?)?);
+    let identity = AgentIdentity::new(parsed(row, 2)?, path(row.get(3)?)?, parse(text(row, 4)?)?);
+    let lead = LeadTarget::new(target, AgentBinding::new(identity, path(row.get(5)?)?));
+    Ok(Some((lead, row.get(6)?)))
 }
 
 fn row_exists(_: &rusqlite::Row<'_>) -> rusqlite::Result<()> {

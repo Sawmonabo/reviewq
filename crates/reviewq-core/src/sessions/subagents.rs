@@ -37,6 +37,9 @@ pub(crate) fn record_discovered_subagents(
     parent: &TranscriptSession,
     children: Vec<DiscoveredChild>,
 ) -> Result<Vec<SessionKey>, Error> {
+    if children.is_empty() {
+        return Ok(Vec::new());
+    }
     let parent_key = parent.target.session_key().as_str();
     let run = parent.target.run_id().as_str();
     let owner = parent.binding.identity();

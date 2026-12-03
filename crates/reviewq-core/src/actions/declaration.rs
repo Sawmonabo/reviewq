@@ -35,6 +35,16 @@ const MAX_TARGETS: usize = 50;
 const MAX_TARGET_TEXT_BYTES: usize = 256;
 /// Largest declaration, as the JSON its digest is taken over, in bytes.
 const MAX_DECLARATION_BYTES: usize = 64 * 1024;
+/// Whether a sent message of session `?2` of run `?1` refuses the declaring call: a user
+/// message still on its way, or another message tied to the call's turn `?3` and input `?4`.
+static CROSSED: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "SELECT EXISTS(SELECT 1 FROM messages WHERE run_id=?1 AND session_key=?2 AND actor_key IS NOT NULL
+           AND ((purpose IN ('user','report_feedback') AND state IN ({}))
+             OR (agent_turn_id=?3 AND agent_input_id=?4 AND purpose NOT IN ('user','report_feedback'))))",
+        listed(DeliveryState::PENDING)
+    )
+});
 /// The run's open action, which a new declaration replaces.
 static SUPERSEDE: LazyLock<String> = LazyLock::new(|| {
     format!(
@@ -310,13 +320,9 @@ fn declare_action(
         return Err(hold);
     }
     let invalid: bool = db.query_row(
-        &format!(
-            "SELECT EXISTS(SELECT 1 FROM messages WHERE run_id=?1 AND session_key=?2 AND actor_key IS NOT NULL
-           AND ((purpose IN ('user','report_feedback') AND state IN ({}))
-             OR (agent_turn_id=?3 AND agent_input_id=?4 AND purpose NOT IN ('user','report_feedback'))))",
-            listed(DeliveryState::PENDING)
-        ),
-        params![run, session, call.turn_id.as_str(), request.as_str()], |row| row.get(0),
+        CROSSED.as_str(),
+        params![run, session, call.turn_id.as_str(), request.as_str()],
+        |row| row.get(0),
     )?;
     if invalid {
         return Err(Error::Conflict);

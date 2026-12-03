@@ -2,7 +2,7 @@
 //! agent observes, and cancelling or completing an episode.
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use futures_util::future::BoxFuture;
 use reviewq_protocol::api::sessions::recovery::{
@@ -55,6 +55,17 @@ const IN_SCOPE:&str="
    AND EXISTS(SELECT 1 FROM settings_projects p WHERE p.origin=r.origin AND p.project_id=r.project_id)
    AND NOT EXISTS(SELECT 1 FROM runs newer JOIN runs original ON original.run_id=e.run_id
       WHERE newer.review_id=e.review_id AND (newer.started_at_ms,newer.run_id)>(original.started_at_ms,original.run_id))";
+/// Whether lead `?2` of run `?1` has an episode cancelled for one of the `STOPPED` reasons whose
+/// resumed or uncertain turn is `?3`.
+static STOPPED_IN_TURN: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "SELECT EXISTS(SELECT 1 FROM recovery_episodes e LEFT JOIN outbox o ON o.delivery_id=e.delivery_id
+           WHERE e.run_id=?1 AND e.lead_session_key=?2 AND e.state='cancelled'
+             AND e.reason IN ({})
+             AND (e.resumed_turn_id=?3 OR o.uncertain_turn_id=?3))",
+        listed(RecoveryReason::STOPPED)
+    )
+});
 
 labelled!(
     /// Why an episode was cancelled, completed, disabled or is still waiting: the text stored in
@@ -356,15 +367,14 @@ pub(crate) fn observe_failure(
     if !active {
         return Ok(());
     }
-    let stopped:bool=db.query_row(
-        &format!(
-            "SELECT EXISTS(SELECT 1 FROM recovery_episodes e LEFT JOIN outbox o ON o.delivery_id=e.delivery_id
-           WHERE e.run_id=?1 AND e.lead_session_key=?2 AND e.state='cancelled'
-             AND e.reason IN ({})
-             AND (e.resumed_turn_id=?3 OR o.uncertain_turn_id=?3))",
-            listed(RecoveryReason::STOPPED)
-        ),
-         params![lead.run_id().as_str(),lead.session_key().as_str(),failure.turn.as_str()],|row|row.get(0),
+    let stopped: bool = db.query_row(
+        STOPPED_IN_TURN.as_str(),
+        params![
+            lead.run_id().as_str(),
+            lead.session_key().as_str(),
+            failure.turn.as_str()
+        ],
+        |row| row.get(0),
     )?;
     db.execute(
         &format!(

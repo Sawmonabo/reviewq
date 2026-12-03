@@ -5,7 +5,7 @@ use std::fs::{self, Permissions};
 use std::os::unix::fs::PermissionsExt;
 use std::sync::Arc;
 
-use futures_util::future::BoxFuture;
+use futures_util::future::{BoxFuture, FutureExt};
 use reviewq_core::actor::Actor;
 use reviewq_core::changes::discussions::observations::DiscussionCache;
 use reviewq_core::error::ProblemKind;
@@ -32,10 +32,10 @@ use reviewq_core::providers::issue_trackers::registry::{
 };
 use reviewq_core::providers::issue_trackers::services::IssueTrackerServices;
 use reviewq_core::providers::{ProviderTexts, Registries};
-use reviewq_core::settings::ConnectionLease;
 use reviewq_core::settings::workspace::{
     BoardSelectionDraft, CheckoutBinding, RepositoryBinding, RepositoryDraft, WorkspaceDraft,
 };
+use reviewq_core::settings::{CHANGED, ConnectionLease};
 use reviewq_core::{Core, Error, Options};
 use reviewq_git_hosting::GIT_HOSTING_PROVIDERS;
 use reviewq_issue_trackers::ISSUE_TRACKER_PROVIDERS;
@@ -44,7 +44,7 @@ use reviewq_protocol::ids::provider::ProjectId;
 use reviewq_utils::fs::AbsolutePath;
 use serde_json::{Map, Value, json};
 
-use super::{AGENT_PROVIDERS, absent_agents};
+use crate::providers::{AGENT_PROVIDERS, absent_agents};
 
 const TENANT: &str = "0b0c6d4e-1111-4222-8333-944455556666";
 
@@ -224,8 +224,8 @@ impl IssueTrackerProvider for Tracker {
 }
 
 /// Each refusal the settings checks name, and drafts breaking two rules, answer as they did:
-/// connections first in kind order, then the workspace's local checks, its projects, its
-/// boards and its default skills.
+/// connections first in kind order, then the workspace's local checks, its projects, its boards
+/// and its default skills. Only a stored save has woken the settings' subscribers on answering.
 #[tokio::test]
 async fn settings_refusals_keep_their_order() {
     let folder = Folder::new();
@@ -498,8 +498,12 @@ async fn settings_refusals_keep_their_order() {
     for (label, expected, body) in tests {
         rows.push((format!("test: {label}"), expected, test(&core, body).await));
     }
+    let mut saved = core.subscribe(&[CHANGED]);
     for (label, expected, body) in saves {
-        rows.push((format!("save: {label}"), expected, save(&core, body).await));
+        let answer = save(&core, body).await;
+        let woke = saved.changed().now_or_never().is_some();
+        assert_eq!(woke, answer == "ok", "save: {label}");
+        rows.push((format!("save: {label}"), expected, answer));
     }
     for (label, expected, revision, provider) in disconnects {
         let body = json!({"expectedRevision": revision.to_string(), "provider": provider});
@@ -749,7 +753,7 @@ async fn open(folder: &Folder) -> Core {
     .await
     .unwrap();
     let http = Arc::new(HttpClient::new().unwrap());
-    let agents = AgentRegistry::new(absent_agents());
+    let agents = AgentRegistry::new(absent_agents(&core));
     let hosting = GitHostingServices {
         http: http.clone(),
         scratch_dir: folder.path.clone(),

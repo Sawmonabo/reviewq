@@ -1,6 +1,8 @@
 //! Whether a lead is ready for an automatic message, and the durable admission of one: the
 //! evidence an automatic message carries, its guard, and the checks that it still holds.
 
+use std::sync::LazyLock;
+
 use reviewq_protocol::api::queue::MergeRequestState;
 use reviewq_protocol::ids::numbers::Revision;
 use reviewq_protocol::ids::provider::{NoteId, UserId};
@@ -29,6 +31,20 @@ use crate::sessions::{
     SubmitMessage,
 };
 use crate::{Core, Error, settings};
+
+/// Whether review `?1` is still open at head `?2` in a configured project, with no user message
+/// of session `?4` of run `?3` still on its way and no session of the run asking or blocked.
+static STILL_OPEN: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "SELECT EXISTS(SELECT 1 FROM reviews r JOIN settings_projects p USING(origin,project_id)
+         WHERE r.review_id=?1 AND r.head_sha=?2 AND r.state='open')
+         AND NOT EXISTS(SELECT 1 FROM messages m JOIN outbox o ON o.delivery_id=m.message_id
+             WHERE m.run_id=?3 AND m.session_key=?4 AND m.purpose IN ('user','report_feedback')
+               AND m.state IN ({}))
+         AND NOT EXISTS(SELECT 1 FROM sessions WHERE run_id=?3 AND (questions_pending=1 OR state='blocked'))",
+        listed(DeliveryState::PENDING)
+    )
+});
 
 pub enum Readiness {
     Ready(ReadyWorkflow),
@@ -443,17 +459,14 @@ pub(in crate::sessions) fn current(
         return Ok(false);
     }
     let open: bool = db.query_row(
-        &format!(
-            "SELECT EXISTS(SELECT 1 FROM reviews r JOIN settings_projects p USING(origin,project_id)
-         WHERE r.review_id=?1 AND r.head_sha=?2 AND r.state='open')
-         AND NOT EXISTS(SELECT 1 FROM messages m JOIN outbox o ON o.delivery_id=m.message_id
-             WHERE m.run_id=?3 AND m.session_key=?4 AND m.purpose IN ('user','report_feedback')
-               AND m.state IN ({}))
-         AND NOT EXISTS(SELECT 1 FROM sessions WHERE run_id=?3 AND (questions_pending=1 OR state='blocked'))",
-            listed(DeliveryState::PENDING)
-        ),
-        params![target.review_id().as_str(),guard.head.as_str(),
-                target.run_id().as_str(),target.session_key().as_str()],|row|row.get(0),
+        STILL_OPEN.as_str(),
+        params![
+            target.review_id().as_str(),
+            guard.head.as_str(),
+            target.run_id().as_str(),
+            target.session_key().as_str()
+        ],
+        |row| row.get(0),
     )?;
     if !open {
         return Ok(false);

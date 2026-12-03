@@ -7,6 +7,10 @@ use data_encoding::HEXLOWER;
 use reviewq_core::providers::agents::descriptor::AgentHome;
 use reviewq_core::providers::agents::installer::{InstallFailure, ReleaseContext, ReleaseFile};
 use reviewq_core::providers::agents::registry::AgentRegistration;
+#[cfg(test)]
+use reviewq_core::providers::agents::services::{
+    AgentRuntime, AgentServices, AgentStore, ToolDispatch,
+};
 use reviewq_platform::folders::find_executable;
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
@@ -14,8 +18,6 @@ use sha2::{Digest, Sha256};
 mod absent;
 mod claude;
 mod codex;
-#[cfg(test)]
-mod settings_tests;
 
 /// Every agent, one line each, in the order commands ask them.
 pub const AGENT_PROVIDERS: &[AgentRegistration] = &[codex::REGISTRATION, claude::REGISTRATION];
@@ -134,24 +136,43 @@ pub(crate) fn own<T: serde::de::DeserializeOwned>(
     Ok(entry.map(serde_json::from_value).transpose()?)
 }
 
-/// Every agent as an installation without its program or home has it.
+/// Every agent as an installation without its program or home has it: each registration's
+/// build over `core` with nothing found.
 #[cfg(test)]
-fn absent_agents()
--> Vec<std::sync::Arc<dyn reviewq_core::providers::agents::provider::AgentProvider>> {
-    vec![
-        std::sync::Arc::new(codex::provider::ABSENT),
-        std::sync::Arc::new(claude::provider::ABSENT),
-    ]
+fn absent_agents(
+    core: &reviewq_core::Core,
+) -> Vec<std::sync::Arc<dyn reviewq_core::providers::agents::provider::AgentProvider>> {
+    AGENT_PROVIDERS
+        .iter()
+        .map(|agent| {
+            let tools: std::sync::Weak<dyn ToolDispatch> =
+                std::sync::Weak::<crate::Dispatcher>::new();
+            let services = AgentServices {
+                core: core.downgrade(),
+                tools,
+                store: AgentStore::new(core),
+                runtime: AgentRuntime {
+                    command: None,
+                    home: None,
+                    wsl_distribution: None,
+                    installed: None,
+                    shutdown: tokio::sync::watch::channel(false).1,
+                },
+            };
+            (agent.build)(services).unwrap_or_else(|_| panic!("{} builds", agent.descriptor.id))
+        })
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use std::fs::{self, Permissions};
     use std::os::unix::fs::PermissionsExt;
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
     use std::sync::{Arc, Weak};
+    use std::time::Duration;
 
-    use reviewq_core::providers::Registries;
+    use reviewq_core::actor::Actor;
     use reviewq_core::providers::agents::capabilities::Delivery;
     use reviewq_core::providers::agents::registry::AgentRegistry;
     use reviewq_core::providers::agents::services::{
@@ -162,21 +183,27 @@ mod tests {
     use reviewq_core::providers::http::HttpClient;
     use reviewq_core::providers::issue_trackers::registry::IssueTrackerRegistry;
     use reviewq_core::providers::issue_trackers::services::IssueTrackerServices;
+    use reviewq_core::providers::{Registries, tool_names};
     use reviewq_core::{Core, Error, Options};
-    use reviewq_protocol::api::{launch, sessions, settings};
-    use reviewq_protocol::ids::ProviderId;
-    use reviewq_protocol::tools::managing::StartReview;
+    use reviewq_git_hosting::GIT_HOSTING_PROVIDERS;
+    use reviewq_issue_trackers::ISSUE_TRACKER_PROVIDERS;
+    use reviewq_protocol::tools::Tool;
     use reviewq_utils::fs::AbsolutePath;
+    use serde_json::{Value, json};
+    use tokio::time::Instant;
 
     use super::AGENT_PROVIDERS;
     use crate::Dispatcher;
+    use crate::tools::managing::{Services, call};
+
+    mod settings;
 
     /// Each agent is built from what start-up found for it, and is present exactly when its
     /// registration says so before core opens. No agent declares how a message reaches it or
     /// whether it resumes a lost session: the registry reads both from the parts each agent
     /// fills, present or not. Core's registry of built agents does not keep core open. Nothing
-    /// here runs either program. A request naming an agent the registry does not hold is
-    /// refused.
+    /// here runs an agent's program. A launch naming a provider the registry holds no agent
+    /// for is refused.
     #[tokio::test]
     async fn each_agent_builds_from_what_start_up_found_as_its_registration_says() {
         let folder = tempfile::tempdir().unwrap();
@@ -193,12 +220,15 @@ mod tests {
         .unwrap();
         let program = folder.path().join("program");
         fs::write(&program, b"").unwrap();
-        let [codex_home, claude_home] = ["codex", "claude"].map(|name| {
-            let home = folder.path().join(name);
-            fs::create_dir(&home).unwrap();
-            fs::set_permissions(&home, Permissions::from_mode(0o700)).unwrap();
-            home
-        });
+        let homes: Vec<PathBuf> = AGENT_PROVIDERS
+            .iter()
+            .map(|agent| {
+                let home = folder.path().join(agent.descriptor.id);
+                fs::create_dir(&home).unwrap();
+                fs::set_permissions(&home, Permissions::from_mode(0o700)).unwrap();
+                home
+            })
+            .collect();
         let found = |command: Option<&Path>, home: Option<&Path>| AgentRuntime {
             command: command.map(Path::to_owned),
             home: home.map(Path::to_owned),
@@ -206,7 +236,7 @@ mod tests {
             installed: None,
             shutdown: tokio::sync::watch::channel(false).1,
         };
-        let build = |runtimes: [AgentRuntime; 2]| {
+        let build = |runtimes: Vec<AgentRuntime>| {
             let mut present = Vec::new();
             let mut built = Vec::new();
             for (agent, runtime) in AGENT_PROVIDERS.iter().zip(runtimes) {
@@ -227,75 +257,38 @@ mod tests {
             registry
         };
         let program = Some(program.as_path());
-        let full = build([
-            found(program, Some(&codex_home)),
-            found(program, Some(&claude_home)),
-        ]);
-        let home_only = build([
-            found(None, Some(&codex_home)),
-            found(None, Some(&claude_home)),
-        ]);
-        let none = build([found(None, None), found(None, None)]);
-
-        // The list holds Codex, then Claude Code.
-        let [codex_id, claude_id] =
-            [0, 1].map(|at| AGENT_PROVIDERS[at].descriptor.provider_id().unwrap());
-        for registry in [&full, &none] {
-            let codex = registry.get(&codex_id).unwrap();
-            assert_eq!(codex.delivery, Delivery::Direct);
-            assert!(codex.recovers_lost_session);
-            let claude = registry.get(&claude_id).unwrap();
-            assert_eq!(claude.delivery, Delivery::Polling);
-            assert!(!claude.recovers_lost_session);
-        }
-        let installed = |registry: &AgentRegistry, id: &ProviderId| {
-            let provider = &registry.get(id).unwrap().provider;
-            (provider.present(), provider.has_program())
+        let runtimes = |command: Option<&Path>| {
+            homes
+                .iter()
+                .map(|home| found(command, Some(home)))
+                .collect()
         };
-        assert_eq!(installed(&full, &codex_id), (true, true));
-        assert_eq!(installed(&home_only, &codex_id), (false, false));
-        assert_eq!(installed(&none, &codex_id), (false, false));
-        assert_eq!(installed(&full, &claude_id), (true, true));
-        assert_eq!(installed(&home_only, &claude_id), (true, false));
-        assert_eq!(installed(&none, &claude_id), (false, false));
+        let full = build(runtimes(program));
+        let home_only = build(runtimes(None));
+        let none = build(homes.iter().map(|_| found(None, None)).collect());
 
-        // A request naming an agent is refused as `invalid_request` unless the registry holds
-        // it: the value does not decode, or it names no agent, as a Git hosting ID does.
-        let long = "a".repeat(33);
-        for value in ["codex", "Codex", "gitlab", "nope", "", long.as_str()] {
-            let named = serde_json::to_string(value).unwrap();
-            let decoded = [
-                serde_json::from_str::<launch::StartRequest>(&format!(
-                    r#"{{"reviewId":"r-1","provider":{named},"expectedSettingsRevision":"3","sourceSha":"0123456789abcdef0123456789abcdef01234567","submissionId":"s-1","model":null,"effort":null,"invocation":{{"kind":"custom","prompt":"Review it."}},"context":null}}"#
-                ))
-                .map(|request| request.provider),
-                serde_json::from_str::<sessions::RegisterSessionRequest>(&format!(
-                    r#"{{"reviewId":"r-1","provider":{named},"agentSessionId":"s-1"}}"#
-                ))
-                .map(|request| request.provider),
-                serde_json::from_str::<launch::RunCatalogRequest>(&format!(
-                    r#"{{"reviewId":"r-1","provider":{named}}}"#
-                ))
-                .map(|request| request.provider),
-                serde_json::from_str::<settings::CheckoutSkillsRequest>(&format!(
-                    r#"{{"expectedRevision":"1","connection":{{"provider":"gitlab","values":{{"origin":"https://h.example"}}}},"token":{{"action":"keep"}},"projectId":"42","checkout":"/c","agent":{named}}}"#
-                ))
-                .map(|request| request.agent),
-                serde_json::from_str::<StartReview>(&format!(
-                    r#"{{"target":"!1","provider":{named},"submissionId":"s-1","expectedSha":null,"invocation":null,"context":null,"model":null,"effort":null}}"#
-                ))
-                .map(|request| request.provider),
-            ];
-            for provider in decoded {
-                let checked = provider.map(|id| full.get(&id).map(|agent| agent.id.clone()));
-                match checked {
-                    Ok(Ok(id)) => assert_eq!((value, id), ("codex", codex_id.clone())),
-                    Ok(Err(error)) => {
-                        assert!(matches!(error, Error::InvalidRequest) && value != "codex");
-                    }
-                    Err(_) => assert!(["Codex", "", long.as_str()].contains(&value), "{value:?}"),
-                }
+        // In list order, each agent's delivery, whether it resumes a lost session, and whether
+        // it is present with its home and without its program.
+        let expected = [
+            (Delivery::Direct, true, false),
+            (Delivery::Polling, false, true),
+        ];
+        assert_eq!(AGENT_PROVIDERS.len(), expected.len());
+        for (agent, (delivery, recovers, home_only_present)) in AGENT_PROVIDERS.iter().zip(expected)
+        {
+            let id = agent.descriptor.provider_id().unwrap();
+            for registry in [&full, &none] {
+                let registered = registry.get(&id).unwrap();
+                assert_eq!(registered.delivery, delivery);
+                assert_eq!(registered.recovers_lost_session, recovers);
             }
+            let installed = |registry: &AgentRegistry| {
+                let provider = &registry.get(&id).unwrap().provider;
+                (provider.present(), provider.has_program())
+            };
+            assert_eq!(installed(&full), (true, true));
+            assert_eq!(installed(&home_only), (home_only_present, false));
+            assert_eq!(installed(&none), (false, false));
         }
 
         let http = Arc::new(HttpClient::new().unwrap());
@@ -315,6 +308,32 @@ mod tests {
             IssueTrackerRegistry::new(&[], &trackers).unwrap(),
         );
         core.install_providers(registries.unwrap()).unwrap();
+
+        // A launch naming a provider the registry holds no agent for, as the Git host's ID, is
+        // refused as `invalid_request` before anything is read.
+        let host = GIT_HOSTING_PROVIDERS[0].descriptor;
+        let names = tool_names(
+            AGENT_PROVIDERS.iter().map(|agent| agent.descriptor),
+            [host],
+            ISSUE_TRACKER_PROVIDERS
+                .iter()
+                .map(|tracker| tracker.descriptor),
+        );
+        let names = names.unwrap();
+        let services = Services {
+            core: &core,
+            names: &names,
+            browser: "127.0.0.1:8765".parse().unwrap(),
+        };
+        let Value::Object(input) = json!({"target": "!1", "provider": host.id,
+            "submissionId": "00000000-0000-4000-8000-000000000001", "expectedSha": null,
+            "invocation": null, "context": null, "model": null, "effort": null})
+        else {
+            unreachable!()
+        };
+        let until = Instant::now() + Duration::from_secs(30);
+        let refused = call(services, Actor::agent(), Tool::StartReview, input, until).await;
+        assert!(matches!(refused, Err(Error::InvalidRequest)), "{refused:?}");
         let weak = core.downgrade();
         drop(core);
         assert!(weak.upgrade().is_err());
