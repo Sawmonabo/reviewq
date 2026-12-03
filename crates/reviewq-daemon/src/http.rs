@@ -43,7 +43,7 @@ pub(crate) struct ApiState {
     pub(crate) core: Core,
     pub(crate) drawings: diagrams::Cache,
     pub(crate) browser_desktop: Option<BrowserDesktop>,
-    pub(crate) system: Option<Arc<System>>,
+    pub(crate) system: Arc<System>,
     pub(crate) stopped_page: PathBuf,
     pub(crate) commits: watch::Receiver<u64>,
     pub(crate) shutdown: watch::Receiver<bool>,

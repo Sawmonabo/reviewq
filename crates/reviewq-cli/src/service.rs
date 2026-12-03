@@ -57,9 +57,6 @@ pub(crate) async fn ready(
             if let Ok(Ok(bytes)) = tokio::time::timeout_at(deadline, status).await {
                 let ready = client::verify_service(&endpoint, &bytes)?;
                 let identity = endpoint.identity().clone();
-                if identity.store_application_id != 0x5256_5132 {
-                    return Err("The service opened an unexpected store format.".into());
-                }
                 let confirmed = match check {
                     StartupCheck::Identity => true,
                     StartupCheck::Recovered => ready.recovery_complete,

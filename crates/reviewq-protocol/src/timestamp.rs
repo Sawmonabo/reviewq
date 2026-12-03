@@ -1,6 +1,6 @@
 //! The one time value on the wire.
 
-use serde::Serialize;
+use serde::{Deserialize, Deserializer, Serialize, de};
 
 /// An RFC 3339 UTC timestamp with exact millisecond precision and a trailing Z.
 // Its text has one width, so it orders as text in time order.
@@ -21,6 +21,13 @@ impl Timestamp {
         }
         let date: jiff::civil::DateTime = value.strip_suffix('Z')?.parse().ok()?;
         (format!("{date:.3}Z") == value).then(|| Self(value.into()))
+    }
+}
+
+impl<'de> Deserialize<'de> for Timestamp {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Self::new(&Box::<str>::deserialize(deserializer)?)
+            .ok_or_else(|| de::Error::custom("expected a UTC timestamp with milliseconds"))
     }
 }
 

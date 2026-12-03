@@ -7,7 +7,6 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use futures_util::future::BoxFuture;
 use reviewq_core::Error;
 use reviewq_core::providers::agents::installer::files::Refusal;
 use reviewq_core::system::SystemFacts;
@@ -21,6 +20,8 @@ use crate::installation::{Installation, InstallationLock};
 /// How long Quit waits for ReviewQ's own stop signal once systemd has been asked.
 const STOP_SIGNAL: Duration = Duration::from_secs(2);
 
+/// The running service's own controls. Each change is refused with `SystemRefusal` unless the
+/// process is the installed service and no install holds the install lock.
 pub(crate) struct System {
     mode: SystemMode,
     installation: Arc<dyn Installation>,
@@ -44,6 +45,84 @@ impl System {
         }
     }
 
+    /// How this process was started; it never changes while it runs.
+    pub(crate) fn mode(&self) -> SystemMode {
+        self.mode
+    }
+
+    pub(crate) async fn facts(&self) -> Result<SystemFacts, Error> {
+        let installation = self.installation.clone();
+        let data_bytes = tokio::task::spawn_blocking(move || installation.data_size())
+            .await
+            .ok()
+            .flatten();
+        let start_at_login = match self.installation.unit() {
+            Some(unit) => systemd::unit_state(unit)
+                .await
+                .ok()
+                .map(|(enabled, _)| enabled),
+            None => None,
+        };
+        Ok(SystemFacts {
+            data_folder: self.data_folder.clone(),
+            data_bytes,
+            start_at_login,
+        })
+    }
+
+    /// Turns starting at login on or off without starting or stopping the service, and returns
+    /// the state read back from systemd.
+    pub(crate) async fn set_start_at_login(
+        &self,
+        enabled: bool,
+    ) -> Result<Result<bool, SystemRefusal>, Error> {
+        let (unit, _lock) = match self.hold()? {
+            Ok(held) => held,
+            Err(refusal) => return Ok(Err(refusal)),
+        };
+        systemd::control(if enabled { "enable" } else { "disable" }, unit)
+            .await
+            .map_err(|error| failed(error.into()))?;
+        Ok(Ok(systemd::unit_state(unit)
+            .await
+            .map_err(|error| failed(error.into()))?
+            .0))
+    }
+
+    /// Stops the service: it finishes its open replies, this one included, then exits.
+    pub(crate) async fn quit(&self) -> Result<Result<(), SystemRefusal>, Error> {
+        let (unit, lock) = match self.hold()? {
+            Ok(held) => held,
+            Err(refusal) => return Ok(Err(refusal)),
+        };
+        // Its own task: a browser that closes the connection drops this reply, and must not
+        // drop the stop with it.
+        tokio::spawn(stop(self.shutdown.clone(), unit, lock));
+        Ok(Ok(()))
+    }
+
+    /// Checks that an uninstall can run, then starts it as a job outside the service, which
+    /// it stops.
+    pub(crate) async fn uninstall(
+        &self,
+        delete_data: bool,
+    ) -> Result<Result<(), SystemRefusal>, Error> {
+        let lock = match self.hold()? {
+            Ok((_, lock)) => lock,
+            Err(refusal) => return Ok(Err(refusal)),
+        };
+        let started = self.installation.start_uninstall(delete_data).await;
+        drop(lock);
+        match started {
+            Ok(()) => Ok(Ok(())),
+            // Only a refusal's sentence reaches the page; anything else is logged.
+            Err(error) => match error.downcast::<Refusal>() {
+                Ok(refusal) => Ok(Err(SystemRefusal::Blocked(refusal.0))),
+                Err(error) => Err(failed(error)),
+            },
+        }
+    }
+
     /// The installed service's unit under the installation lock, or why the change is
     /// refused.
     fn hold(&self) -> Result<Result<(&'static str, InstallationLock), SystemRefusal>, Error> {
@@ -54,96 +133,6 @@ impl System {
             Some(lock) => Ok(Ok((unit, lock))),
             None => Ok(Err(SystemRefusal::InstallRunning)),
         }
-    }
-}
-
-/// The running service's own controls. Each change is refused with `SystemRefusal` unless the
-/// process is the installed service and no install holds the install lock.
-impl System {
-    /// How this process was started; it never changes while it runs.
-    pub(crate) fn mode(&self) -> SystemMode {
-        self.mode
-    }
-
-    pub(crate) fn facts(&self) -> BoxFuture<'_, Result<SystemFacts, Error>> {
-        Box::pin(async move {
-            let installation = self.installation.clone();
-            let data_bytes = tokio::task::spawn_blocking(move || installation.data_size())
-                .await
-                .ok()
-                .flatten();
-            let start_at_login = match self.installation.unit() {
-                Some(unit) => systemd::unit_state(unit)
-                    .await
-                    .ok()
-                    .map(|(enabled, _)| enabled),
-                None => None,
-            };
-            Ok(SystemFacts {
-                data_folder: self.data_folder.clone(),
-                data_bytes,
-                start_at_login,
-            })
-        })
-    }
-
-    /// Turns starting at login on or off without starting or stopping the service, and returns
-    /// the state read back from systemd.
-    pub(crate) fn set_start_at_login(
-        &self,
-        enabled: bool,
-    ) -> BoxFuture<'_, Result<Result<bool, SystemRefusal>, Error>> {
-        Box::pin(async move {
-            let (unit, _lock) = match self.hold()? {
-                Ok(held) => held,
-                Err(refusal) => return Ok(Err(refusal)),
-            };
-            systemd::control(if enabled { "enable" } else { "disable" }, unit)
-                .await
-                .map_err(|error| failed(error.into()))?;
-            Ok(Ok(systemd::unit_state(unit)
-                .await
-                .map_err(|error| failed(error.into()))?
-                .0))
-        })
-    }
-
-    /// Stops the service: it finishes its open replies, this one included, then exits.
-    pub(crate) fn quit(&self) -> BoxFuture<'_, Result<Result<(), SystemRefusal>, Error>> {
-        Box::pin(async move {
-            let (unit, lock) = match self.hold()? {
-                Ok(held) => held,
-                Err(refusal) => return Ok(Err(refusal)),
-            };
-            // Its own task: a browser that closes the connection drops this reply, and must
-            // not drop the stop with it.
-            tokio::spawn(stop(self.shutdown.clone(), unit, lock));
-            Ok(Ok(()))
-        })
-    }
-
-    /// Checks that an uninstall can run, then starts it as a job outside the service, which
-    /// it stops.
-    pub(crate) fn uninstall(
-        &self,
-        delete_data: bool,
-    ) -> BoxFuture<'_, Result<Result<(), SystemRefusal>, Error>> {
-        Box::pin(async move {
-            let lock = match self.hold()? {
-                Ok((_, lock)) => lock,
-                Err(refusal) => return Ok(Err(refusal)),
-            };
-            let started = self.installation.start_uninstall(delete_data).await;
-            drop(lock);
-            match started {
-                Ok(()) => Ok(Ok(())),
-                // Only a refusal's sentence reaches the page; anything else is logged.
-                Err(error) => match error.downcast::<Refusal>() {
-                    Ok(refusal) => Ok(Err(SystemRefusal::Blocked(refusal.0))),
-                    Err(error) => Err(failed(error)),
-                },
-            }
-        })
     }
 }
 

@@ -43,7 +43,8 @@ export interface ErrorBody {
   [k: string]: unknown;
 }
 /**
- * The error envelope for a rejected JSON operation.
+ * The error envelope for a rejected JSON operation. At most one of `candidates`,
+ * `fieldErrors` and `toolText` is set, and each is written only when set.
  *
  * This interface was referenced by `ApiSchema`'s JSON-Schema
  * via the `definition` "Failure".
@@ -55,5 +56,24 @@ export interface Failure {
   candidates?: string[] | null;
   cursor: EventCursor | null;
   error: ErrorBody;
+  /**
+   * The tool input's refused fields, capped where the reply is written.
+   */
+  fieldErrors?: FieldError[] | null;
+  /**
+   * The sentence a model reads alone as the tool's text, for a call that did not run.
+   */
+  toolText?: string | null;
+  [k: string]: unknown;
+}
+/**
+ * One refused field: its JSON Pointer and what to change.
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "FieldError".
+ */
+export interface FieldError {
+  message: string;
+  path: string;
   [k: string]: unknown;
 }

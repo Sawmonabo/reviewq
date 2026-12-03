@@ -252,7 +252,7 @@ pub(super) async fn verify_workspace(
 
 /// The workspace draft from the save request, each ID read by the provider that owns it, and
 /// each default skill's key an agent `agents` holds.
-pub(super) fn draft(
+pub fn draft(
     ids: ProviderIds<'_>,
     agents: &AgentRegistry,
     boards: Vec<dto::BoardScope>,

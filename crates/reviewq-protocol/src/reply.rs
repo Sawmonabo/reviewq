@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::ids::PageCursor;
 use crate::ids::numbers::EventCursor;
+use crate::tools::field_errors::FieldError;
 
 /// The resource and event head from the same authorized snapshot.
 #[derive(Debug, Deserialize, Serialize, schemars::JsonSchema)]
@@ -28,14 +29,22 @@ impl<T> Page<T> {
     }
 }
 
-/// The error envelope for a rejected JSON operation.
+/// The error envelope for a rejected JSON operation. At most one of `candidates`,
+/// `fieldErrors` and `toolText` is set, and each is written only when set.
 #[derive(Debug, Deserialize, Serialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
 pub struct Failure {
     pub error: ErrorBody,
     pub cursor: Option<EventCursor>,
     /// The reviews a link target could mean, when it named more than one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub candidates: Option<Vec<String>>,
+    /// The tool input's refused fields, capped where the reply is written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub field_errors: Option<Vec<FieldError>>,
+    /// The sentence a model reads alone as the tool's text, for a call that did not run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_text: Option<String>,
 }
 
 /// A safe error projection suitable for the requesting client.

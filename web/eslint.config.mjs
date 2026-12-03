@@ -68,7 +68,15 @@ export default defineConfig(
         {
           patterns: [
             {
-              group: ["**/utils", "**/helpers", "**/constants", "**/enums", "**/types", "**/index"],
+              group: [
+                "**/utils",
+                "**/helpers",
+                "**/constants",
+                "**/enums",
+                "**/types",
+                "**/index",
+                "**/common",
+              ],
               message: "Name the file for what it holds.",
             },
           ],

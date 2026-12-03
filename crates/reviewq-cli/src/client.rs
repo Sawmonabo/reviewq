@@ -17,7 +17,7 @@ use reviewq_daemon::endpoint::{
 };
 use reviewq_daemon::runtime_settings;
 use reviewq_platform::browser;
-use reviewq_protocol::ids::numbers::EventCursor;
+use reviewq_protocol::api::queue::{RefreshReceipt, RefreshState};
 use reviewq_protocol::ids::{ResourceId, SessionKey};
 use reviewq_protocol::reply::Success;
 use reviewq_utils::text::with_full_stop;
@@ -215,22 +215,6 @@ struct Registration {
     lead_session_key: SessionKey,
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Refresh {
-    refresh_id: EventCursor,
-    state: RefreshState,
-}
-
-#[derive(Deserialize, Eq, PartialEq)]
-#[serde(rename_all = "snake_case")]
-enum RefreshState {
-    Running,
-    Succeeded,
-    Failed,
-    Superseded,
-}
-
 /// Posts `body` to the bridge route `path` with the bridge credential, once a signed status
 /// request has proved that the listener is this installation's service instance and that it
 /// is ready. The credential is never sent, and no reply is read, without that proof. Fails
@@ -291,7 +275,7 @@ pub(crate) async fn refresh(data_dir: &Path) -> Result<(), Failure> {
     let body = signed(&client, endpoint, "GET", "/api/v1/status", b"").await?;
     verify_ready(endpoint, &body)?;
     let mut bytes = signed(&client, endpoint, "POST", "/api/v1/queue/refresh", b"").await?;
-    let mut receipt = serde_json::from_slice::<Success<Refresh>>(&bytes)?.data;
+    let mut receipt = serde_json::from_slice::<Success<RefreshReceipt>>(&bytes)?.data;
     let id = receipt.refresh_id;
     let path = format!("/api/v1/queue/refresh/{}", id.get());
     let deadline = tokio::time::Instant::now() + Duration::from_secs(180);
@@ -306,7 +290,7 @@ pub(crate) async fn refresh(data_dir: &Path) -> Result<(), Failure> {
                     id.get()
                 )
             })?;
-        receipt = serde_json::from_slice::<Success<Refresh>>(&bytes)?.data;
+        receipt = serde_json::from_slice::<Success<RefreshReceipt>>(&bytes)?.data;
         if receipt.refresh_id != id {
             return Err("The service returned a different refresh ID.".into());
         }

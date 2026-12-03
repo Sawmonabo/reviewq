@@ -253,11 +253,11 @@ pub async fn run(options: Options) -> Result<(), Error> {
         core: Core::clone(&store),
         drawings,
         browser_desktop: browser_desktop.clone(),
-        system: Some(Arc::new(system::System::new(
+        system: Arc::new(system::System::new(
             &data_dir,
             installation.clone(),
             shutdown.clone(),
-        ))),
+        )),
         stopped_page: web.join("stopped.html"),
         commits: store.store().watch_events(),
         shutdown: wait.clone(),

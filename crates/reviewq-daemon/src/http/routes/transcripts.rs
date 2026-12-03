@@ -13,9 +13,7 @@ use axum::routing::get;
 use axum::{Json, Router};
 use futures_util::{Stream, stream};
 use reviewq_core::Error;
-use reviewq_core::markdown::{
-    DisplayBlockKind, MAX_WINDOW_JSON_BYTES, attach, project_block, project_table, remove_tables,
-};
+use reviewq_core::markdown::{MAX_WINDOW_JSON_BYTES, project_table, remove_tables};
 use reviewq_core::providers::agents::identity::SessionTarget;
 use reviewq_core::reports::DISPLAY_INDEX_FORMAT;
 use reviewq_core::transcripts::document::{Window, WindowRead, WindowResult};
@@ -34,7 +32,7 @@ use reviewq_protocol::api::transcripts::{
 use reviewq_protocol::ids::{RunId, SessionKey, TranscriptGeneration, TranscriptItemId};
 use serde::{Deserialize, Serialize};
 
-use crate::diagrams::hints::{client_font, observe};
+use crate::diagrams::hints::{client_font, decorate_window, observe};
 use crate::diagrams::inline::InlineDisplay;
 use crate::diagrams::{Owner, TranscriptWindowOwner};
 use crate::http::ApiState;
@@ -295,37 +293,18 @@ pub(crate) async fn document(
         }),
     };
     let result = match result {
-        WindowResult::Ready(blocks) => {
-            let mut output = Vec::with_capacity(blocks.len());
-            let mut drawings_left = 8;
-            let mut table_left = true;
-            for block in blocks {
-                let mut display = (drawings_left > 0)
-                    .then(|| {
-                        observe(
-                            &entry,
-                            &actor,
-                            drawing_owner(u64::from(block.span.byte_start)),
-                            &block.markdown,
-                            font.as_ref(),
-                        )
-                    })
-                    .flatten();
-                if let Some(display) = &mut display {
-                    display.drawings.truncate(drawings_left);
-                    drawings_left -= display.drawings.len();
-                }
-                if table_left
-                    && block.span.kind == DisplayBlockKind::Table
-                    && let Some(table) = entry.core.markdown().table(&block.markdown).await
-                {
-                    attach(&mut display, table);
-                    table_left = false;
-                }
-                output.push(project_block(block, display)?);
-            }
-            TranscriptDocumentResult::Ready { blocks: output }
-        }
+        WindowResult::Ready(blocks) => TranscriptDocumentResult::Ready {
+            blocks: decorate_window(
+                &entry,
+                &actor,
+                blocks,
+                &drawing_owner,
+                font.as_ref(),
+                Some(8),
+                None,
+            )
+            .await?,
+        },
         WindowResult::Table(page) => TranscriptDocumentResult::Table {
             page: project_table(page)?,
         },
@@ -445,14 +424,16 @@ pub(crate) async fn plan(
     Ok(Json(plan))
 }
 
+/// The live stream. The browser check runs first, as on every read, and again with the same
+/// headers before every event; the stream ends when they no longer pass.
 pub(crate) async fn live(
     State(entry): State<Arc<ApiState>>,
+    BrowserRead(actor): BrowserRead,
     headers: HeaderMap,
     Path((run, session)): Path<(String, String)>,
 ) -> Result<Sse<impl Stream<Item = Result<Event, Infallible>>>, ApiError> {
     let run: RunId = parse(&run)?;
     let session: SessionKey = parse(&session)?;
-    let actor = entry.auth.browser_actor(&headers, false)?;
     let source = entry
         .core
         .transcripts()

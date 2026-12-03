@@ -1,6 +1,6 @@
 //! Compact queue and review projections.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::api::decisions::Attention;
 use crate::api::decisions::DecisionView;
@@ -122,7 +122,7 @@ labelled!(
     }
 );
 
-#[derive(Serialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 #[derive(schemars::JsonSchema)]
 pub struct RefreshReceipt {

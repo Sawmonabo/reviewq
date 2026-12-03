@@ -12,9 +12,8 @@ use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use futures_util::stream::try_unfold;
 use reviewq_core::Error;
-use reviewq_core::markdown::{
-    DisplayBlockKind, MAX_WINDOW_JSON_BYTES, attach, project_block, project_layout, remove_tables,
-};
+use reviewq_core::actor::Actor;
+use reviewq_core::markdown::{MAX_WINDOW_JSON_BYTES, attach, project_layout, remove_tables};
 use reviewq_core::page_fit::fit_page;
 use reviewq_core::reports::{
     self as app, ContextKey, ContextPosition, ContextRequest, DISPLAY_INDEX_FORMAT,
@@ -34,7 +33,7 @@ use reviewq_protocol::tools::managing::FindingState;
 use serde::{Deserialize, Serialize};
 
 use crate::diagrams::Owner;
-use crate::diagrams::hints::{client_font, observe};
+use crate::diagrams::hints::{client_font, decorate_window, observe};
 use crate::http::ApiState;
 use crate::http::error::ApiError;
 use crate::http::extract::{
@@ -178,22 +177,25 @@ pub(crate) fn routes() -> Router<Arc<ApiState>> {
 
 async fn current(
     State(entry): State<Arc<ApiState>>,
+    BrowserRead(actor): BrowserRead,
     headers: HeaderMap,
     Path(run): Path<String>,
     Query(query): Query<ViewQuery>,
 ) -> Result<Json<Success<dto::ReportView>>, ApiError> {
-    view(entry, headers, parse(&run)?, None, query.view).await
+    view(entry, actor, &headers, parse(&run)?, None, query.view).await
 }
 
 async fn version(
     State(entry): State<Arc<ApiState>>,
+    BrowserRead(actor): BrowserRead,
     headers: HeaderMap,
     Path((run, receipt)): Path<(String, String)>,
     Query(query): Query<ViewQuery>,
 ) -> Result<Json<Success<dto::ReportView>>, ApiError> {
     view(
         entry,
-        headers,
+        actor,
+        &headers,
         parse(&run)?,
         Some(parse(&receipt)?),
         query.view,
@@ -203,13 +205,13 @@ async fn version(
 
 async fn view(
     entry: Arc<ApiState>,
-    headers: HeaderMap,
+    actor: Actor,
+    headers: &HeaderMap,
     run: RunId,
     receipt: Option<ReceiptId>,
     view: View,
 ) -> Result<Json<Success<dto::ReportView>>, ApiError> {
-    let actor = entry.auth.browser_actor(&headers, false)?;
-    let font = client_font(&headers);
+    let font = client_font(headers);
     let stored = entry
         .core
         .reports()
@@ -646,28 +648,17 @@ async fn read_window(
                 PageCursor::new(&core.encode_cursor(scope.as_bytes(), &position)?)
                     .map_err(|_| Error::Internal)
             };
-            let mut projected = Vec::with_capacity(blocks.len());
-            let mut include_table = true;
-            for block in blocks {
-                let mut display = observe(
-                    &entry,
-                    &actor,
-                    Owner::report(&run, report.receipt_id.as_str(), &report.sha256),
-                    &block.markdown,
-                    font.as_ref(),
-                );
-                if include_table
-                    && block.span.kind == DisplayBlockKind::Table
-                    && query
-                        .table_byte_end
-                        .is_none_or(|end| u64::from(block.span.byte_end) <= end)
-                    && let Some(table) = entry.core.markdown().table(&block.markdown).await
-                {
-                    include_table = false;
-                    attach(&mut display, table);
-                }
-                projected.push(project_block(block, display)?);
-            }
+            let owner = |_| Owner::report(&run, report.receipt_id.as_str(), &report.sha256);
+            let projected = decorate_window(
+                &entry,
+                &actor,
+                blocks,
+                &owner,
+                font.as_ref(),
+                None,
+                query.table_byte_end,
+            )
+            .await?;
             dto::DisplayResult::Ready {
                 total_blocks: count(u64::from(total_blocks))?,
                 blocks: projected,

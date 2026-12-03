@@ -2,11 +2,11 @@
 //! written at every start, removed at shutdown and read by every command that calls the
 //! service. Also the data directory's check and its ID.
 
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File};
 use std::io::Read;
 use std::net::SocketAddr;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use axum::http::HeaderMap;
@@ -14,8 +14,9 @@ use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use data_encoding::HEXLOWER;
 use reviewq_core::Error;
 use reviewq_platform::{folders, process};
-use reviewq_utils::fs::write_atomic;
+use reviewq_utils::fs::{FileRefusal, FileRule, Mode, open_regular, write_atomic};
 use reviewq_utils::hash::sha256;
+use rustix::io::Errno;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use subtle::ConstantTimeEq;
@@ -27,6 +28,13 @@ pub mod signature;
 pub(crate) const RUNTIME: &str = "service.json";
 const MAX_DESCRIPTOR: u64 = 8192;
 const MISMATCH: &str = "Service endpoint does not match this build and data directory.";
+/// A file only its owner reads: a regular file of mode 0600 with one link.
+const PRIVATE: FileRule = FileRule {
+    owner: true,
+    private_mode: Mode::Exactly(0o600),
+    single_link: true,
+    limit: None,
+};
 
 /// The fields of the private service descriptor that a signed control request needs: the
 /// two addresses, the instance, the service's identity and the control key. A reader that
@@ -282,21 +290,13 @@ pub(crate) fn private_file(path: &Path) -> Result<File, crate::Error> {
     let named = |error: std::io::Error| {
         std::io::Error::new(error.kind(), format!("{}: {error}", path.display()))
     };
-    let flags = (rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK).bits() as i32;
-    let file = OpenOptions::new()
-        .read(true)
-        .custom_flags(flags)
-        .open(path)
-        .map_err(named)?;
-    let meta = file.metadata().map_err(named)?;
-    if !meta.is_file()
-        || meta.uid() != rustix::process::getuid().as_raw()
-        || meta.nlink() != 1
-        || meta.mode() & 0o777 != 0o600
-    {
-        return Err(format!("{} is not an owner-only regular file.", path.display()).into());
+    match open_regular(path, &PRIVATE) {
+        Ok((file, _)) => Ok(file),
+        // The rule drops the error of a missing file; the operating system's own is the same.
+        Err(FileRefusal::Missing) => Err(named(Errno::NOENT.into()).into()),
+        Err(FileRefusal::Io(error)) => Err(named(error).into()),
+        Err(_) => Err(format!("{} is not an owner-only regular file.", path.display()).into()),
     }
-    Ok(file)
 }
 
 /// Writes the service descriptor. The service is its only writer, so the rename replaces

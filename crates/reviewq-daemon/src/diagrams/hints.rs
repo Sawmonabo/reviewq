@@ -6,9 +6,11 @@ use std::sync::Arc;
 use axum::http::HeaderMap;
 use reviewq_core::Error;
 use reviewq_core::actor::Actor;
-use reviewq_core::markdown::{drawing_digest, mermaid_sources};
+use reviewq_core::markdown::{
+    DisplayBlockKind, DisplayWindowBlock, attach, drawing_digest, mermaid_sources, project_block,
+};
 use reviewq_core::transcripts::ContentRequest;
-use reviewq_protocol::api::reports::DocumentDisplay;
+use reviewq_protocol::api::reports::{DisplayBlock, DocumentDisplay};
 use reviewq_protocol::ids::ReportHash;
 
 use super::{Owner, observe_markdown};
@@ -46,6 +48,51 @@ pub(crate) fn known(
     markdown: &str,
 ) -> Option<DocumentDisplay> {
     observe_markdown(entry, actor, owner, markdown, false, None)
+}
+
+/// The blocks of one report or document window, each with its drawing hints and the first
+/// table the window shows. `owner_of` names the drawings' owner from a block's first byte.
+/// Past `drawing_cap` drawings no block is read for drawings; with `table_end`, only a table
+/// that ends by that byte is shown.
+pub(crate) async fn decorate_window(
+    entry: &Arc<ApiState>,
+    actor: &Actor,
+    blocks: Vec<DisplayWindowBlock>,
+    owner_of: &impl Fn(u64) -> Owner,
+    font: Option<&ReportHash>,
+    drawing_cap: Option<usize>,
+    table_end: Option<u64>,
+) -> Result<Vec<DisplayBlock>, Error> {
+    let mut output = Vec::with_capacity(blocks.len());
+    let mut drawings_left = drawing_cap;
+    let mut table_left = true;
+    for block in blocks {
+        let mut display = if drawings_left == Some(0) {
+            None
+        } else {
+            observe(
+                entry,
+                actor,
+                owner_of(u64::from(block.span.byte_start)),
+                &block.markdown,
+                font,
+            )
+        };
+        if let (Some(display), Some(left)) = (&mut display, &mut drawings_left) {
+            display.drawings.truncate(*left);
+            *left -= display.drawings.len();
+        }
+        if table_left
+            && block.span.kind == DisplayBlockKind::Table
+            && table_end.is_none_or(|end| u64::from(block.span.byte_end) <= end)
+            && let Some(table) = entry.core.markdown().table(&block.markdown).await
+        {
+            table_left = false;
+            attach(&mut display, table);
+        }
+        output.push(project_block(block, display)?);
+    }
+    Ok(output)
 }
 
 /// Whether `actor` may still read the report or transcript part `owner` names, and it still

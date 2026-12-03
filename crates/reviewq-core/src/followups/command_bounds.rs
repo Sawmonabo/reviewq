@@ -20,7 +20,7 @@ const MAX_FINDING_ID_BYTES: usize = 64;
 
 /// A command's own bounds, with each original note ID exactly as the Git hosting provider
 /// writes it.
-pub(super) fn validate(ids: ProviderIds<'_>, command: &MonitorCommand) -> Result<(), Error> {
+pub fn validate(ids: ProviderIds<'_>, command: &MonitorCommand) -> Result<(), Error> {
     let MonitorCommand::Configure {
         state, selections, ..
     } = command

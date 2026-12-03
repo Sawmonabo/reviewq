@@ -14,21 +14,19 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{MethodRouter, any_service, get, post};
 use axum::{Json, Router};
-use futures_util::future::BoxFuture;
 use percent_encoding::percent_decode_str;
 use reviewq_core::{Core, Error};
 use reviewq_protocol::api::system::{self as dto, SystemMode};
 use reviewq_protocol::providers::ProviderLists;
 use reviewq_protocol::reply::Success;
-use serde::de::DeserializeOwned;
 use tower_http::services::ServeDir;
 
 use crate::http::ApiState;
 use crate::http::error::ApiError;
-use crate::http::extract::{ApiBytes, BrowserRead, BrowserWrite};
+use crate::http::extract::{ApiJson, BrowserRead, BrowserWrite};
 use crate::http::reply::success;
 use crate::http::{INSTALLED_OFF, PROVIDER_LISTS_ELEMENT};
-use crate::system::{System, SystemRefusal};
+use crate::system::SystemRefusal;
 
 /// What the installed service swaps the stopped page's installed marker for.
 const INSTALLED_ON: &str = "data-installed=\"on\"";
@@ -54,18 +52,17 @@ async fn facts(
     State(entry): State<Arc<ApiState>>,
     BrowserRead(actor): BrowserRead,
 ) -> Result<Json<dto::SystemFactsResponse>, ApiError> {
-    let controls = port(&entry)?;
     let system = entry.core.system();
     // A source that cannot load, such as one with a broken saved token, leaves only the
     // last refresh unknown, so Quit and Uninstall stay on the page.
-    let (facts, sync) = tokio::join!(controls.facts(), system.last_refresh(actor));
+    let (facts, sync) = tokio::join!(entry.system.facts(), system.last_refresh(actor));
     let facts = facts?;
     let (last_refresh, cursor) = match sync {
         Some(sync) => sync,
         None => (None, entry.committed()?),
     };
     let data = system.facts(
-        controls.mode(),
+        entry.system.mode(),
         facts,
         last_refresh,
         entry.auth.origin.clone(),
@@ -74,18 +71,16 @@ async fn facts(
 }
 
 async fn quit(State(entry): State<Arc<ApiState>>, _: BrowserWrite) -> Result<Response, ApiError> {
-    decided(port(&entry)?.quit()).await?;
+    decided(entry.system.quit()).await?;
     Ok(StatusCode::ACCEPTED.into_response())
 }
 
 async fn login_start(
     State(entry): State<Arc<ApiState>>,
     _: BrowserWrite,
-    ApiBytes(bytes): ApiBytes,
+    ApiJson(input): ApiJson<dto::LoginStartRequest>,
 ) -> Result<Json<dto::LoginStartResponse>, ApiError> {
-    let system = port(&entry)?;
-    let input: dto::LoginStartRequest = read(&bytes)?;
-    let start_at_login = decided(system.set_start_at_login(input.enabled)).await?;
+    let start_at_login = decided(entry.system.set_start_at_login(input.enabled)).await?;
     Ok(Json(success(
         dto::LoginStart { start_at_login },
         entry.committed()?,
@@ -95,11 +90,9 @@ async fn login_start(
 async fn uninstall(
     State(entry): State<Arc<ApiState>>,
     _: BrowserWrite,
-    ApiBytes(bytes): ApiBytes,
+    ApiJson(input): ApiJson<dto::UninstallRequest>,
 ) -> Result<Response, ApiError> {
-    let system = port(&entry)?;
-    let input: dto::UninstallRequest = read(&bytes)?;
-    decided(system.uninstall(input.delete_data)).await?;
+    decided(entry.system.uninstall(input.delete_data)).await?;
     Ok(StatusCode::ACCEPTED.into_response())
 }
 
@@ -110,10 +103,7 @@ pub(crate) async fn stopped_page(State(entry): State<Arc<ApiState>>) -> Response
     let Ok(page) = tokio::fs::read_to_string(&entry.stopped_page).await else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    let installed = entry
-        .system
-        .as_deref()
-        .is_some_and(|system| system.mode() == SystemMode::Installed);
+    let installed = entry.system.mode() == SystemMode::Installed;
     let page = if installed && page.matches(INSTALLED_OFF).count() == 1 {
         page.replacen(INSTALLED_OFF, INSTALLED_ON, 1)
     } else {
@@ -145,22 +135,13 @@ pub(crate) fn web_folder(web: &Path, core: &Core) -> MethodRouter {
         .layer(middleware::from_fn_with_state(page, document_first))
 }
 
-/// The service's own controls, or `Unavailable` when this listener has none.
-fn port(entry: &ApiState) -> Result<&System, Error> {
-    entry.system.as_deref().ok_or(Error::Unavailable)
-}
-
-/// The value of a change the port made, or its refusal as the page's `409`.
+/// The value of a change the service's controls made, or its refusal as the page's `409`.
 async fn decided<T>(
-    change: BoxFuture<'_, Result<Result<T, SystemRefusal>, Error>>,
+    change: impl Future<Output = Result<Result<T, SystemRefusal>, Error>>,
 ) -> Result<T, ApiError> {
     change
         .await?
         .map_err(|refusal| ApiError::Refused(refusal.to_string()))
-}
-
-fn read<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, Error> {
-    serde_json::from_slice(bytes).map_err(|_| Error::InvalidRequest)
 }
 
 /// Answers a read of the document itself, so the file service never sends `index.html` as the

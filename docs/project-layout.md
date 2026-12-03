@@ -27,7 +27,7 @@ The repository holds a Rust workspace of ten crates, a Vite browser app and thei
 - **`reviewq-agents`** holds the two agent providers under `src/providers/` and the tools agents call: the reviewing and managing tools, the MCP server and the dispatcher that checks the caller. The management skill's one source is `assets/skills/reviewq-manage/SKILL.md`.
 - **`reviewq-git-hosting`** and **`reviewq-issue-trackers`** hold the GitLab and Jira providers: settings checks, lists, reads and the calls behind core's contracts.
 - **`reviewq-daemon`** is the service: start-up, which builds the providers and hands them to core, the HTTP routes under `src/http/`, the background jobs, the service descriptor, the agent key and the diagram renderer.
-- **`reviewq-cli`** builds the program `reviewq`: the command tree, the client of the running service, one file per command under `src/commands/`, the installer under `src/install/` and the hidden `internal` commands, including `build-release`, which writes the release folder. Its `assets/reviewq.service.in` is the user unit template.
+- **`reviewq-cli`** builds the program `reviewq`: the command tree, the client of the running service, `ack`, `action`, `review` and `serve` each in its file under `src/commands/`, the service commands in `src/service.rs`, `status`, `refresh` and `open`'s request in `src/client.rs`, the installer under `src/install/` and the hidden `internal` commands, including `build-release`, which writes the release folder. Its `assets/reviewq.service.in` is the user unit template.
 
 A crate's tests read their data from its `tests/fixtures/` folder, such as the worked report in `crates/reviewq-core/tests/fixtures/worked.md`.
 

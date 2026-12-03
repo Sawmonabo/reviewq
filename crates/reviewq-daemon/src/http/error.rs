@@ -45,10 +45,11 @@ impl IntoResponse for ApiError {
                 }
                 response
             }
-            Self::InvalidFields(errors) => field_errors(
-                Error::InvalidRequest,
-                &bounded_field_errors(errors.into_iter().collect()),
-            ),
+            Self::InvalidFields(errors) => {
+                let (status, mut failure) = failure(Error::InvalidRequest);
+                failure.field_errors = Some(bounded_field_errors(errors.into_iter().collect()));
+                (status, Json(failure)).into_response()
+            }
             Self::Refused(message) => {
                 let (status, failure) = refused(message);
                 (status, Json(failure)).into_response()
@@ -60,12 +61,8 @@ impl IntoResponse for ApiError {
             Self::Unanswered(sentence) => {
                 let (status, mut failure) = failure(Error::Busy);
                 failure.error.message = sentence.to_owned();
-                let body = serde_json::json!({
-                    "cursor": failure.cursor,
-                    "error": failure.error,
-                    "toolText": sentence,
-                });
-                (status, Json(body)).into_response()
+                failure.tool_text = Some(sentence.to_owned());
+                (status, Json(failure)).into_response()
             }
         }
     }
@@ -83,6 +80,8 @@ pub(super) fn failure(error: Error) -> (StatusCode, Failure) {
             cursor: None,
             error: body,
             candidates,
+            field_errors: None,
+            tool_text: None,
         },
     )
 }
@@ -93,16 +92,6 @@ pub(super) fn retry_after(error: &Error) -> Option<HeaderValue> {
     let wait = error.retry_after()?;
     let seconds = wait.as_secs() + u64::from(wait.subsec_nanos() > 0);
     Some(HeaderValue::from(seconds.max(1)))
-}
-
-fn field_errors(error: Error, errors: &[FieldError]) -> Response {
-    let (status, failure) = failure(error);
-    let body = serde_json::json!({
-        "cursor": failure.cursor,
-        "error": failure.error,
-        "fieldErrors": errors,
-    });
-    (status, Json(body)).into_response()
 }
 
 /// The common `409` conflict reply, carrying `message` in place of the generic text.
@@ -133,5 +122,45 @@ fn status(code: ErrorCode) -> StatusCode {
         ErrorCode::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
         ErrorCode::Expired => StatusCode::GONE,
         ErrorCode::Internal => StatusCode::INTERNAL_SERVER_ERROR,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use axum::response::IntoResponse;
+    use reviewq_core::Error;
+    use reviewq_protocol::tools::field_errors::FieldError;
+
+    use super::ApiError;
+
+    /// Every kind of failure body is the one shape: `error`, then `cursor`, then the one part
+    /// that kind carries, and no key for a part it does not.
+    #[tokio::test]
+    async fn every_failure_body_is_the_one_shape() {
+        let bodies = [
+            (
+                Error::NotFound,
+                r#"{"error":{"code":"not_found","message":"Resource not found.","retryable":false},"cursor":null}"#,
+            ),
+            (
+                Error::Ambiguous(vec!["review-1".into(), "review-2".into()]),
+                r#"{"error":{"code":"conflict","message":"Resource conflict.","retryable":false},"cursor":null,"candidates":["review-1","review-2"]}"#,
+            ),
+            (
+                Error::InvalidFields(vec![FieldError::new("/title", "Write a title.")]),
+                r#"{"error":{"code":"invalid_request","message":"Invalid request.","retryable":false},"cursor":null,"fieldErrors":[{"path":"/title","message":"Write a title."}]}"#,
+            ),
+            (
+                Error::Unanswered("Call the tool again."),
+                r#"{"error":{"code":"busy","message":"Call the tool again.","retryable":true},"cursor":null,"toolText":"Call the tool again."}"#,
+            ),
+        ];
+        for (error, expected) in bodies {
+            let reply = ApiError::from(error).into_response();
+            let body = axum::body::to_bytes(reply.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            assert_eq!(std::str::from_utf8(&body).unwrap(), expected);
+        }
     }
 }

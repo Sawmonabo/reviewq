@@ -130,8 +130,7 @@ impl Chromium {
             address,
             input: input.clone(),
             output: output.clone(),
-            source: Mutex::new(Some(Input { source, output })),
-            send: Mutex::new(Some(send)),
+            handshake: Mutex::new(Handshake::Waiting(Input { source, output }, send)),
         });
         let router = Router::new()
             .route_service(PAGE, ServeFile::new(self.web.join(&PAGE[1..])))
@@ -228,8 +227,50 @@ struct Job {
     address: SocketAddr,
     input: String,
     output: String,
-    source: Mutex<Option<Input>>,
-    send: Mutex<Option<oneshot::Sender<Result<DrawingOutput, Error>>>>,
+    handshake: Mutex<Handshake>,
+}
+
+/// Where a job's drawing, or why it failed, goes.
+type Answer = oneshot::Sender<Result<DrawingOutput, Error>>;
+
+/// Where one job's exchange with the producer page stands: its input waits to be read, then
+/// its answer waits to be sent, then it is done.
+enum Handshake {
+    Waiting(Input, Answer),
+    Sent(Answer),
+    Answered,
+}
+
+impl Handshake {
+    /// Hands out the input once, `410` after that.
+    fn take_input(&mut self) -> Result<Input, StatusCode> {
+        match std::mem::replace(self, Self::Answered) {
+            Self::Waiting(input, answer) => {
+                *self = Self::Sent(answer);
+                Ok(input)
+            }
+            other => {
+                *self = other;
+                Err(StatusCode::GONE)
+            }
+        }
+    }
+
+    /// Sends the page's output once its input was read: `403` before that, `410` once
+    /// answered or when the drawing no longer waits for it.
+    fn answer(&mut self, output: Output) -> Result<StatusCode, StatusCode> {
+        match std::mem::replace(self, Self::Answered) {
+            Self::Sent(answer) => answer
+                .send(output.verify())
+                .map(|()| StatusCode::NO_CONTENT)
+                .map_err(|_| StatusCode::GONE),
+            Self::Answered => Err(StatusCode::GONE),
+            waiting @ Self::Waiting(..) => {
+                *self = waiting;
+                Err(StatusCode::FORBIDDEN)
+            }
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -314,12 +355,11 @@ async fn input_page(
     if !authorized(&headers, &job.input) {
         return Err(StatusCode::FORBIDDEN);
     }
-    job.source
+    job.handshake
         .lock()
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
-        .take()
+        .take_input()
         .map(Json)
-        .ok_or(StatusCode::GONE)
 }
 
 async fn output_page(
@@ -327,23 +367,13 @@ async fn output_page(
     headers: HeaderMap,
     Json(output): Json<Output>,
 ) -> Result<StatusCode, StatusCode> {
-    if !authorized(&headers, &job.output)
-        || job
-            .source
-            .lock()
-            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
-            .is_some()
-    {
+    if !authorized(&headers, &job.output) {
         return Err(StatusCode::FORBIDDEN);
     }
-    let send = job
-        .send
+    job.handshake
         .lock()
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
-        .take()
-        .ok_or(StatusCode::GONE)?;
-    send.send(output.verify()).map_err(|_| StatusCode::GONE)?;
-    Ok(StatusCode::NO_CONTENT)
+        .answer(output)
 }
 
 fn authorized(headers: &HeaderMap, token: &str) -> bool {

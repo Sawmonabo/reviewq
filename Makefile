@@ -42,8 +42,8 @@ provider-names:
 # No Rust file or folder is named for a kind of thing (AGENTS.md).
 file-names:
 	@rg --files crates \
-		--glob '**/{types,values,consts,enums,models,utils,helpers,common,misc}.rs' \
-		--glob '**/{types,values,consts,enums,models,utils,helpers,common,misc}/**'; \
+		--glob '**/{types,values,consts,constants,enums,models,util,utils,helper,helpers,common,misc}.rs' \
+		--glob '**/{types,values,consts,constants,enums,models,util,utils,helper,helpers,common,misc}/**'; \
 	[ $$? -eq 1 ] || { printf '%s\n' 'Name the file or folder listed above for what it holds, or rg failed.' >&2; exit 1; }
 
 # Which crates may use SQLite, the MCP library, the HTTP server and client, and the file watcher.

@@ -10,14 +10,12 @@ use axum::response::Response;
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use reviewq_core::Error;
-use reviewq_core::actor::Actor;
 use reviewq_core::events::Snapshot;
 use reviewq_core::followups::{MonitorReceipt, project_preferences, project_receipt};
 use reviewq_protocol::api::followups as dto;
-use reviewq_protocol::ids::{ResourceId, ReviewId};
+use reviewq_protocol::ids::ResourceId;
 use reviewq_protocol::reply::Success;
 use serde::Deserialize;
-use serde::de::DeserializeOwned;
 
 use crate::http::ApiState;
 use crate::http::error::ApiError;
@@ -145,44 +143,48 @@ async fn save_preferences(
 
 async fn configure(
     State(entry): State<Arc<ApiState>>,
-    headers: HeaderMap,
+    BrowserWrite(actor): BrowserWrite,
     Path(review): Path<String>,
-    ApiBytes(bytes): ApiBytes,
+    ApiJson(input): ApiJson<dto::ConfigureRequest>,
 ) -> Result<Receipt, ApiError> {
-    let input: dto::ConfigureRequest = decode(&bytes)?;
-    let (actor, review) = signed(&entry, &headers, &review)?;
     let stored = entry
         .core
         .followups()
-        .configure(actor, review, input)
+        .configure(actor, parse(&review)?, input)
         .await?;
     receipt(stored)
 }
 
 async fn pause(
     State(entry): State<Arc<ApiState>>,
-    headers: HeaderMap,
+    BrowserWrite(actor): BrowserWrite,
     Path(review): Path<String>,
-    ApiBytes(bytes): ApiBytes,
+    ApiJson(input): ApiJson<dto::MonitorRequest>,
 ) -> Result<Receipt, ApiError> {
-    let input: dto::MonitorRequest = decode(&bytes)?;
-    let (actor, review) = signed(&entry, &headers, &review)?;
-    let stored = entry.core.followups().pause(actor, review, input).await?;
+    let stored = entry
+        .core
+        .followups()
+        .pause(actor, parse(&review)?, input)
+        .await?;
     receipt(stored)
 }
 
 async fn resume(
     State(entry): State<Arc<ApiState>>,
-    headers: HeaderMap,
+    BrowserWrite(actor): BrowserWrite,
     Path(review): Path<String>,
-    ApiBytes(bytes): ApiBytes,
+    ApiJson(input): ApiJson<dto::MonitorRequest>,
 ) -> Result<Receipt, ApiError> {
-    let input: dto::MonitorRequest = decode(&bytes)?;
-    let (actor, review) = signed(&entry, &headers, &review)?;
-    let stored = entry.core.followups().resume(actor, review, input).await?;
+    let stored = entry
+        .core
+        .followups()
+        .resume(actor, parse(&review)?, input)
+        .await?;
     receipt(stored)
 }
 
+/// Asks whether sends are allowed before it reads the body, and checks the browser after it,
+/// so with sends off a malformed body is still refused as forbidden.
 async fn review_now(
     State(entry): State<Arc<ApiState>>,
     headers: HeaderMap,
@@ -192,29 +194,15 @@ async fn review_now(
     if !entry.core.sends_allowed() {
         return Err(Error::Forbidden.into());
     }
-    let input: dto::MonitorRequest = decode(&bytes)?;
-    let (actor, review) = signed(&entry, &headers, &review)?;
+    let input: dto::MonitorRequest =
+        serde_json::from_slice(&bytes).map_err(|_| Error::InvalidRequest)?;
+    let actor = entry.auth.browser_actor(&headers, true)?;
     let stored = entry
         .core
         .followups()
-        .review_now(actor, review, input)
+        .review_now(actor, parse(&review)?, input)
         .await?;
     receipt(stored)
-}
-
-/// A monitor command's body; a body that is not the command's request is `InvalidRequest`.
-fn decode<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, ApiError> {
-    Ok(serde_json::from_slice(bytes).map_err(|_| Error::InvalidRequest)?)
-}
-
-/// The signed-in browser and the review the path names, checked after the body.
-fn signed(
-    entry: &ApiState,
-    headers: &HeaderMap,
-    review: &str,
-) -> Result<(Actor, ReviewId), ApiError> {
-    let actor = entry.auth.browser_actor(headers, true)?;
-    Ok((actor, parse(review)?))
 }
 
 fn receipt(stored: Snapshot<MonitorReceipt>) -> Result<Receipt, ApiError> {
