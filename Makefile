@@ -1,10 +1,16 @@
 .DEFAULT_GOAL := check
 .NOTPARALLEL:
 CARGO_DRIVER ?= cargo
-BUILD_JOBS ?= 2
-TEST_THREADS ?= 2
-PACKAGE ?= reviewq-cli
+# Empty means Cargo's job count from .cargo/config.toml and nextest's thread count from
+# .config/nextest.toml. Set either one to override it for a run.
+BUILD_JOBS ?=
+TEST_THREADS ?=
+PACKAGE ?= reviewq-core
 RELEASE_OUT ?= target/release-assets
+# dev-backend: the development data directory (an absolute path), the port, and VALIDATION=1.
+DATA_DIR ?=
+PORT ?= 8790
+VALIDATION ?=
 # The browser's types: the schema and the one text json2ts writes from it stay under target/ and
 # are never kept; the modules export-schema splits that text into are kept.
 override SCHEMA := target/schema/api.schema.json
@@ -16,11 +22,29 @@ RUST_COMMAND = CARGO_TARGET_DIR="$(or $(CARGO_TARGET_DIR),target)/mbx" mbx
 else
 RUST_COMMAND = $(CARGO_DRIVER)
 endif
-EXPORT_SCHEMA = $(RUST_COMMAND) run --locked --quiet -p reviewq-protocol --bin export-schema -j $(BUILD_JOBS) --
+EXPORT_SCHEMA = $(RUST_COMMAND) run --locked --quiet -p reviewq-protocol --bin export-schema $(if $(BUILD_JOBS),-j $(BUILD_JOBS)) --
 
-.PHONY: check deny schema types types-check rust-check fmt-check lint test doc-test web-check web-build web-install web-test fmt check-low check-cached test-package package release-assets
+.PHONY: check provider-names file-names deny schema types types-check rust-check fmt-check lint test doc-test
+.PHONY: web-check web-build web-install web-test dev-backend fmt check-low check-cached test-package package release-assets
 
-check: deny types-check rust-check web-check
+check: file-names deny types-check rust-check web-check
+
+# A provider's name under crates/ appears only in its own folder and in its kind's list file.
+# rg exits 1 when it finds nothing, which is the pass; 0 (a hit) and 2 (an error) fail.
+provider-names:
+	@rg --ignore-case --line-number 'codex|claude|gitlab|jira' crates \
+		--glob '!crates/reviewq-agents/src/providers/{codex,claude}{.rs,/**}' \
+		--glob '!crates/reviewq-agents/src/providers.rs' \
+		--glob '!crates/reviewq-git-hosting/src/{gitlab.rs,gitlab/**,lib.rs}' \
+		--glob '!crates/reviewq-issue-trackers/src/{jira.rs,jira/**,lib.rs}'; \
+	[ $$? -eq 1 ] || { printf '%s\n' 'A provider name appears outside its own folder, or rg failed.' >&2; exit 1; }
+
+# No Rust file or folder is named for a kind of thing (AGENTS.md).
+file-names:
+	@rg --files crates \
+		--glob '**/{types,values,consts,enums,models,utils,helpers,common,misc}.rs' \
+		--glob '**/{types,values,consts,enums,models,utils,helpers,common,misc}/**'; \
+	[ $$? -eq 1 ] || { printf '%s\n' 'Name the file or folder listed above for what it holds, or rg failed.' >&2; exit 1; }
 
 # Which crates may use SQLite, the MCP library, the HTTP server and client, and the file watcher.
 deny:
@@ -51,19 +75,46 @@ fmt-check:
 	cargo fmt --all -- --check
 
 lint:
-	$(RUST_COMMAND) clippy --locked --workspace --all-targets -j $(BUILD_JOBS) -- -D warnings
+	$(RUST_COMMAND) clippy --locked --workspace --all-targets $(if $(BUILD_JOBS),-j $(BUILD_JOBS)) -- -D warnings
 
 test:
-	$(RUST_COMMAND) nextest run --locked --workspace --build-jobs $(BUILD_JOBS) --test-threads $(TEST_THREADS)
+	$(RUST_COMMAND) nextest run --locked --workspace $(if $(BUILD_JOBS),--build-jobs $(BUILD_JOBS)) $(if $(TEST_THREADS),--test-threads $(TEST_THREADS))
 
 doc-test:
-	$(RUST_COMMAND) test --locked --workspace --doc -j $(BUILD_JOBS)
+	$(RUST_COMMAND) test --locked --workspace --doc $(if $(BUILD_JOBS),-j $(BUILD_JOBS))
 
+# The browser checks, then the Claude Code plugin's scripts under the same ESLint, run from the
+# repository root because ESLint reads only files under the folder it runs from.
 web-check:
 	cd web && pnpm run check
+	web/node_modules/.bin/eslint --config web/eslint.plugins.config.mjs crates/reviewq-agents/src/providers/claude/plugin
 
 web-build:
 	cd web && pnpm run build
+
+# This checkout's own service on a development data directory, for the Vite dev server to reach.
+# It refuses any folder that is or could be the installed ReviewQ's. VALIDATION=1 starts the
+# validation service instead.
+dev-backend: web-build
+	@set -eu; \
+		case "$(DATA_DIR)" in /*) ;; *) printf '%s\n' 'Use an absolute path for the development data directory.' >&2; exit 1 ;; esac; \
+		dir=$$(realpath -m -- "$(DATA_DIR)"); \
+		web=$$(realpath -- web); \
+		data=$${XDG_DATA_HOME:-}; case "$$data" in /*) ;; *) data="$$HOME/.local/share" ;; esac; \
+		installed=$$(realpath -m -- "$$data/reviewq"); \
+		case "$$dir/" in "$$web"/*) printf '%s\n' 'Put the development data directory outside the web source directory.' >&2; exit 1 ;; esac; \
+		case "$$dir/" in "$$installed"/*) printf '%s\n' 'Use a data directory separate from the installed ReviewQ data directory.' >&2; exit 1 ;; esac; \
+		if [ -e "$$dir/current" ] || [ -e "$$dir/releases" ]; then \
+			printf '%s\n' 'Use a separate data directory for development, outside the installed release.' >&2; exit 1; \
+		fi; \
+		if [ -e "$$dir/service.json" ]; then \
+			printf '%s\n' 'The data directory already has a service descriptor. Stop its existing service first.' >&2; exit 1; \
+		fi; \
+		if [ -n "$(VALIDATION)" ]; then \
+			$(RUST_COMMAND) run --locked -p reviewq-cli -- serve --validation --runtime-root "$$dir" --web web/dist --port $(PORT); \
+		else \
+			$(RUST_COMMAND) run --locked -p reviewq-cli -- --profile "$$dir" serve --web web/dist --port $(PORT); \
+		fi
 
 # Check that the tree is clean, build the web files and the program, then let the program write
 # the release folder: the program, the web files, the files compiled into it at their installed
@@ -74,7 +125,7 @@ package:
 		[ -z "$$(git status --porcelain)" ] || { printf '%s\n' 'Package an exact committed source tree.' >&2; exit 1; }; \
 		source=$$(git rev-parse HEAD); \
 		$(MAKE) --no-print-directory web-build; \
-		cargo build --locked --release -p reviewq-cli -j $(BUILD_JOBS); \
+		cargo build --locked --release -p reviewq-cli $(if $(BUILD_JOBS),-j $(BUILD_JOBS)); \
 		metadata=$$(cargo metadata --locked --format-version 1 --no-deps); \
 		target=$$(printf '%s\n' "$$metadata" | sed -n 's/.*"target_directory":"\([^"]*\)".*/\1/p'); \
 		[ -n "$$target" ] || { printf '%s\n' 'Cargo did not report its target folder.' >&2; exit 1; }; \
@@ -111,14 +162,14 @@ package:
 release-assets:
 	@set -eu; \
 		if [ -e "$(RELEASE_OUT)" ] && [ -n "$$(ls -A "$(RELEASE_OUT)")" ]; then \
-			printf '%s\n' 'The release output folder is not empty' >&2; exit 1; \
+			printf '%s\n' 'The release output folder is not empty.' >&2; exit 1; \
 		fi
 	$(MAKE) package PACKAGE_OUT="$(RELEASE_OUT)/bundle"
 	@set -eu; \
 		cd "$(RELEASE_OUT)"; \
 		set -- bundle/reviewq-*; \
 		if [ $$# -ne 1 ] || [ ! -d "$$1" ]; then \
-			printf '%s\n' 'Expected exactly one packaged bundle' >&2; exit 1; \
+			printf '%s\n' 'Expected exactly one packaged bundle.' >&2; exit 1; \
 		fi; \
 		name=$${1#bundle/}; \
 		cp "$(CURDIR)/LICENSE" "$(CURDIR)/NOTICE" bundle/; \
@@ -135,7 +186,7 @@ check-cached:
 	$(MAKE) check CARGO_DRIVER=mbx
 
 test-package:
-	$(RUST_COMMAND) nextest run --locked -p $(PACKAGE) --no-tests=pass --build-jobs $(BUILD_JOBS) --test-threads $(TEST_THREADS)
+	$(RUST_COMMAND) nextest run --locked -p $(PACKAGE) --no-tests=pass $(if $(BUILD_JOBS),--build-jobs $(BUILD_JOBS)) $(if $(TEST_THREADS),--test-threads $(TEST_THREADS))
 
 fmt:
 	cargo fmt --all

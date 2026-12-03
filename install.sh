@@ -5,7 +5,7 @@
 #   curl -fsSL https://raw.githubusercontent.com/Sawmonabo/reviewq/main/install.sh | sh -s -- --help
 #
 # It gets one ReviewQ bundle, from a release or by building a branch, and hands it to that
-# bundle's own `reviewq install`. Everything lands in your profile: it never uses sudo, it
+# bundle's own `reviewq install`. Everything lands in your home folder: it never uses sudo, it
 # refuses to run as root, and it deletes its work folder when it ends.
 #
 # POSIX sh only. The body runs from the last line, so a download cut short runs nothing.
@@ -67,7 +67,7 @@ parse() {
 	while [ $# -gt 0 ]; do
 		case "$1" in
 		--version | --branch)
-			[ $# -ge 2 ] || die "$1 needs a value"
+			[ $# -ge 2 ] || die "$1 needs a value."
 			if [ "$1" = --version ]; then
 				rq_version=${2#v}
 				rq_pinned=yes
@@ -84,15 +84,15 @@ parse() {
 			usage
 			exit 0
 			;;
-		*) die "unknown option \"$1\"; run with --help" ;;
+		*) die "Unknown option \"$1\"; run with --help." ;;
 		esac
 	done
-	[ "$rq_pinned" = no ] || [ -z "$rq_branch" ] || die "use --version or --branch, not both"
+	[ "$rq_pinned" = no ] || [ -z "$rq_branch" ] || die "Use --version or --branch, not both."
 	case "$rq_version" in
-	"" | *[!0-9A-Za-z.+-]*) die "\"$rq_version\" is not a release version" ;;
+	"" | *[!0-9A-Za-z.+-]*) die "\"$rq_version\" is not a release version." ;;
 	esac
 	case "$rq_branch" in
-	-* | *[!0-9A-Za-z._/-]*) die "\"$rq_branch\" is not a branch or tag name" ;;
+	-* | *[!0-9A-Za-z._/-]*) die "\"$rq_branch\" is not a branch or tag name." ;;
 	esac
 }
 
@@ -100,19 +100,19 @@ preflight() {
 	[ "$(uname -s)" = Linux ] ||
 		die "ReviewQ runs on Linux, and on Windows through WSL2. This machine reports $(uname -s)."
 	[ "$(id -u)" -ne 0 ] ||
-		die "run this as your own user, not root: ReviewQ installs into your profile and runs as your user service"
-	{ [ -n "${HOME:-}" ] && [ -d "$HOME" ]; } || die "HOME does not name a folder"
+		die "Run this as your own user, not root: ReviewQ installs into your home folder and runs as your user service."
+	{ [ -n "${HOME:-}" ] && [ -d "$HOME" ]; } || die "HOME does not name a folder."
 	for rq_tool in curl tar gzip; do
-		have "$rq_tool" || die "\"$rq_tool\" is needed and was not found"
+		have "$rq_tool" || die "\"$rq_tool\" is needed and was not found."
 	done
-	have sha256sum || have shasum || die "\"sha256sum\" is needed to check the download and was not found"
+	have sha256sum || have shasum || die "\"sha256sum\" is needed to check the download and was not found."
 	# The same two questions `reviewq install` asks before it writes anything, asked here so
 	# a source build is not wasted: does the user manager answer, and is it 242 or newer,
 	# the oldest systemd that loads ReviewQ's service units.
 	if rq_systemd=$(systemctl --user show --property=Version --value 2>/dev/null); then
 		rq_systemd=${rq_systemd%%[!0-9]*}
 		[ "${rq_systemd:-242}" -ge 242 ] ||
-			die "ReviewQ needs systemd 242 or newer, and this machine has $rq_systemd; nothing was installed"
+			die "ReviewQ needs systemd 242 or newer, and this machine has $rq_systemd; nothing was installed."
 	else
 		log "ReviewQ runs as a systemd user service, and \"systemctl --user\" does not answer here."
 		if [ -n "${WSL_DISTRO_NAME:-}" ] || grep -qi microsoft /proc/sys/kernel/osrelease 2>/dev/null; then
@@ -121,7 +121,7 @@ preflight() {
 			log "    systemd=true"
 			log "then run \"wsl.exe --shutdown\" from Windows and open this distribution again."
 		fi
-		die "nothing was installed"
+		die "Nothing was installed."
 	fi
 	case "$(uname -m)" in
 	x86_64 | amd64) rq_target=x86_64-unknown-linux-gnu ;;
@@ -132,11 +132,11 @@ preflight() {
 # fetch <address> <file> succeeds on 200 and returns 44 on 404. Anything else ends the
 # install, so a network fault is never taken for "there is no such release".
 fetch() {
-	rq_code=$(curl -sSL --retry 2 -o "$2" -w '%{http_code}' "$1") || die "could not download $1"
+	rq_code=$(curl -sSL --retry 2 -o "$2" -w '%{http_code}' "$1") || die "Could not download $1."
 	case "$rq_code" in
 	200) return 0 ;;
 	404) return 44 ;;
-	*) die "downloading $1 answered HTTP $rq_code" ;;
+	*) die "Downloading $1 answered HTTP $rq_code." ;;
 	esac
 }
 
@@ -155,7 +155,7 @@ from_release() {
 		rq_from="$rq_releases/download/v$rq_version"
 	fi
 	[ -n "$rq_target" ] ||
-		die "there is no ready-made build for $(uname -m). Build from source instead: add --branch main"
+		die "There is no ready-made build for $(uname -m). Build from source instead: add --branch main."
 	if [ "$rq_dry_run" = yes ]; then
 		log "would download $rq_from/checksums.txt and the reviewq-*-$rq_target.tar.gz it names,"
 		log "check the archive against it, unpack it and run its \"reviewq install\""
@@ -165,7 +165,7 @@ from_release() {
 	rq_status=0
 	fetch "$rq_from/checksums.txt" "$rq_work/checksums.txt" || rq_status=$?
 	if [ "$rq_status" -ne 0 ]; then
-		[ "$rq_version" = latest ] || die "release $rq_version was not found at $rq_releases"
+		[ "$rq_version" = latest ] || die "Release $rq_version was not found at $rq_releases."
 		log "no release is published yet, so this builds the main branch from source instead"
 		rq_branch=main
 		from_source
@@ -174,7 +174,7 @@ from_release() {
 	rq_archive=$(listed_archive)
 	case "$rq_archive" in
 	"" | *[!0-9A-Za-z._+-]*)
-		die "this release has no single build for $rq_target. Build from source instead: add --branch main"
+		die "This release has no single build for $rq_target. Build from source instead: add --branch main."
 		;;
 	esac
 	rq_expected=$(awk -v name="$rq_archive" '{
@@ -183,22 +183,22 @@ from_release() {
 	}' "$rq_work/checksums.txt")
 	log "downloading $rq_archive"
 	fetch "$rq_from/$rq_archive" "$rq_work/$rq_archive" ||
-		die "the release lists $rq_archive but does not hold it"
+		die "The release lists $rq_archive but does not hold it."
 	[ "$(sha256 "$rq_work/$rq_archive")" = "$rq_expected" ] ||
-		die "$rq_archive does not match the release's checksum; nothing was installed"
+		die "$rq_archive does not match the release's checksum; nothing was installed."
 	mkdir "$rq_work/unpacked"
 	# -p keeps each file's mode, which the bundle check compares with its manifest.
 	tar -xpzf "$rq_work/$rq_archive" -C "$rq_work/unpacked"
 	rq_bundle="$rq_work/unpacked/${rq_archive%.tar.gz}"
-	[ -x "$rq_bundle/bin/reviewq" ] || die "$rq_archive holds no ReviewQ bundle"
+	[ -x "$rq_bundle/bin/reviewq" ] || die "$rq_archive holds no ReviewQ bundle."
 	"$rq_bundle/bin/reviewq" --version >/dev/null 2>&1 ||
-		die "this ready-made build does not run on this Linux. Build from source instead: add --branch main"
+		die "This ready-made build does not run on this Linux. Build from source instead: add --branch main."
 	hand_off
 }
 
 from_source() {
 	have git ||
-		die "a source build needs git, a C compiler and make, and git was not found. Install them with your package manager, then run this again"
+		die "A source build needs git, a C compiler and make, and git was not found. Install them with your package manager, then run this again."
 	if [ "$rq_dry_run" = yes ]; then
 		log "would clone the \"$rq_branch\" branch of $rq_repository, build it with its own"
 		log "scripts/with-tools.sh and run the built \"reviewq install\""
@@ -210,21 +210,21 @@ from_source() {
 	"" | *[!0-9]*) ;;
 	*)
 		[ "$rq_free" -ge 4000000 ] ||
-			die "a source build needs about 4 GB free under $rq_cache, and $((rq_free / 1024)) MB is free"
+			die "A source build needs about 4 GB free under $rq_cache, and $((rq_free / 1024)) MB is free."
 		;;
 	esac
 	log "building the \"$rq_branch\" branch from source; this takes several minutes"
 	git clone --quiet --depth 1 --branch "$rq_branch" "$rq_repository" "$rq_work/source" ||
-		die "could not fetch the \"$rq_branch\" branch of $rq_repository"
+		die "Could not fetch the \"$rq_branch\" branch of $rq_repository."
 	[ -f "$rq_work/source/scripts/with-tools.sh" ] ||
-		die "that branch has no scripts/with-tools.sh, so this installer cannot build it"
+		die "That branch has no scripts/with-tools.sh, so this installer cannot build it."
 	rq_jobs=$(getconf _NPROCESSORS_ONLN 2>/dev/null) || rq_jobs=2
 	# The person's own Claude Code, whatever its version, must not decide whether this builds.
 	REVIEWQ_PACKAGE_CLAUDE=skip sh "$rq_work/source/scripts/with-tools.sh" "$rq_work/tools" \
 		make web-install package BUILD_JOBS="$rq_jobs" PACKAGE_OUT="$rq_work/built" ||
-		die "the build failed; nothing was installed"
+		die "The build failed; nothing was installed."
 	set -- "$rq_work"/built/reviewq-*
-	{ [ $# -eq 1 ] && [ -x "$1/bin/reviewq" ]; } || die "the build produced no ReviewQ bundle"
+	{ [ $# -eq 1 ] && [ -x "$1/bin/reviewq" ]; } || die "The build produced no ReviewQ bundle."
 	rq_bundle=$1
 	hand_off
 }
@@ -233,7 +233,7 @@ hand_off() {
 	rq_status=0
 	"$rq_bundle/bin/reviewq" install --from "$rq_bundle" >"$rq_work/install.log" 2>&1 || rq_status=$?
 	cat "$rq_work/install.log" >&2
-	[ "$rq_status" -eq 0 ] || die "\"reviewq install\" failed; fix what it reports above and run this again"
+	[ "$rq_status" -eq 0 ] || die "\"reviewq install\" failed; fix what it reports above and run this again."
 	agents
 	case ":$PATH:" in
 	*":$HOME/.local/bin:"*) log "done. Open the dashboard with: reviewq" ;;
