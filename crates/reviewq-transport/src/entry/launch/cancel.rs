@@ -25,8 +25,9 @@ pub(in crate::entry) async fn cancel(
     let actor = entry.auth.browser_actor(&headers, true)?;
     let (review, submission): (ReviewId, SubmissionId) = (parse(&review)?, parse(&submission)?);
     entry
-        .launches
-        .withdraw(entry.store.as_ref(), &actor, &review, &submission)
+        .core
+        .launch()
+        .cancel(&entry.launch, actor, review.clone(), submission.clone())
         .await?;
     let cancelled = dto::Cancelled {
         review_id: review.clone(),

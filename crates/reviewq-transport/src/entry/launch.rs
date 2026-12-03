@@ -1,35 +1,24 @@
+//! The dashboard's launch routes: the catalogue, the preview, the start, the receipt and the
+//! cancel of a launch still in line.
+
 use std::sync::Arc;
 
 use axum::Json;
 use axum::extract::State;
 use axum::http::HeaderMap;
 use reviewq_core::Error;
-use reviewq_core::actor::Actor;
-use reviewq_core::events::Snapshot;
-use reviewq_core::launch as app;
-use reviewq_core::sessions::identity::HostProvider;
-use reviewq_core::settings::NativeSkill;
-use reviewq_protocol::api::sessions::{HostProviderDto, ObservedInputDto};
-use reviewq_protocol::api::settings::Skill;
-use reviewq_protocol::ids::numbers::Revision;
-use reviewq_protocol::ids::{GitSha, ResourceId, ReviewId, SubmissionId, TranscriptItemId};
-use reviewq_protocol::timestamp::Timestamp;
+use reviewq_core::launch::ReceiptReply;
+use reviewq_protocol::api::launch as dto;
+use reviewq_protocol::ids::{ReviewId, SubmissionId};
 use serde::de::DeserializeOwned;
-use sha2::{Digest, Sha256};
 
 use super::error::{ApiBytes, ApiPath as Path};
 use super::pages::{parse, success};
 use super::{ApiError, Entry};
 
-mod cancel;
-mod prepare;
-pub(super) mod queue;
-
 pub(super) use cancel::cancel;
-use prepare::{Preparer, load};
-use reviewq_protocol::api::launch as dto;
-use reviewq_protocol::ids::TranscriptGeneration;
-use reviewq_utils::fs::AbsolutePath;
+
+mod cancel;
 
 pub(super) async fn catalog(
     State(entry): State<Arc<Entry>>,
@@ -38,44 +27,12 @@ pub(super) async fn catalog(
 ) -> Result<Json<dto::RunCatalogResponse>, ApiError> {
     let actor = entry.auth.browser_actor(&headers, true)?;
     let request: dto::RunCatalogRequest = decode(&bytes)?;
-    let found = load(
-        &entry,
-        actor,
-        parse(request.review_id.as_str())?,
-        provider(request.provider),
-    )
-    .await?;
-    let value = found.value;
-    let result = dto::Catalog {
-        review_id: request.review_id,
-        provider: request.provider,
-        settings_revision: value.settings,
-        checkout: path(&value.checkout.root)?,
-        default_skill: value.default_skill.map(skill).transpose()?,
-        skills: value
-            .skills
-            .into_iter()
-            .map(|option| {
-                Ok::<_, Error>(dto::AvailableSkill {
-                    name: option.skill.name,
-                    path: path(&option.skill.path)?,
-                    description: option.description,
-                })
-            })
-            .collect::<Result<_, _>>()?,
-        models: value
-            .models
-            .into_iter()
-            .map(|value| dto::Model {
-                id: value.id,
-                label: value.label,
-                is_default: value.is_default,
-                default_effort: value.default_effort,
-                efforts: value.efforts,
-            })
-            .collect(),
-    };
-    Ok(Json(success(result, found.cursor)?))
+    let found = entry
+        .core
+        .launch()
+        .catalog(&entry.launch, actor, request)
+        .await?;
+    Ok(Json(success(found.value, found.cursor)?))
 }
 
 pub(super) async fn prepare(
@@ -85,57 +42,12 @@ pub(super) async fn prepare(
 ) -> Result<Json<dto::PreviewResponse>, ApiError> {
     let actor = entry.auth.browser_actor(&headers, true)?;
     let request: dto::PrepareRequest = decode(&bytes)?;
-    let selection = selection(
-        request.invocation,
-        request.context,
-        request.model,
-        request.effort,
-    )?;
-    let prepared = load(
-        &entry,
-        actor,
-        parse(request.review_id.as_str())?,
-        provider(request.provider),
-    )
-    .await?;
-    let input = prepared.value.select(selection)?;
-    Ok(Json(success(preview(input)?, prepared.cursor)?))
-}
-
-pub(super) struct LaunchCommand {
-    pub review: ReviewId,
-    pub provider: HostProvider,
-    pub submission: SubmissionId,
-    pub selection: app::LaunchSelection,
-    pub expected_revision: Option<Revision>,
-    pub expected_sha: Option<GitSha>,
-    pub digest: [u8; 32],
-    pub door: app::LaunchDoor,
-    /// The request's canonical bytes, which `digest` is of, as the line saves them.
-    pub request: String,
-}
-
-/// The launch a dashboard start asks for, read from its body as sent, or as the line saved
-/// it.
-pub(super) fn dashboard_command(bytes: &[u8]) -> Result<LaunchCommand, Error> {
-    let input: dto::StartRequest = decode(bytes)?;
-    let request = serde_json::to_string(&input).map_err(|_| Error::Internal)?;
-    Ok(LaunchCommand {
-        review: parse(input.review_id.as_str())?,
-        provider: provider(input.provider),
-        submission: parse(input.submission_id.as_str())?,
-        selection: selection(
-            Some(input.invocation),
-            input.context,
-            input.model,
-            input.effort,
-        )?,
-        expected_revision: Some(input.expected_settings_revision),
-        expected_sha: Some(parse(input.source_sha.as_str())?),
-        digest: Sha256::digest(&request).into(),
-        door: app::LaunchDoor::Dashboard,
-        request,
-    })
+    let prepared = entry
+        .core
+        .launch()
+        .prepare(&entry.launch, actor, request)
+        .await?;
+    Ok(Json(success(prepared.value, prepared.cursor)?))
 }
 
 pub(super) async fn start(
@@ -144,184 +56,12 @@ pub(super) async fn start(
     ApiBytes(bytes): ApiBytes,
 ) -> Result<Json<dto::ReceiptResponse>, ApiError> {
     let actor = entry.auth.browser_actor(&headers, true)?;
-    let command = dashboard_command(&bytes)?;
-    let (review, submission) = (command.review.clone(), command.submission.clone());
-    // A start answers once its launch is saved in line: the launch runs in the service whether
-    // or not the page waits, and the page follows it by reading its receipt.
-    let stored = match execute(&entry, actor.clone(), command).await? {
-        Started::Saved(stored) => *stored,
-        Started::Lined(entered) if matches!(entered.stage(), app::LaunchStage::Ended(_)) => {
-            ended(&entry, actor, entered)
-                .await
-                .map_err(unsaved_refusal)?
-        }
-        Started::Lined(entered) => {
-            let cause = match entered.stage() {
-                app::LaunchStage::Queued(cause) => cause,
-                _ => None,
-            };
-            return Ok(Json(success(
-                queued(&review, &submission, entered.since_ms(), cause)?,
-                entry.committed()?,
-            )?));
-        }
-    };
-    Ok(Json(success(
-        project_receipt(stored.value)?,
-        stored.cursor,
-    )?))
-}
-
-/// How the dashboard reads a launch that ended unsaved. A review gone from the queue or its
-/// project reads as stale, which a card shows as final, rather than as a launch with no
-/// record, which it would offer to check again.
-fn unsaved_refusal(error: Error) -> Error {
-    match error {
-        Error::NotFound => Error::StaleRevision,
-        error => error,
-    }
-}
-
-/// The receipt of a launch in line and not saved yet: nothing about it is known but when it
-/// entered the line, and what it waits out when a passing failure holds it.
-fn queued(
-    review: &ReviewId,
-    submission: &SubmissionId,
-    since_ms: i64,
-    cause: Option<app::Cause>,
-) -> Result<dto::Receipt, Error> {
-    let since = || Timestamp::from_unix_milliseconds(since_ms).ok_or(Error::Internal);
-    Ok(dto::Receipt {
-        review_id: review.clone(),
-        submission_id: submission.clone(),
-        state: dto::LaunchState::Queued,
-        run_id: None,
-        session_key: None,
-        native_id: None,
-        native_job_id: None,
-        observed_input: None,
-        created_at: since()?,
-        updated_at: since()?,
-        waiting: cause.map(waiting),
-    })
-}
-
-/// What a launch in line waits out, as the receipt names it.
-fn waiting(cause: app::Cause) -> dto::Waiting {
-    match cause {
-        app::Cause::Host(HostProvider::Codex) => dto::Waiting::Codex,
-        app::Cause::Host(HostProvider::Claude) => dto::Waiting::Claude,
-        app::Cause::GitLab => dto::Waiting::Gitlab,
-        app::Cause::ReviewQ => dto::Waiting::Reviewq,
-    }
-}
-
-/// What a start found: the attempt saved before, or the launch in line.
-pub(super) enum Started {
-    Saved(Box<Snapshot<app::LaunchReceipt>>),
-    Lined(app::Entered),
-}
-
-/// Starts the launch `command` describes, unless its submission was saved before or is in
-/// line already, which it then joins. It is saved in line before it waits there. The launch is prepared only once it has a slot, just
-/// before it is claimed, so the MR, checkout and catalogue it is checked against are current
-/// however long it waited, and no more launches read GitLab and the host at once than there
-/// are slots.
-pub(super) async fn execute(
-    entry: &Entry,
-    actor: Actor,
-    command: LaunchCommand,
-) -> Result<Started, Error> {
-    let LaunchCommand {
-        review,
-        provider,
-        submission,
-        selection,
-        expected_revision,
-        expected_sha,
-        digest,
-        door,
-        request,
-    } = command;
-    if let Some(found) = entry
-        .store
-        .launch_receipt(
-            actor.clone(),
-            Some(review.clone()),
-            submission.clone(),
-            Some(digest),
-        )
-        .await?
-    {
-        return Ok(Started::Saved(Box::new(
-            reconcile(entry, actor, found).await?,
-        )));
-    }
-    if !entry.sends_allowed {
-        return Err(Error::Forbidden);
-    }
-    let host = entry.launchers.select(provider)?;
-    let preparer = Arc::new(Preparer::new(entry));
-    let (reader, lined) = (actor.clone(), review.clone());
-    // Prepared afresh for each try the line makes, so a later one checks the MR as it is then.
-    let prepare = move || {
-        let (preparer, reader, review) = (preparer.clone(), reader.clone(), review.clone());
-        let (selection, expected_sha) = (selection.clone(), expected_sha.clone());
-        async move {
-            let prepared = preparer.load(reader, review, provider).await?;
-            let refused = |error| app::Blocked {
-                error,
-                on: app::Cause::ReviewQ,
-            };
-            let input = prepared.value.select(selection).map_err(refused)?;
-            if expected_revision.is_some_and(|revision| revision != input.settings)
-                || expected_sha
-                    .as_ref()
-                    .is_some_and(|sha| &input.source.head_sha != sha)
-            {
-                return Err(refused(Error::StaleRevision));
-            }
-            Ok(input)
-        }
-    };
-    let request = app::LaunchRequest {
-        review: lined,
-        submission,
-        digest,
-        door,
-        request,
-    };
-    let entered = entry
-        .launches
-        .enter(entry.store.clone(), host, provider, actor, request, prepare)
+    let reply = entry
+        .core
+        .launch()
+        .start(&entry.launch, actor, &bytes)
         .await?;
-    Ok(Started::Lined(entered))
-}
-
-/// The receipt of the launch `entered` once it ended, or `None` once it is back in line after
-/// it held a slot, or withdrawn.
-pub(super) async fn settled(
-    entry: &Entry,
-    actor: Actor,
-    entered: app::Entered,
-) -> Option<Result<Snapshot<app::LaunchReceipt>, Error>> {
-    Some(match entered.settled().await? {
-        Ok(app::LaunchStart::Existing(found)) => reconcile(entry, actor, found).await,
-        Ok(app::LaunchStart::Finished(receipt)) => Ok(receipt),
-        Err(error) => Err(error),
-    })
-}
-
-/// The receipt of the launch `entered` once it ended, however long it waits for its slot.
-pub(super) async fn ended(
-    entry: &Entry,
-    actor: Actor,
-    entered: app::Entered,
-) -> Result<Snapshot<app::LaunchReceipt>, Error> {
-    match entered.ended().await? {
-        app::LaunchStart::Existing(found) => reconcile(entry, actor, found).await,
-        app::LaunchStart::Finished(receipt) => Ok(receipt),
-    }
+    answer(&entry, reply)
 }
 
 pub(super) async fn receipt(
@@ -331,306 +71,20 @@ pub(super) async fn receipt(
 ) -> Result<Json<dto::ReceiptResponse>, ApiError> {
     let actor = entry.auth.browser_actor(&headers, false)?;
     let (review, submission): (ReviewId, SubmissionId) = (parse(&review)?, parse(&submission)?);
-    let stored = match queue::find(&entry, actor, &review, &submission).await? {
-        queue::Found::Saved(stored) => *stored,
-        queue::Found::Unsaved(
-            unsaved @ (queue::Unsaved::Queued(..) | queue::Unsaved::Starting(_)),
-        ) => {
-            let (since_ms, cause) = match unsaved {
-                queue::Unsaved::Queued(since_ms, cause) => (since_ms, cause),
-                queue::Unsaved::Starting(since_ms) => (since_ms, None),
-                _ => return Err(Error::Internal.into()),
-            };
-            return Ok(Json(success(
-                queued(&review, &submission, since_ms, cause)?,
-                entry.committed()?,
-            )?));
-        }
-        queue::Found::Unsaved(queue::Unsaved::Refused(error)) => {
-            return Err(unsaved_refusal(error).into());
-        }
-        queue::Found::Unsaved(queue::Unsaved::Unknown) => return Err(Error::NotFound.into()),
-    };
-    Ok(Json(success(
-        project_receipt(stored.value)?,
-        stored.cursor,
-    )?))
-}
-
-pub(super) fn project_receipt(receipt: app::LaunchReceipt) -> Result<dto::Receipt, Error> {
-    Ok(dto::Receipt {
-        review_id: receipt.review.clone(),
-        submission_id: receipt.submission.clone(),
-        state: receipt.state,
-        run_id: receipt.run,
-        session_key: receipt.session,
-        native_id: receipt
-            .native
-            .map(|native| ResourceId::new(native.as_str()).map_err(|_| Error::Internal))
-            .transpose()?,
-        native_job_id: receipt
-            .job
-            .map(|id| ResourceId::new(&id).map_err(|_| Error::Internal))
-            .transpose()?,
-        observed_input: receipt
-            .observed_input
-            .map(|input| {
-                Ok::<_, Error>(ObservedInputDto {
-                    turn_id: input.turn_id.clone(),
-                    entry_id: TranscriptItemId::new(input.entry_id.as_str())
-                        .map_err(|_| Error::Internal)?,
-                })
-            })
-            .transpose()?,
-        created_at: Timestamp::from_unix_milliseconds(receipt.created_at_ms)
-            .ok_or(Error::Internal)?,
-        updated_at: Timestamp::from_unix_milliseconds(receipt.updated_at_ms)
-            .ok_or(Error::Internal)?,
-        waiting: None,
-    })
-}
-
-/// The saved attempt `receipt`, with what the host can prove of an uncertain one recorded. A
-/// store or host that cannot answer now leaves the attempt as it was saved, so a reply about
-/// a saved attempt is never an error, and `busy` from a start always means nothing was saved.
-pub(super) async fn reconcile(
-    entry: &Entry,
-    actor: Actor,
-    receipt: Snapshot<app::LaunchReceipt>,
-) -> Result<Snapshot<app::LaunchReceipt>, Error> {
-    Ok(prove(entry, actor, receipt.clone())
-        .await
-        .unwrap_or(receipt))
-}
-
-async fn prove(
-    entry: &Entry,
-    actor: Actor,
-    receipt: Snapshot<app::LaunchReceipt>,
-) -> Result<Snapshot<app::LaunchReceipt>, Error> {
-    let value = &receipt.value;
-    if value.state != dto::LaunchState::Uncertain {
-        return Ok(receipt);
-    }
-    if value.provider == HostProvider::Claude {
-        let Some(locator) = value.claude.clone() else {
-            return Ok(receipt);
-        };
-        let Ok(host) = entry.launchers.select(value.provider) else {
-            return Ok(receipt);
-        };
-        let Some(_slot) = entry.launches.try_slot() else {
-            return Ok(receipt);
-        };
-        let Ok(Some((proof, job))) = host.reconcile_job(locator, value.created_at_ms).await else {
-            return Ok(receipt);
-        };
-        return match entry
-            .store
-            .confirm_claude_launch(
-                actor,
-                value.review.clone(),
-                value.submission.clone(),
-                proof,
-                job,
-            )
-            .await
-        {
-            Err(Error::Conflict) => Ok(receipt),
-            result => result,
-        };
-    }
-    // A Codex review's first turn is sent only once its run is registered, and the run is let
-    // go only when the attempt ends rejected, so an attempt without one never reached Codex.
-    if value.run.is_none() {
-        return entry
-            .store
-            .finish_launch(value.id.clone(), app::NativeLaunchResult::NeverStarted)
-            .await;
-    }
-    if value.observed_input.is_some() {
-        return entry
-            .store
-            .finish_launch(value.id.clone(), app::NativeLaunchResult::Confirmed)
-            .await;
-    }
-    let Ok(host) = entry.launchers.select(value.provider) else {
-        return Ok(receipt);
-    };
-    let selected = entry
+    let reply = entry
         .core
-        .queue()
-        .resolve_selection(actor.clone(), value.review.clone(), value.run.clone())
-        .await?
-        .value;
-    let Some(target) = selected.lead().filter(|target| {
-        Some(target.session_key()) == value.session.as_ref()
-            && Some(target.binding().identity().native_id()) == value.native.as_ref()
-    }) else {
-        return Ok(receipt);
-    };
-    let input = match entry
-        .never_started
-        .read(host.as_ref(), target.clone(), value.id.clone())
-        .await
-    {
-        Ok(app::LaunchReadback::Started(input)) => input,
-        // Two reads `LONG` apart showed the review never started, so the attempt ends
-        // rejected and the review can be launched again. After the first, it stays uncertain.
-        Ok(app::LaunchReadback::NeverStarted) => {
-            return entry
-                .store
-                .finish_launch(value.id.clone(), app::NativeLaunchResult::NeverStarted)
-                .await;
-        }
-        Ok(app::LaunchReadback::Unknown) | Err(_) => return Ok(receipt),
-    };
-    let current = entry
-        .store
-        .launch_receipt(
-            actor,
-            Some(value.review.clone()),
-            value.submission.clone(),
-            None,
-        )
-        .await?
-        .ok_or(Error::NotFound)?;
-    if current.value.state != dto::LaunchState::Uncertain {
-        return Ok(current);
-    }
-    entry
-        .store
-        .record_launch_input(value.id.clone(), input)
+        .launch()
+        .receipt(&entry.launch, actor, review, submission)
         .await?;
-    entry
-        .store
-        .finish_launch(value.id.clone(), app::NativeLaunchResult::Confirmed)
-        .await
+    answer(&entry, reply)
 }
 
-pub(super) fn selection(
-    invocation: Option<dto::Invocation>,
-    context: Option<String>,
-    model: Option<String>,
-    effort: Option<String>,
-) -> Result<app::LaunchSelection, Error> {
-    let invocation = match invocation {
-        Some(dto::Invocation::Custom { prompt }) => Some(app::InvocationDraft::Custom { prompt }),
-        Some(dto::Invocation::Skill { name, path, args }) => Some(app::InvocationDraft::Skill {
-            name,
-            args,
-            path: path
-                .map(|value| {
-                    if value.len() > 4096 || value.contains('\0') {
-                        return Err(Error::InvalidRequest);
-                    }
-                    AbsolutePath::from_canonical(value.into()).map_err(|_| Error::InvalidRequest)
-                })
-                .transpose()?,
-        }),
-        None => None,
-    };
-    Ok(app::LaunchSelection {
-        invocation,
-        context,
-        model,
-        effort,
-    })
-}
-
-fn preview(input: app::LaunchInput) -> Result<dto::Preview, Error> {
-    let prompt = input.prompt();
-    let invocation = project_invocation(input.invocation)?;
-    Ok(dto::Preview {
-        review_id: input.review.clone(),
-        provider: match input.provider {
-            HostProvider::Codex => HostProviderDto::Codex,
-            HostProvider::Claude => HostProviderDto::Claude,
-        },
-        settings_revision: input.settings,
-        source_sha: input.source.head_sha.clone(),
-        checkout: path(&input.checkout.root)?,
-        invocation,
-        context: input.context,
-        model: input.model,
-        effort: input.effort,
-        prompt,
-    })
-}
-
-pub(super) fn project_request_evidence(
-    value: app::RequestEvidence,
-) -> Result<dto::RequestEvidence, Error> {
-    let input = value
-        .input
-        .map(|input| {
-            Ok::<_, Error>(dto::RequestInput {
-                slot: match input.slot {
-                    app::RequestInputSlot::ReviewRequest => dto::RequestInputSlot::ReviewRequest,
-                    app::RequestInputSlot::SkillArguments => dto::RequestInputSlot::SkillArguments,
-                },
-                turn_id: input.turn.clone(),
-                entry_id: reviewq_protocol::ids::TranscriptItemId::new(input.entry.as_str())
-                    .map_err(|_| Error::Internal)?,
-                generation: TranscriptGeneration::new(&input.generation)
-                    .map_err(|_| Error::Internal)?,
-            })
-        })
-        .transpose()?;
-    Ok(dto::RequestEvidence {
-        requested_model: value.requested_model,
-        requested_effort: value.requested_effort,
-        skill_name: value.skill_name,
-        input,
-    })
-}
-
-pub(super) fn project_run_launch(
-    value: app::LaunchDetails,
-) -> Result<dto::RunLaunchDetails, Error> {
-    Ok(dto::RunLaunchDetails {
-        source_sha: value.source.clone(),
-        state: value.state,
-        invocation: project_invocation(value.invocation)?,
-        context: value.context,
-        requested_model: value.requested_model,
-        requested_effort: value.requested_effort,
-        observed_model: value.observed_model,
-        observed_effort: value.observed_effort,
-    })
-}
-
-fn project_invocation(value: app::Invocation) -> Result<dto::Invocation, Error> {
-    Ok(match value {
-        app::Invocation::Custom { prompt } => dto::Invocation::Custom { prompt },
-        app::Invocation::Skill { skill, args } => dto::Invocation::Skill {
-            name: skill.name,
-            path: Some(path(&skill.path)?),
-            args,
-        },
-    })
-}
-
-fn skill(value: NativeSkill) -> Result<Skill, Error> {
-    Ok(Skill {
-        name: value.name,
-        path: path(&value.path)?,
-    })
-}
-
-fn path(value: &AbsolutePath) -> Result<String, Error> {
-    value
-        .as_path()
-        .to_str()
-        .map(str::to_owned)
-        .ok_or(Error::Internal)
-}
-
-pub(super) fn provider(value: HostProviderDto) -> HostProvider {
-    match value {
-        HostProviderDto::Codex => HostProvider::Codex,
-        HostProviderDto::Claude => HostProvider::Claude,
-    }
+/// A receipt with the cursor it was read at, or, for a launch in line, the journal's.
+fn answer(entry: &Entry, reply: ReceiptReply) -> Result<Json<dto::ReceiptResponse>, ApiError> {
+    Ok(Json(match reply {
+        ReceiptReply::Saved(saved) => success(saved.value, saved.cursor)?,
+        ReceiptReply::Unsaved(receipt) => success(receipt, entry.committed()?)?,
+    }))
 }
 
 fn decode<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, Error> {

@@ -160,11 +160,11 @@ fn pass_hold_and_start_follow_lead_activity() {
             .write(|tx| {
                 tx.execute(
                     "INSERT INTO launch_attempts(id,actor,submission_id,review_id,request_digest,
-                       settings_revision,source_sha,provider,checkout,common_dir,invocation,profile,
-                       native_id,run_id,session_key,state,created_at_ms,updated_at_ms)
-                     VALUES('launch',zeroblob(32),'launch','review',zeroblob(32),0,?1,'claude',
+                       settings_revision,source_sha,provider,needs_turn,checkout,common_dir,invocation,
+                       agent_home,agent_id,run_id,state,created_at_ms,updated_at_ms)
+                     VALUES('launch',zeroblob(32),'launch','review',zeroblob(32),0,?1,'claude',0,
                        CAST('/work' AS BLOB),CAST('/work' AS BLOB),'{}',CAST('/claude' AS BLOB),'lead',
-                       'run','claude:lead','confirmed',0,0)",
+                       'run','confirmed',0,0)",
                     [SHA],
                 )?;
                 crate::reports::passes::open_for_launch(tx, "launch", 0)

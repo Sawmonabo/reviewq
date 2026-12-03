@@ -1,16 +1,23 @@
-//! When a conversation that shows no turn proves an uncertain launch never started.
+//! Checking an uncertain launch against what its host's own record shows, and when a
+//! conversation that shows no turn proves it never started.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
 
+use reviewq_protocol::api::launch::LaunchState;
 use reviewq_protocol::ids::DeliveryId;
 use reviewq_protocol::tools::deadlines::LONG;
 use tokio::time::Instant;
 
-use super::{LaunchReadback, NativeLauncher};
-use crate::Error;
+use super::attempts::LaunchReceipt;
+use super::progress::{LaunchReadback, NativeLaunchResult};
+use super::queue::LaunchStore;
+use super::{NativeLauncher, State};
+use crate::actor::Actor;
+use crate::events::Snapshot;
 use crate::sessions::ObservedInput;
-use crate::sessions::identity::LeadTarget;
+use crate::sessions::identity::{HostProvider, LeadTarget};
+use crate::{Core, Error};
 
 /// When each uncertain attempt's conversation was first read as never started, on the
 /// process's monotonic clock. A first turn written just before the attempt became uncertain
@@ -19,7 +26,7 @@ use crate::sessions::identity::LeadTarget;
 /// from sleep) would make the wait pass at once. The memory is bounded and lost on restart;
 /// losing a note only costs another pair of reads.
 #[derive(Default)]
-pub struct NeverStartedReads(Mutex<HashMap<DeliveryId, Instant>>);
+pub(super) struct NeverStartedReads(Mutex<HashMap<DeliveryId, Instant>>);
 
 impl NeverStartedReads {
     const LIMIT: usize = 1024;
@@ -28,7 +35,7 @@ impl NeverStartedReads {
     /// `NeverStarted` only for a read made `LONG` or more after an earlier read that
     /// also showed it; until then `Unknown`. A read that shows the turn forgets the earlier
     /// note, so a turn seen in between always confirms the launch.
-    pub async fn read(
+    pub(super) async fn read(
         &self,
         host: &dyn NativeLauncher,
         target: LeadTarget,
@@ -59,6 +66,115 @@ impl NeverStartedReads {
             LaunchReadback::Unknown => LaunchReadback::Unknown,
         })
     }
+}
+
+/// The saved attempt `receipt`, with what the host can prove of an uncertain one recorded. A
+/// store or host that cannot answer now leaves the attempt as it was saved, so a reply about
+/// a saved attempt is never an error, and `busy` from a start always means nothing was saved.
+pub(super) async fn check_uncertain(
+    core: &Core,
+    state: &State,
+    actor: Actor,
+    receipt: Snapshot<LaunchReceipt>,
+) -> Result<Snapshot<LaunchReceipt>, Error> {
+    Ok(prove(core, state, actor, receipt.clone())
+        .await
+        .unwrap_or(receipt))
+}
+
+async fn prove(
+    core: &Core,
+    state: &State,
+    actor: Actor,
+    receipt: Snapshot<LaunchReceipt>,
+) -> Result<Snapshot<LaunchReceipt>, Error> {
+    let value = &receipt.value;
+    if value.state != LaunchState::Uncertain {
+        return Ok(receipt);
+    }
+    if value.provider == HostProvider::Claude {
+        let Some(locator) = value.claude.clone() else {
+            return Ok(receipt);
+        };
+        let Ok(host) = state.launchers.select(value.provider) else {
+            return Ok(receipt);
+        };
+        let Some(_slot) = state.queue.try_slot() else {
+            return Ok(receipt);
+        };
+        let Ok(Some((proof, job))) = host.reconcile_job(locator, value.created_at_ms).await else {
+            return Ok(receipt);
+        };
+        return match core
+            .confirm_claude_launch(
+                actor,
+                value.review.clone(),
+                value.submission.clone(),
+                proof,
+                job,
+            )
+            .await
+        {
+            Err(Error::Conflict) => Ok(receipt),
+            result => result,
+        };
+    }
+    // A Codex review's first turn is sent only once its run is registered, and the run is let
+    // go only when the attempt ends rejected, so an attempt without one never reached Codex.
+    if value.run.is_none() {
+        return core
+            .finish_launch(value.id.clone(), NativeLaunchResult::NeverStarted)
+            .await;
+    }
+    if value.observed_input.is_some() {
+        return core
+            .finish_launch(value.id.clone(), NativeLaunchResult::Confirmed)
+            .await;
+    }
+    let Ok(host) = state.launchers.select(value.provider) else {
+        return Ok(receipt);
+    };
+    let selected = core
+        .queue()
+        .resolve_selection(actor.clone(), value.review.clone(), value.run.clone())
+        .await?
+        .value;
+    let Some(target) = selected.lead().filter(|target| {
+        Some(target.session_key()) == value.session.as_ref()
+            && Some(target.binding().identity().native_id()) == value.native.as_ref()
+    }) else {
+        return Ok(receipt);
+    };
+    let input = match state
+        .never_started
+        .read(host.as_ref(), target.clone(), value.id.clone())
+        .await
+    {
+        Ok(LaunchReadback::Started(input)) => input,
+        // Two reads `LONG` apart showed the review never started, so the attempt ends
+        // rejected and the review can be launched again. After the first, it stays uncertain.
+        Ok(LaunchReadback::NeverStarted) => {
+            return core
+                .finish_launch(value.id.clone(), NativeLaunchResult::NeverStarted)
+                .await;
+        }
+        Ok(LaunchReadback::Unknown) | Err(_) => return Ok(receipt),
+    };
+    let current = core
+        .launch_receipt(
+            actor,
+            Some(value.review.clone()),
+            value.submission.clone(),
+            None,
+        )
+        .await?
+        .ok_or(Error::NotFound)?;
+    if current.value.state != LaunchState::Uncertain {
+        return Ok(current);
+    }
+    core.record_launch_input(value.id.clone(), input).await?;
+    core.finish_launch(value.id.clone(), NativeLaunchResult::Confirmed)
+        .await
 }
 
 #[cfg(test)]
@@ -97,7 +213,7 @@ mod tests {
         }
     }
 
-    impl super::NativeLauncher for Host {
+    impl crate::launch::NativeLauncher for Host {
         fn reconcile(
             &self,
             _: LeadTarget,

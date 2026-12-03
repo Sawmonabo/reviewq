@@ -38,7 +38,6 @@ mod lookups;
 pub(super) mod manage;
 mod operations;
 mod workflow;
-pub(super) use workflow::agent_command;
 
 /// Largest MCP request body. It is set well above the largest ledger tool input, so a call whose
 /// input is too large still reaches the ledger validator and gets its field error. rmcp answers

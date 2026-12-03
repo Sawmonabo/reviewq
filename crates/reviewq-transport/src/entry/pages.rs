@@ -208,11 +208,11 @@ pub(super) async fn read_run(
         sessions: Page::new(sessions, next).ok_or(Error::Internal)?,
         request_evidence: value
             .request_evidence
-            .map(super::launch::project_request_evidence)
+            .map(reviewq_core::launch::project_request_evidence)
             .transpose()?,
         launch: value
             .launch
-            .map(super::launch::project_run_launch)
+            .map(reviewq_core::launch::project_run_launch)
             .transpose()?,
     };
     success(data, cursor)

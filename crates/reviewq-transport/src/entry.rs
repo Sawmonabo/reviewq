@@ -12,7 +12,7 @@ use reviewq_agents::Dispatcher;
 use reviewq_agents::providers::codex::transcript::questions::CodexQuestionReads;
 use reviewq_core::actor::Actor;
 use reviewq_core::events::EventLog;
-use reviewq_core::launch::{LaunchStore, NativeLaunchers, NativeModels};
+use reviewq_core::launch::{NativeLaunchers, NativeModels};
 use reviewq_core::providers::agents::provider::{AgentInterrupts, AgentSessions};
 use reviewq_core::providers::agents::services::{
     Polling, Presence, QuestionCallbacks, SessionCallbacks,
@@ -77,7 +77,6 @@ pub trait Store:
     + QuestionCallbacks
     + reviewq_core::sessions::QuestionStore
     + MessageHistoryStore
-    + LaunchStore
     + reviewq_core::sessions::recovery::RecoveryStore
 {
 }
@@ -90,7 +89,6 @@ impl<
         + QuestionCallbacks
         + reviewq_core::sessions::QuestionStore
         + MessageHistoryStore
-        + LaunchStore
         + reviewq_core::sessions::recovery::RecoveryStore,
 > Store for S
 {
@@ -107,12 +105,8 @@ pub(super) struct Entry {
     core: Core,
     source: Arc<reviewq_core::settings::State>,
     skills: NativeSkills,
-    models: NativeModels,
-    launchers: NativeLaunchers,
-    /// The launches waiting for, or holding, a slot.
-    launches: reviewq_core::launch::LaunchLine,
-    /// The first "never started" read of each uncertain launch, for the two-read rule.
-    never_started: reviewq_core::launch::NeverStartedReads,
+    /// The line of launches and what a launch reads from and starts on.
+    launch: reviewq_core::launch::State,
     refresh_wakeup: Notify,
     host: Option<Arc<dyn NativeHost>>,
     claude: Option<Arc<dyn ClaudeCompanion>>,
@@ -216,17 +210,20 @@ pub fn router(
     let entry = Arc::new(Entry {
         store,
         core: runtime.core,
-        source,
-        skills: runtime.skills,
-        models: runtime.models,
-        launchers: runtime.launchers,
-        // A line whose slots allow no launch refuses one at once instead of holding it for a
-        // slot that never frees.
-        launches: reviewq_core::launch::LaunchLine::new(
+        launch: reviewq_core::launch::State::new(
             runtime.launches_allowed,
             runtime.shutdown.clone(),
+            runtime.launchers,
+            runtime.models,
+            NativeSkills {
+                codex: runtime.skills.codex.clone(),
+                claude: runtime.skills.claude.clone(),
+            },
+            source.clone(),
+            runtime.sends_allowed,
         ),
-        never_started: reviewq_core::launch::NeverStartedReads::default(),
+        source,
+        skills: runtime.skills,
         refresh_wakeup: Notify::new(),
         host,
         claude: runtime.claude,
@@ -251,7 +248,7 @@ pub fn router(
         dispatcher: Dispatcher::default(),
     });
     let web = runtime.web;
-    tokio::spawn(launch::queue::resume_saved(
+    tokio::spawn(resume_saved_launches(
         entry.clone(),
         runtime.startup.clone(),
     ));
@@ -468,6 +465,18 @@ async fn poll_source(
             _ = queue.refresh(&entry.source) => {},
         }
     }
+}
+
+/// Once the service is operational, enters again the launches a restart found saved in line.
+async fn resume_saved_launches(entry: Arc<Entry>, mut startup: watch::Receiver<StartupState>) {
+    if startup
+        .wait_for(|state| *state == StartupState::Operational)
+        .await
+        .is_err()
+    {
+        return;
+    }
+    entry.core.launch().resume_saved(&entry.launch).await;
 }
 
 /// Waits while `pause` reports a wait GitLab or Jira asked for, so a rate-limited service is

@@ -1,3 +1,6 @@
+//! Launch attempts (`launch_attempts`): admitting one, what the agent reports while it starts
+//! it, how it ends, and the restart that settles the ones a stop left open.
+
 use std::os::unix::ffi::OsStrExt;
 
 use futures_util::future::BoxFuture;
@@ -5,56 +8,58 @@ use reviewq_protocol::api::launch::LaunchState;
 use reviewq_protocol::api::queue::MergeRequestState;
 use reviewq_protocol::events::ResourceKey;
 use reviewq_protocol::ids::numbers::Revision;
-use reviewq_protocol::ids::{AgentSessionId, DeliveryId, ReviewId, RunId, SubmissionId};
+use reviewq_protocol::ids::{
+    AgentSessionId, DeliveryId, ReviewId, RunId, SessionKey, SubmissionId,
+};
 use reviewq_store::WriteTransaction;
 use reviewq_utils::clock::unix_millis;
 use reviewq_utils::fs::AbsolutePath;
-use rusqlite::{Connection, OptionalExtension, Row, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use super::queue::LaunchStore;
+use super::queue::pending::{
+    self, ACTORS, LaunchRecord, LaunchRequest, QueuedCancel, QueuedLaunch,
+};
+use super::receipts::{authorize, previous, receipt_by_id};
+use super::{Invocation, LaunchInput, NativeLaunchResult};
 use crate::Core;
 use crate::Error;
-use crate::actor::{Actor, ActorScope};
-use crate::events::Snapshot;
-use crate::events::snapshot;
-use crate::launch::{
-    ClaudeLaunchLocator, Invocation, LaunchClaim, LaunchDetails, LaunchInput, LaunchReceipt,
-    LaunchRecord, LaunchRequest, LaunchStore, NativeLaunchResult, ObservedLaunchSettings,
-    QueuedCancel, QueuedLaunch,
-};
+use crate::actor::Actor;
+use crate::events::{Snapshot, snapshot};
 use crate::providers::agents::provider::SessionProof;
-use crate::rows::{parse, parsed, path, text};
+use crate::rows::parse;
 use crate::sessions::identity::{HostProvider, LeadTarget};
-use crate::sessions::{ObservedInput, RegisterLead};
+use crate::sessions::{ClaudeContext, ObservedInput, RegisterLead};
 use crate::settings;
 
-mod queue;
+/// An attempt that never reached the host: a Codex review's first turn is sent only once its
+/// run is registered, and a Claude job starts only once its locator is saved.
+const NEVER_REACHED: &str = "state='pending' AND agent_turn_id IS NULL
+                    AND run_id IS NULL AND agent_locator IS NULL";
 
-const RECEIPT: &str =
-    "review_id, submission_id, state, run_id, session_key, native_id, created_at_ms, updated_at_ms,
-     id, provider, native_job_id, native_turn_id, native_entry_id, profile, checkout,
-     CASE WHEN provider='claude' THEN json_extract(invocation,'$.claude') END AS claude_locator";
+/// An attempt whose launch is still saved in line.
+const QUEUED: &str = "EXISTS (SELECT 1 FROM launch_queue q
+                    WHERE q.actor=launch_attempts.actor AND q.submission_id=launch_attempts.submission_id)";
 
 #[derive(Deserialize, Serialize)]
-struct StoredSelection {
+pub(super) struct StoredSelection {
     #[serde(flatten)]
-    invocation: StoredInvocation,
-    context: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    claude: Option<StoredClaudeLocator>,
+    pub(super) invocation: StoredInvocation,
+    pub(super) context: Option<String>,
 }
 
 #[derive(Deserialize, Serialize)]
-struct StoredClaudeLocator {
-    profile: Vec<u8>,
-    name: String,
-    job: Option<String>,
+pub(super) struct StoredClaudeLocator {
+    pub(super) agent_home: Vec<u8>,
+    pub(super) name: String,
+    pub(super) job: Option<String>,
 }
 
 #[derive(Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
-enum StoredInvocation {
+pub(super) enum StoredInvocation {
     Custom {
         prompt: String,
     },
@@ -63,6 +68,48 @@ enum StoredInvocation {
         path: std::path::PathBuf,
         args: Option<String>,
     },
+}
+
+#[derive(Clone)]
+pub struct LaunchReceipt {
+    pub id: DeliveryId,
+    pub review: ReviewId,
+    pub submission: SubmissionId,
+    pub state: LaunchState,
+    pub run: Option<RunId>,
+    pub session: Option<SessionKey>,
+    pub native: Option<AgentSessionId>,
+    pub job: Option<String>,
+    pub claude: Option<ClaudeLaunchLocator>,
+    pub observed_input: Option<ObservedInput>,
+    pub provider: HostProvider,
+    pub created_at_ms: i64,
+    pub updated_at_ms: i64,
+}
+
+/// Private launch correlation recorded before starting the native job.
+#[derive(Clone)]
+pub struct ClaudeLaunchLocator {
+    pub profile: AbsolutePath,
+    pub checkout: AbsolutePath,
+    pub name: Option<String>,
+    pub native: Option<AgentSessionId>,
+    pub job: Option<String>,
+}
+
+pub(super) enum LaunchClaim {
+    Existing(Box<Snapshot<LaunchReceipt>>),
+    Admitted { id: DeliveryId, created_at_ms: i64 },
+}
+
+pub struct ObservedLaunchSettings {
+    pub model: String,
+    pub effort: Option<String>,
+}
+
+struct Bound {
+    review: ReviewId,
+    settings: Revision,
 }
 
 impl LaunchStore for Core {
@@ -97,7 +144,7 @@ impl LaunchStore for Core {
                         return Ok(LaunchClaim::Existing(Box::new(found)));
                     }
                     // One cancelled while it waited never starts, even when it got its slot first.
-                    if queue::cancelled(db, &actor, &submission)? {
+                    if pending::cancelled(db, &actor, &submission)? {
                         return Err(Error::Conflict);
                     }
                     let identity = crate::queue::identity(db, &input.review)?;
@@ -127,9 +174,9 @@ impl LaunchStore for Core {
                     let created_at_ms = unix_millis().ok_or(Error::Internal)?;
                     db.execute(
                     "INSERT INTO launch_attempts(id,actor,submission_id,review_id,request_digest,
-                        settings_revision,source_sha,provider,checkout,common_dir,requested_model,
-                        requested_effort,invocation,state,created_at_ms,updated_at_ms)
-                     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,'pending',?14,?14)",
+                        settings_revision,source_sha,provider,needs_turn,checkout,common_dir,
+                        requested_model,requested_effort,invocation,state,created_at_ms,updated_at_ms)
+                     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?15,?9,?10,?11,?12,?13,'pending',?14,?14)",
                     params![
                         id.to_string(),
                         actor.key().as_slice(),
@@ -145,6 +192,7 @@ impl LaunchStore for Core {
                         input.effort,
                         invocation(&input)?,
                         created_at_ms,
+                        needs_turn(input.provider),
                     ],
                 )?;
                     check(db, &actor, &id)?;
@@ -177,7 +225,7 @@ impl LaunchStore for Core {
             }
             let before_spawn = job.is_none();
             let locator = serde_json::to_string(&StoredClaudeLocator {
-                profile: bytes(&profile).to_vec(),
+                agent_home: bytes(&profile).to_vec(),
                 name,
                 job,
             })
@@ -190,18 +238,18 @@ impl LaunchStore for Core {
                     if before_spawn {
                         check(tx, &actor, &id)?;
                     }
-                    // Keep the private CLI parameters with the existing immutable request.
-                    // The native identity columns remain empty until roster readback.
+                    // Keep the private CLI parameters beside the existing immutable request.
+                    // The agent identity columns remain empty until roster readback.
                     let changed = tx.execute(
-                    "UPDATE launch_attempts SET invocation=json_set(invocation,'$.claude',json(?3))
+                        "UPDATE launch_attempts SET agent_locator=json(?3)
                      WHERE id=?1 AND actor=?2 AND provider='claude' AND state='pending'
-                       AND (json_extract(invocation,'$.claude') IS NULL OR (
-                         json_extract(invocation,'$.claude.profile')=json_extract(?3,'$.profile')
-                         AND json_extract(invocation,'$.claude.name')=json_extract(?3,'$.name')
-                         AND (json_extract(invocation,'$.claude.job') IS NULL OR
-                           json_extract(invocation,'$.claude.job')=json_extract(?3,'$.job'))))",
-                    params![id.as_str(), actor.key().as_slice(), locator],
-                )?;
+                       AND (agent_locator IS NULL OR (
+                         json_extract(agent_locator,'$.agent_home')=json_extract(?3,'$.agent_home')
+                         AND json_extract(agent_locator,'$.name')=json_extract(?3,'$.name')
+                         AND (json_extract(agent_locator,'$.job') IS NULL OR
+                           json_extract(agent_locator,'$.job')=json_extract(?3,'$.job'))))",
+                        params![id.as_str(), actor.key().as_slice(), locator],
+                    )?;
                     if changed != 1 {
                         return Err(Error::Conflict);
                     }
@@ -228,13 +276,13 @@ impl LaunchStore for Core {
             self.store().write(move |tx| {
                 let native = binding.identity();
                 let recorded = tx.execute(
-                    "UPDATE launch_attempts SET profile=?2,native_id=?3,
+                    "UPDATE launch_attempts SET agent_home=?2,agent_id=?3,
                        observed_model=coalesce(?4,observed_model),observed_effort=coalesce(?5,observed_effort),
-                       native_job_id=coalesce(?10,native_job_id),
+                       agent_job_id=coalesce(?10,agent_job_id),
                        updated_at_ms=max(updated_at_ms,?6)
                      WHERE id=?1 AND state='pending' AND actor=?7 AND provider=?8 AND checkout=?9
-                       AND (native_id IS NULL OR (native_id=?3 AND profile=?2))
-                       AND (?10 IS NULL OR native_job_id IS NULL OR native_job_id=?10)",
+                       AND (agent_id IS NULL OR (agent_id=?3 AND agent_home=?2))
+                       AND (?10 IS NULL OR agent_job_id IS NULL OR agent_job_id=?10)",
                     params![
                         id.as_str(), bytes(native.profile()), native.native_id().as_str(),
                         settings.as_ref().map(|settings| &settings.model),
@@ -263,10 +311,10 @@ impl LaunchStore for Core {
         Box::pin(async move {
             self.store().write(move |tx| {
                 let affected = tx.execute(
-                    "UPDATE launch_attempts SET native_turn_id=?2,native_entry_id=?3,updated_at_ms=max(updated_at_ms,?4)
-                     WHERE id=?1 AND provider='codex' AND run_id IS NOT NULL
-                       AND state IN ('pending','uncertain') AND (native_turn_id IS NULL OR
-                         (native_turn_id=?2 AND native_entry_id=?3))",
+                    "UPDATE launch_attempts SET agent_turn_id=?2,agent_input_id=?3,updated_at_ms=max(updated_at_ms,?4)
+                     WHERE id=?1 AND needs_turn=1 AND run_id IS NOT NULL
+                       AND state IN ('pending','uncertain') AND (agent_turn_id IS NULL OR
+                         (agent_turn_id=?2 AND agent_input_id=?3))",
                     params![id.to_string(),input.turn_id.as_str(),input.entry_id.as_str(),unix_millis().ok_or(Error::Internal)?],
                 )?;
                 if affected != 1 { return Err(Error::Conflict); }
@@ -322,7 +370,7 @@ impl LaunchStore for Core {
                     return Ok(Snapshot { cursor: stored.cursor, value });
                 }
                 let claimed: bool = tx.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM launch_attempts WHERE id<>?1 AND provider='claude' AND profile=?2 AND native_id=?3)",
+                    "SELECT EXISTS(SELECT 1 FROM launch_attempts WHERE id<>?1 AND provider='claude' AND agent_home=?2 AND agent_id=?3)",
                     params![value.id.as_str(), bytes(native.profile()), native.native_id().as_str()],
                     |row| row.get(0),
                 )?;
@@ -335,7 +383,7 @@ impl LaunchStore for Core {
                 register_bound(tx, actor, &value.id, Bound { review: review.clone(), settings }, proof)?;
                 let time = unix_millis().ok_or(Error::Internal)?;
                 tx.execute(
-                    "UPDATE launch_attempts SET state='confirmed',profile=?2,native_id=?3,native_job_id=?4,
+                    "UPDATE launch_attempts SET state='confirmed',agent_home=?2,agent_id=?3,agent_job_id=?4,
                       updated_at_ms=max(updated_at_ms,?5) WHERE id=?1 AND state='uncertain'",
                     params![value.id.as_str(), bytes(native.profile()), native.native_id().as_str(), job, time],
                 )?;
@@ -364,18 +412,17 @@ impl LaunchStore for Core {
                 let time = unix_millis().ok_or(Error::Internal)?;
                 let changed = tx.execute(
                     "UPDATE launch_attempts SET state=CASE ?2
-                        WHEN 'confirmed' THEN CASE WHEN run_id IS NULL OR (provider='codex' AND native_turn_id IS NULL)
+                        WHEN 'confirmed' THEN CASE WHEN run_id IS NULL OR (needs_turn=1 AND agent_turn_id IS NULL)
                            THEN 'uncertain' ELSE 'confirmed' END
-                        WHEN 'rejected' THEN CASE WHEN native_id IS NULL THEN 'rejected' ELSE 'uncertain' END
-                        WHEN 'never-started' THEN CASE WHEN native_turn_id IS NULL THEN 'rejected' ELSE 'uncertain' END
+                        WHEN 'rejected' THEN CASE WHEN agent_id IS NULL THEN 'rejected' ELSE 'uncertain' END
+                        WHEN 'never-started' THEN CASE WHEN agent_turn_id IS NULL THEN 'rejected' ELSE 'uncertain' END
                         ELSE 'uncertain' END,
                         -- A conversation the review never reached stays registered as a run of
                         -- the review, as one the person opened would, and the attempt lets go of it.
-                        native_id=CASE WHEN ?2='never-started' AND native_turn_id IS NULL THEN NULL ELSE native_id END,
-                        profile=CASE WHEN ?2='never-started' AND native_turn_id IS NULL THEN NULL ELSE profile END,
-                        native_job_id=CASE WHEN ?2='never-started' AND native_turn_id IS NULL THEN NULL ELSE native_job_id END,
-                        run_id=CASE WHEN ?2='never-started' AND native_turn_id IS NULL THEN NULL ELSE run_id END,
-                        session_key=CASE WHEN ?2='never-started' AND native_turn_id IS NULL THEN NULL ELSE session_key END,
+                        agent_id=CASE WHEN ?2='never-started' AND agent_turn_id IS NULL THEN NULL ELSE agent_id END,
+                        agent_home=CASE WHEN ?2='never-started' AND agent_turn_id IS NULL THEN NULL ELSE agent_home END,
+                        agent_job_id=CASE WHEN ?2='never-started' AND agent_turn_id IS NULL THEN NULL ELSE agent_job_id END,
+                        run_id=CASE WHEN ?2='never-started' AND agent_turn_id IS NULL THEN NULL ELSE run_id END,
                         updated_at_ms=max(updated_at_ms,?3)
                      WHERE id=?1 AND (state='pending' OR (state='uncertain' AND ?2 IN ('confirmed','never-started')))",
                     params![id.to_string(), state, time],
@@ -397,7 +444,7 @@ impl LaunchStore for Core {
                     let review: Option<String> = tx
                         .query_row(
                             "DELETE FROM launch_attempts
-                         WHERE id=?1 AND state='pending' AND native_id IS NULL AND run_id IS NULL
+                         WHERE id=?1 AND state='pending' AND agent_id IS NULL AND run_id IS NULL
                          RETURNING review_id",
                             [id.as_str()],
                             |row| row.get(0),
@@ -415,20 +462,13 @@ impl LaunchStore for Core {
 
     fn recover_launches(&self) -> BoxFuture<'_, Result<(), Error>> {
         Box::pin(async move {
-            let actors = queue::ACTORS.map(|actor| actor().key());
+            let actors = ACTORS.map(|actor| actor().key());
             self.store().write(move |tx| {
                 let time = unix_millis().ok_or(Error::Internal)?;
                 // No launch outlives the process. One that never reached the host is rejected,
-                // so its review can be launched again: a Codex review's first turn is sent only
-                // once its run is registered, and a Claude job starts only once its locator is
-                // saved. Any other may have started and is left for the host to settle. The
-                // review passes that name an attempt belong to its run, which one that never
-                // reached the host has none of.
-                const NEVER_REACHED: &str = "state='pending' AND native_turn_id IS NULL
-                    AND run_id IS NULL
-                    AND (provider='codex' OR json_extract(invocation,'$.claude') IS NULL)";
-                const QUEUED: &str = "EXISTS (SELECT 1 FROM launch_queue q
-                    WHERE q.actor=launch_attempts.actor AND q.submission_id=launch_attempts.submission_id)";
+                // so its review can be launched again. Any other may have started and is left
+                // for the host to settle. The review passes that name an attempt belong to its
+                // run, which one that never reached the host has none of.
                 // One still saved in line loses its attempt instead and stays in line, so the
                 // next start enters it again as if it never had a slot.
                 let withdrawn = tx.execute(
@@ -437,8 +477,8 @@ impl LaunchStore for Core {
                 )?;
                 let rejected = tx.execute(
                     &format!(
-                        "UPDATE launch_attempts SET state='rejected',native_id=NULL,profile=NULL,
-                           native_job_id=NULL,updated_at_ms=max(updated_at_ms,?1)
+                        "UPDATE launch_attempts SET state='rejected',agent_id=NULL,agent_home=NULL,
+                           agent_job_id=NULL,updated_at_ms=max(updated_at_ms,?1)
                          WHERE {NEVER_REACHED}"
                     ),
                     [time],
@@ -469,7 +509,7 @@ impl LaunchStore for Core {
         actor: Actor,
         request: LaunchRequest,
     ) -> BoxFuture<'_, Result<i64, Error>> {
-        Box::pin(queue::enter(self, actor, request))
+        Box::pin(pending::enter(self, actor, request))
     }
 
     fn cancel_queued_launch(
@@ -477,7 +517,7 @@ impl LaunchStore for Core {
         actor: Actor,
         submission: SubmissionId,
     ) -> BoxFuture<'_, Result<QueuedCancel, Error>> {
-        Box::pin(queue::cancel(self, actor, submission))
+        Box::pin(pending::cancel(self, actor, submission))
     }
 
     fn dequeue_launch(
@@ -485,11 +525,11 @@ impl LaunchStore for Core {
         actor: Actor,
         submission: SubmissionId,
     ) -> BoxFuture<'_, Result<(), Error>> {
-        Box::pin(queue::leave(self, actor, submission))
+        Box::pin(pending::leave(self, actor, submission))
     }
 
     fn queued_launches(&self) -> BoxFuture<'_, Result<Vec<QueuedLaunch>, Error>> {
-        Box::pin(queue::list(self))
+        Box::pin(pending::list(self))
     }
 
     fn launch_record(
@@ -498,13 +538,67 @@ impl LaunchStore for Core {
         review: Option<ReviewId>,
         submission: SubmissionId,
     ) -> BoxFuture<'_, Result<LaunchRecord, Error>> {
-        Box::pin(queue::record(self, actor, review, submission))
+        Box::pin(pending::record(self, actor, review, submission))
     }
 }
 
-struct Bound {
-    review: ReviewId,
-    settings: Revision,
+/// Whether a launch made in the last 30 seconds, in the context's folder and home folder, may
+/// still become the context's session.
+pub(crate) fn pending_launches(db: &Connection, context: &ClaudeContext) -> Result<bool, Error> {
+    let profile = context.profile.as_path().as_os_str().as_bytes();
+    let reserved_profile = serde_json::to_string(profile).map_err(|_| Error::Internal)?;
+    // The provisional hint only drives the companion's bounded startup retries.
+    // Linkage still requires the exact registered native identity and transcript.
+    Ok(db.query_row(
+        "SELECT EXISTS(
+                       SELECT 1 FROM launch_attempts l JOIN reviews r USING(review_id)
+                       JOIN settings_projects p ON p.origin=r.origin AND p.project_id=r.project_id
+                       WHERE l.provider='claude' AND l.checkout=?2 AND l.created_at_ms>?3
+                         AND l.agent_id=?1 AND l.agent_home=?4 AND l.state IN ('pending','confirmed','uncertain')
+                       UNION ALL
+                       SELECT 1 FROM launch_attempts l JOIN reviews r USING(review_id)
+                       JOIN settings_projects p ON p.origin=r.origin AND p.project_id=r.project_id
+                       JOIN settings_repositories b ON b.project_id=r.project_id AND b.checkout=l.checkout AND b.common_dir=l.common_dir
+                       WHERE l.provider='claude' AND l.checkout=?2 AND l.created_at_ms>?3
+                         AND l.agent_id IS NULL AND l.state='pending'
+                         AND json_extract(l.agent_locator,'$.agent_home')=?5)",
+        params![
+            context.session_id.as_str(),
+            context.cwd.as_path().as_os_str().as_bytes(),
+            unix_millis().ok_or(Error::Internal)?.saturating_sub(30_000),
+            profile,
+            reserved_profile,
+        ],
+        |row| row.get(0),
+    )?)
+}
+
+/// The job a lead was launched with, which an interrupt stops: `None` for a Codex lead
+/// launched without one, and `Forbidden` for a lead no single live attempt launched.
+pub(crate) fn interrupt_job(db: &Connection, target: &LeadTarget) -> Result<Option<String>, Error> {
+    let address = target.binding().identity();
+    let (count, distinct_jobs, job): (i64, i64, Option<String>) = db.query_row(
+        "SELECT count(*),count(DISTINCT agent_job_id),min(agent_job_id) FROM launch_attempts
+         WHERE run_id=?1 AND provider=?2 AND agent_id=?3
+           AND state IN ('pending','confirmed','uncertain')",
+        params![
+            target.run_id().as_str(),
+            address.provider().as_str(),
+            address.native_id().as_str()
+        ],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+    )?;
+    match (address.provider(), count, distinct_jobs, job) {
+        (HostProvider::Codex, count, 0, None) if count > 0 => Ok(None),
+        (HostProvider::Claude, _, 1, Some(job))
+            if !job.is_empty()
+                && job.len() <= 64
+                && job.bytes().all(|b| b.is_ascii_alphanumeric()) =>
+        {
+            Ok(Some(job))
+        }
+        _ => Err(Error::Forbidden),
+    }
 }
 
 fn register_bound(
@@ -553,12 +647,11 @@ fn register_bound(
         return Err(Error::Conflict);
     }
     let changed = tx.execute(
-        "UPDATE launch_attempts SET run_id=?2,session_key=?3,updated_at_ms=max(updated_at_ms,?4)
+        "UPDATE launch_attempts SET run_id=?2,updated_at_ms=max(updated_at_ms,?3)
          WHERE id=?1 AND state IN ('pending','uncertain')",
         params![
             id.as_str(),
             registered.run_id().as_str(),
-            registered.session_key().as_str(),
             unix_millis().ok_or(Error::Internal)?
         ],
     )?;
@@ -590,7 +683,7 @@ fn check(db: &Connection, actor: &Actor, id: &DeliveryId) -> Result<Bound, Error
     )?;
     let mut rows = query.query(params![id.to_string(), actor.key().as_slice()])?;
     let row = rows.next()?.ok_or(Error::StaleRevision)?;
-    let review = parse(text(row, 0)?)?;
+    let review = parse(crate::rows::text(row, 0)?)?;
     authorize(db, actor, &review)?;
     let settings = Revision::try_from(row.get::<_, i64>(1)?).map_err(|_| Error::Internal)?;
     if settings::revision(db)? != settings {
@@ -599,114 +692,9 @@ fn check(db: &Connection, actor: &Actor, id: &DeliveryId) -> Result<Bound, Error
     Ok(Bound { review, settings })
 }
 
-fn previous(
-    db: &Connection,
-    actor: &Actor,
-    review: Option<&ReviewId>,
-    submission: &SubmissionId,
-    digest: Option<[u8; 32]>,
-) -> Result<Option<Snapshot<LaunchReceipt>>, Error> {
-    if let Some(review) = review {
-        authorize(db, actor, review)?;
-    }
-    let query = format!(
-        "SELECT {RECEIPT}, request_digest FROM launch_attempts WHERE actor=?1 AND submission_id=?2"
-    );
-    let mut query = db.prepare_cached(&query)?;
-    let mut rows = query.query(params![actor.key().as_slice(), submission.as_str()])?;
-    let Some(row) = rows.next()? else {
-        return Ok(None);
-    };
-    let value = receipt(row)?;
-    let saved: Vec<u8> = row.get("request_digest")?;
-    authorize(db, actor, &value.review)?;
-    if review.is_some_and(|review| review != &value.review)
-        || digest.is_some_and(|digest| saved != digest)
-    {
-        return Err(if digest.is_some() {
-            Error::Conflict
-        } else {
-            Error::NotFound
-        });
-    }
-    Ok(Some(snapshot(db, value)?))
-}
-
-fn authorize(db: &Connection, actor: &Actor, review: &ReviewId) -> Result<(), Error> {
-    if matches!(actor.scope(), ActorScope::AgentSession(_)) {
-        return Err(Error::Forbidden);
-    }
-    let identity = crate::queue::identity(db, review)?;
-    crate::queue::allow_review(db, crate::queue::scope(db, actor)?, review, &identity)
-}
-
-fn receipt(row: &Row<'_>) -> Result<LaunchReceipt, Error> {
-    let optional = |column| row.get::<_, Option<String>>(column);
-    let provider: HostProvider = parsed(row, 9)?;
-    let native: Option<AgentSessionId> = optional(5)?.map(|value| parse(&value)).transpose()?;
-    let job = optional(10)?;
-    let claude = if provider == HostProvider::Claude {
-        let encoded: Option<String> = row.get("claude_locator")?;
-        let stored: Option<StoredClaudeLocator> = encoded
-            .as_deref()
-            .map(serde_json::from_str)
-            .transpose()
-            .map_err(|_| Error::Internal)?;
-        let profile: Option<Vec<u8>> = row.get("profile")?;
-        let (profile, name, acknowledged) = match stored {
-            Some(stored) => (Some(stored.profile), Some(stored.name), stored.job),
-            None => (profile, None, None),
-        };
-        profile
-            .map(|profile| {
-                Ok::<_, Error>(ClaudeLaunchLocator {
-                    profile: path(profile)?,
-                    checkout: path(row.get("checkout")?)?,
-                    name,
-                    native: native.clone(),
-                    job: job.clone().or(acknowledged),
-                })
-            })
-            .transpose()?
-    } else {
-        None
-    };
-    let job = job.or_else(|| claude.as_ref().and_then(|locator| locator.job.clone()));
-    Ok(LaunchReceipt {
-        id: parse(text(row, 8)?)?,
-        review: parse(text(row, 0)?)?,
-        submission: parse(text(row, 1)?)?,
-        state: match text(row, 2)? {
-            "pending" => LaunchState::Pending,
-            "confirmed" => LaunchState::Confirmed,
-            "uncertain" => LaunchState::Uncertain,
-            "rejected" => LaunchState::Rejected,
-            _ => return Err(Error::Internal),
-        },
-        run: optional(3)?.map(|value| parse(&value)).transpose()?,
-        session: optional(4)?.map(|value| parse(&value)).transpose()?,
-        native,
-        provider,
-        job,
-        claude,
-        observed_input: match (optional(11)?, optional(12)?) {
-            (Some(turn), Some(entry)) => Some(ObservedInput {
-                turn_id: parse(&turn)?,
-                entry_id: parse(&entry)?,
-            }),
-            (None, None) => None,
-            _ => return Err(Error::Internal),
-        },
-        created_at_ms: row.get(6)?,
-        updated_at_ms: row.get(7)?,
-    })
-}
-
-fn receipt_by_id(db: &Connection, id: &DeliveryId) -> Result<LaunchReceipt, Error> {
-    let query = format!("SELECT {RECEIPT} FROM launch_attempts WHERE id=?1");
-    let mut query = db.prepare_cached(&query)?;
-    let mut rows = query.query([id.as_str()])?;
-    receipt(rows.next()?.ok_or(Error::NotFound)?)
+/// Whether `provider` confirms a launch with its session's first turn. Today only Codex does.
+fn needs_turn(provider: HostProvider) -> bool {
+    provider == HostProvider::Codex
 }
 
 fn bytes(path: &AbsolutePath) -> &[u8] {
@@ -727,88 +715,10 @@ fn invocation(input: &LaunchInput) -> Result<String, Error> {
     let encoded = serde_json::to_string(&StoredSelection {
         invocation,
         context: input.context.clone(),
-        claude: None,
     })
     .map_err(|_| Error::Internal)?;
     if encoded.len() > 153600 {
         return Err(Error::PayloadTooLarge);
     }
     Ok(encoded)
-}
-
-pub(crate) fn request_evidence(
-    db: &Connection,
-    run: &RunId,
-) -> Result<Option<crate::launch::RequestEvidence>, Error> {
-    use crate::launch::{RequestEvidence, RequestInput, RequestInputSlot};
-    let mut query = db.prepare_cached(
-        "SELECT requested_model, requested_effort, skill_name, input_slot,
-                native_turn_id, native_entry_id, source_generation
-         FROM run_request_evidence WHERE run_id=?1",
-    )?;
-    let mut rows = query.query([run.as_str()])?;
-    let Some(row) = rows.next()? else {
-        return Ok(None);
-    };
-    let input = match row.get::<_, Option<String>>(3)? {
-        Some(slot) => Some(RequestInput {
-            slot: match slot.as_str() {
-                "review_request" => RequestInputSlot::ReviewRequest,
-                "skill_arguments" => RequestInputSlot::SkillArguments,
-                _ => return Err(Error::Internal),
-            },
-            turn: parse(text(row, 4)?)?,
-            entry: parse(text(row, 5)?)?,
-            generation: row.get(6)?,
-        }),
-        None => None,
-    };
-    Ok(Some(RequestEvidence {
-        requested_model: row.get(0)?,
-        requested_effort: row.get(1)?,
-        skill_name: row.get(2)?,
-        input,
-    }))
-}
-
-pub(crate) fn run_launch_details(
-    db: &Connection,
-    run: &RunId,
-) -> Result<Option<LaunchDetails>, Error> {
-    let mut statement = db.prepare_cached(
-        "SELECT source_sha,state,invocation,requested_model,requested_effort,observed_model,observed_effort
-         FROM launch_attempts WHERE run_id=?1"
-    )?;
-    let mut rows = statement.query([run.as_str()])?;
-    let Some(row) = rows.next()? else {
-        return Ok(None);
-    };
-    let selection: StoredSelection =
-        serde_json::from_str(text(row, 2)?).map_err(|_| Error::Internal)?;
-    let value = LaunchDetails {
-        source: parse(text(row, 0)?)?,
-        state: match text(row, 1)? {
-            "pending" => LaunchState::Pending,
-            "confirmed" => LaunchState::Confirmed,
-            "rejected" => LaunchState::Rejected,
-            "uncertain" => LaunchState::Uncertain,
-            _ => return Err(Error::Internal),
-        },
-        invocation: match selection.invocation {
-            StoredInvocation::Custom { prompt } => Invocation::Custom { prompt },
-            StoredInvocation::Skill { path, name, args } => Invocation::Skill {
-                skill: crate::settings::NativeSkill {
-                    name,
-                    path: AbsolutePath::from_canonical(path).map_err(|_| Error::Internal)?,
-                },
-                args,
-            },
-        },
-        context: selection.context,
-        requested_model: row.get(3)?,
-        requested_effort: row.get(4)?,
-        observed_model: row.get(5)?,
-        observed_effort: row.get(6)?,
-    };
-    Ok(Some(value))
 }

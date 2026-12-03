@@ -45,8 +45,6 @@ pub mod transcripts;
 const SQLITE_STEPS: &[&str] = &[concat!(
     include_str!("sqlite/schema/notifications.sql"),
     "\n\n",
-    include_str!("sqlite/schema/launches.sql"),
-    "\n",
     include_str!("sqlite/schema/projection_evidence.sql"),
 )];
 
@@ -132,9 +130,9 @@ pub struct Options {
 
 /// Every owner's schema after the store's own, in run order. With `companions`, the owners
 /// carry their SQL functions; a connection that only inspects a file needs none. `settings`,
-/// `queue`, `sessions`, `reports`, `followups`, `actions`, `decisions`, `notifications` and
-/// `transcripts` run before `sqlite`: none of them makes an index or trigger on another's
-/// tables, and a view or a foreign key may name a table a later step makes.
+/// `queue`, `sessions`, `launch`, `reports`, `followups`, `actions`, `decisions`,
+/// `notifications` and `transcripts` run before `sqlite`: none of them makes an index or
+/// trigger on another's tables, and a view or a foreign key may name a table a later step makes.
 fn schemas(companions: Option<&Arc<CompanionWatch>>) -> Vec<Schema> {
     let queue = queue::SCHEMA;
     let sessions = sessions::SCHEMA;
@@ -154,6 +152,7 @@ fn schemas(companions: Option<&Arc<CompanionWatch>>) -> Vec<Schema> {
         settings::SCHEMA,
         queue,
         sessions,
+        launch::SCHEMA,
         reports::SCHEMA,
         followups::SCHEMA,
         actions::SCHEMA,

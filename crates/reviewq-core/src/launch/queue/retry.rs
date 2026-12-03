@@ -1,6 +1,6 @@
 //! One launch's task, from its place in line to its end: it waits for a slot, and at its
-//! host's gate while that is closed, then tries; a passing failure before anything reached
-//! the host sends it back to the gate, where it also waits its own pause before it tries
+//! host's circuit breaker while that is open, then tries; a passing failure before anything
+//! reached the host sends it back to the breaker, where it also waits its own pause before it tries
 //! again. Every wait ends early when the service stops, the launch is withdrawn, or it has
 //! waited a day.
 
@@ -11,17 +11,20 @@ use reviewq_utils::text::with_full_stop;
 use tokio::sync::{OwnedSemaphorePermit, watch};
 use tokio::time::Instant;
 
-use super::gate::{Gate, Probe, own_pause};
-use super::{Blocked, Cause, End, LaunchLine, Place, Slot, Stage, left_to_wait};
+use super::pending::LaunchRequest;
+use super::{
+    Blocked, End, LaunchQueue, LaunchQueueState, LaunchStore, Place, Slot, WaitCause, left_to_wait,
+};
 use crate::Error;
 use crate::actor::Actor;
-use crate::launch::effects::{
-    LaunchClaim, LaunchInput, LaunchRequest, LaunchStart, LaunchStore, NativeLauncher, run_launch,
-};
+use crate::launch::attempts::LaunchClaim;
+use crate::launch::circuit_breaker::{CircuitBreaker, Probe, own_pause};
+use crate::launch::progress::{LaunchStart, run_launch};
+use crate::launch::{LaunchInput, NativeLauncher};
 use crate::sessions::identity::HostProvider;
 
 /// What a launch runs with.
-pub(in crate::launch::effects) struct Launch {
+pub(super) struct Launch {
     pub(super) store: Arc<dyn LaunchStore>,
     pub(super) host: Arc<dyn NativeLauncher>,
     pub(super) provider: HostProvider,
@@ -44,7 +47,7 @@ enum Outcome {
     Withdrawn,
     /// Not started while the service stops, waiting out this cause if any: it keeps its saved
     /// place for the next start.
-    Stopped(Option<Cause>),
+    Stopped(Option<WaitCause>),
 }
 
 /// Why a wait ended before what it waited for.
@@ -55,7 +58,7 @@ enum Halt {
 }
 
 impl Halt {
-    fn outcome(self, cause: Option<Cause>) -> Outcome {
+    fn outcome(self, cause: Option<WaitCause>) -> Outcome {
         match self {
             Self::Stopping => Outcome::Stopped(cause),
             Self::Withdrawn => Outcome::Withdrawn,
@@ -67,7 +70,7 @@ impl Halt {
 /// What ends a launch's waits early.
 struct Watch {
     stopping: watch::Receiver<bool>,
-    stage: watch::Receiver<Stage>,
+    stage: watch::Receiver<LaunchQueueState>,
     expires: Instant,
 }
 
@@ -87,7 +90,7 @@ impl Watch {
             }
         });
         let mut withdrawn = std::pin::pin!(async {
-            let found = stage.wait_for(|stage| matches!(stage, Stage::Withdrawn));
+            let found = stage.wait_for(|stage| matches!(stage, LaunchQueueState::Withdrawn));
             if found.await.is_err() {
                 std::future::pending::<()>().await;
             }
@@ -111,7 +114,7 @@ impl Watch {
 
 /// Runs the launch at `place` from `slot` to its end, and records that end.
 pub(super) async fn run<F>(
-    line: LaunchLine,
+    line: LaunchQueue,
     launch: Launch,
     place: Arc<Place>,
     end: End,
@@ -141,7 +144,7 @@ pub(super) async fn run<F>(
     // The line's record changes first and the saved line second, so a read that misses the
     // attempt finds the launch in one of them. A launch that ends while the service stops
     // keeps its saved place, for the next start to enter it again.
-    let _door = line.door.lock().await;
+    let _entry_lock = line.entry_lock.lock().await;
     end.finish(result);
     if *line.stopping.borrow() {
         return;
@@ -161,7 +164,7 @@ pub(super) async fn run<F>(
 /// Takes the launch through its waits and tries to its outcome, and says whether it ever
 /// waited out a failure of its own.
 async fn drive<F>(
-    line: &LaunchLine,
+    line: &LaunchQueue,
     launch: &Launch,
     place: &Arc<Place>,
     end: &End,
@@ -172,8 +175,8 @@ async fn drive<F>(
 where
     F: Future<Output = Result<LaunchInput, Blocked>> + Send + 'static,
 {
-    let gate = line.gates.of(launch.provider).clone();
-    let (mut probe, mut cause, mut waited): (Option<Probe>, Option<Cause>, bool) =
+    let breaker = line.breakers.breaker(launch.provider).clone();
+    let (mut probe, mut cause, mut waited): (Option<Probe>, Option<WaitCause>, bool) =
         (None, None, false);
     // How often it failed in a row, and when its own pause after the last failure ends.
     let (mut failures, mut ready) = (0_u32, Instant::now());
@@ -188,8 +191,8 @@ where
                 }
                 Err(halt) => return (halt.outcome(cause), waited),
             },
-            Slot::Gate => {
-                slot = match gate.wait(failures, ready, place.since_ms, place) {
+            Slot::Breaker => {
+                slot = match breaker.wait(failures, ready, place.since_ms, place) {
                     Some(go) => match watch.hold(go).await {
                         Ok(Ok(go)) => {
                             probe = go.probe;
@@ -198,10 +201,10 @@ where
                         Ok(Err(_)) => Slot::ask(&line.slots),
                         Err(halt) => return (halt.outcome(cause), waited),
                     },
-                    // The gate is open, but its own pause may not have ended.
+                    // The breaker is closed, but its own pause may not have ended.
                     None if Instant::now() < ready => {
                         match watch.hold(tokio::time::sleep_until(ready)).await {
-                            Ok(()) => Slot::Gate,
+                            Ok(()) => Slot::Breaker,
                             Err(halt) => return (halt.outcome(cause), waited),
                         }
                     }
@@ -213,12 +216,12 @@ where
                 continue;
             }
         };
-        // While its host's gate is closed only the one let through tries; the others give
+        // While its host's breaker is open only the one let through tries; the others give
         // their slot back and read as queued again.
-        if probe.is_none() && gate.cause().is_some() {
+        if probe.is_none() && breaker.cause().is_some() {
             drop(permit);
             end.queued(None);
-            slot = Slot::Gate;
+            slot = Slot::Breaker;
             continue;
         }
         if Instant::now() >= watch.expires {
@@ -233,7 +236,15 @@ where
         if !end.start() {
             return (Outcome::Withdrawn, waited);
         }
-        let tried = try_once(permit, launch, prepare, &watch.stopping, &gate, &mut probe).await;
+        let tried = try_once(
+            permit,
+            launch,
+            prepare,
+            &watch.stopping,
+            &breaker,
+            &mut probe,
+        )
+        .await;
         let blocked = match tried {
             Err(Failure::Stopped) => return (Outcome::Stopped(cause), waited),
             Err(Failure::Unstarted(blocked)) if blocked.error.retryable() => blocked,
@@ -244,7 +255,7 @@ where
                     result,
                     Ok(LaunchStart::Finished(_)) | Err(Failure::Reached(_))
                 ) {
-                    gate.passed(probe.take());
+                    breaker.passed(probe.take());
                 }
                 return (
                     Outcome::Ended(Box::new(result.map_err(|failure| match failure {
@@ -257,7 +268,7 @@ where
             }
         };
         // A passing failure before the host saved nothing, so the launch gives its slot back
-        // and waits at its host's gate, still in line, until it gets going.
+        // and waits at its host's breaker, still in line, until it gets going.
         cause = Some(blocked.on);
         if *watch.stopping.borrow() {
             return (Outcome::Stopped(cause), waited);
@@ -270,23 +281,23 @@ where
             );
             waited = true;
         }
-        gate.failed(probe.take(), failures, blocked.on, &blocked.error);
+        breaker.failed(probe.take(), failures, blocked.on, &blocked.error);
         failures = failures.saturating_add(1);
         ready = Instant::now() + own_pause(failures);
         end.queued(cause);
-        slot = Slot::Gate;
+        slot = Slot::Breaker;
     }
 }
 
 /// One try of the launch holding `slot`: prepared, claimed, and started on its host. Once it
-/// is claimed it got past every step that waits on GitLab or ReviewQ, so a gate closed for
-/// either opens then, rather than after the host's start, which can take a while.
+/// is claimed it got past every step that waits on GitLab or ReviewQ, so a breaker open for
+/// either closes then, rather than after the host's start, which can take a while.
 async fn try_once<F>(
     slot: OwnedSemaphorePermit,
     launch: &Launch,
     prepare: &(impl Fn() -> F + Send + Sync + 'static),
     stopping: &watch::Receiver<bool>,
-    gate: &Gate,
+    breaker: &CircuitBreaker,
     probe: &mut Option<Probe>,
 ) -> Result<LaunchStart, Failure>
 where
@@ -308,12 +319,12 @@ where
         .map_err(|error| {
             Failure::Unstarted(Blocked {
                 error,
-                on: Cause::ReviewQ,
+                on: WaitCause::ReviewQ,
             })
         })?;
     // Claimed, it got past GitLab and ReviewQ, but not the host.
-    if !matches!(gate.cause(), Some(Cause::Host(_))) {
-        gate.passed(probe.take());
+    if !matches!(breaker.cause(), Some(WaitCause::Host(_))) {
+        breaker.passed(probe.take());
     }
     Ok(match claim {
         LaunchClaim::Existing(found) => LaunchStart::Existing(*found),
@@ -327,7 +338,7 @@ where
                     .map_err(|error| match error {
                         Error::Busy => Failure::Unstarted(Blocked {
                             error,
-                            on: Cause::Host(launch.provider),
+                            on: WaitCause::Host(launch.provider),
                         }),
                         error => Failure::Reached(error),
                     })?,

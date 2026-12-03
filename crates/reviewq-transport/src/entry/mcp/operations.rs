@@ -2,6 +2,7 @@ use reviewq_agents::tools::managing::{alternatives, list_limit};
 use reviewq_core::Error;
 use reviewq_core::actor::Actor;
 use reviewq_core::events::Snapshot;
+use reviewq_core::launch::{LaunchFound, project_receipt};
 use reviewq_core::queue::resolve::{self as targets, ResolvedReview, resolve};
 use reviewq_core::queue::{ManagementFilter, RunSummary, project_review};
 use reviewq_core::sessions::{DeliveryReceipt, MessageBody, MessageReplay, SubmitMessage};
@@ -15,7 +16,7 @@ use serde_json::{Value, json};
 
 use crate::entry::features::{recovery, reports};
 use crate::entry::pages::{PageQuery, parse, read_run};
-use crate::entry::{Entry, launch, messages, questions};
+use crate::entry::{Entry, messages, questions};
 
 pub(super) async fn list(entry: &Entry, actor: Actor, args: SearchReviews) -> Result<Value, Error> {
     let limit = list_limit(args.limit)?;
@@ -97,12 +98,15 @@ pub(super) async fn get(entry: &Entry, actor: Actor, args: GetReview) -> Result<
     let launch = if let Some(id) = args.launch_submission_id {
         let submission: SubmissionId = parse(id.as_str())?;
         Some(
-            match launch::queue::find(entry, actor.clone(), &review, &submission).await? {
-                launch::queue::Found::Saved(stored) => {
-                    serde_json::to_value(launch::project_receipt(stored.value)?)
-                        .map_err(|_| Error::Internal)?
-                }
-                launch::queue::Found::Unsaved(unsaved) => {
+            match entry
+                .core
+                .launch()
+                .find(&entry.launch, actor.clone(), &review, &submission)
+                .await?
+            {
+                LaunchFound::Saved(stored) => serde_json::to_value(project_receipt(stored.value)?)
+                    .map_err(|_| Error::Internal)?,
+                LaunchFound::Unsaved(unsaved) => {
                     json!({"status": super::workflow::unsaved_status(unsaved)})
                 }
             },

@@ -10,7 +10,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use data_encoding::HEXLOWER;
 use reviewq_agents::providers::transcript_format;
 use reviewq_core::actor::Actor;
-use reviewq_core::launch::{LaunchStore, NativeLauncher, NativeLaunchers, NativeModels};
+use reviewq_core::launch::{NativeLauncher, NativeLaunchers, NativeModels};
 use reviewq_core::providers::agents::provider::{AgentInterrupts, AgentLauncher};
 use reviewq_core::providers::git_hosting::registry::GitHostingRegistry;
 use reviewq_core::providers::git_hosting::services::GitHostingServices;
@@ -387,7 +387,7 @@ pub(crate) async fn serve(profile: PathBuf, options: Serve) -> Result<(), Failur
             .recover_refresh(Actor::local_operator())
             .await?;
         store.recover_on_start().await?;
-        store.recover_launches().await?;
+        store.launch().recover_on_start().await?;
         if browser_desktop.is_some() {
             store.notifications().recover_desktop().await?;
         }

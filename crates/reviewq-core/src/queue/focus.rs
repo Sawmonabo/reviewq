@@ -56,7 +56,7 @@ pub(super) fn hydrate<'a>(
          LEFT JOIN claude_companions c ON c.session_key=s.session_key
          LEFT JOIN sessions lead ON lead.session_key=r.lead_session_key AND lead.run_id=r.run_id
          LEFT JOIN launch_attempts l
-           ON l.run_id=r.run_id AND l.review_id=r.review_id AND l.session_key=s.session_key
+           ON l.run_id=r.run_id AND l.review_id=r.review_id AND s.session_key=r.lead_session_key
          LEFT JOIN report_heads h ON h.run_id=r.run_id
          LEFT JOIN report_versions v ON v.run_id=h.run_id AND v.receipt_id=h.receipt_id",
     )?;

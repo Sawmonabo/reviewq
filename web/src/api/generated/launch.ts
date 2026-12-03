@@ -145,9 +145,9 @@ export interface LaunchReceiptResponse {
  * via the `definition` "Receipt".
  */
 export interface Receipt {
+  agentJobId: ResourceId | null;
+  agentSessionId: ResourceId | null;
   createdAt: Timestamp;
-  nativeId: ResourceId | null;
-  nativeJobId: ResourceId | null;
   observedInput: ObservedInputDto | null;
   reviewId: ReviewId;
   runId: RunId | null;

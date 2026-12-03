@@ -14,7 +14,7 @@ use crate::Error;
 use crate::actor::Actor;
 use crate::queue;
 use crate::rows::parse;
-use crate::sessions::identity::{HostProvider, LeadTarget};
+use crate::sessions::identity::LeadTarget;
 use crate::sessions::linking::allow_target;
 use crate::sessions::recovery::{ManagedInterruptTarget, RecoveryStore, cancel_interrupted, emit};
 
@@ -56,7 +56,7 @@ pub(in crate::sessions) fn target(
     session: &SessionKey,
 ) -> Result<Option<ManagedInterruptTarget>, Error> {
     let lead = scoped(db, actor, run, session)?;
-    match managed_job(db, &lead) {
+    match crate::launch::interrupt_job(db, &lead) {
         Ok(None) => Ok(Some(ManagedInterruptTarget::Codex(lead))),
         Ok(Some(_)) => Ok(fresh_claude_turn(db, &lead)?.map(ManagedInterruptTarget::Claude)),
         Err(Error::Forbidden) => Ok(None),
@@ -73,7 +73,7 @@ pub(in crate::sessions) fn claim(
 ) -> Result<InterruptClaim, Error> {
     let db = &**tx;
     let target = scoped(db, &actor, &run, &session)?;
-    let job = managed_job(db, &target)?;
+    let job = crate::launch::interrupt_job(db, &target)?;
     let prior: Option<(String, Option<String>)> = db
         .query_row(
             "SELECT state,agent_job_id FROM interrupts
@@ -127,7 +127,10 @@ pub(in crate::sessions) fn check(db: &Connection, claim: &InterruptClaim) -> Res
         claim.target.run_id(),
         claim.target.session_key(),
     )?;
-    if current != claim.target || managed_job(db, &current)? != claim.job || !claim.acquired {
+    if current != claim.target
+        || crate::launch::interrupt_job(db, &current)? != claim.job
+        || !claim.acquired
+    {
         return Err(Error::Conflict);
     }
     let reserved: bool = db.query_row(
@@ -162,33 +165,6 @@ fn scoped(
     }
     allow_target(db, actor, &target)?;
     Ok(target)
-}
-
-fn managed_job(db: &Connection, target: &LeadTarget) -> Result<Option<String>, Error> {
-    let address = target.binding().identity();
-    let (count, distinct_jobs, job): (i64, i64, Option<String>) = db.query_row(
-        "SELECT count(*),count(DISTINCT native_job_id),min(native_job_id) FROM launch_attempts
-         WHERE run_id=?1 AND session_key=?2 AND provider=?3 AND native_id=?4
-           AND state IN ('pending','confirmed','uncertain')",
-        params![
-            target.run_id().as_str(),
-            target.session_key().as_str(),
-            address.provider().as_str(),
-            address.native_id().as_str()
-        ],
-        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-    )?;
-    match (address.provider(), count, distinct_jobs, job) {
-        (HostProvider::Codex, count, 0, None) if count > 0 => Ok(None),
-        (HostProvider::Claude, _, 1, Some(job))
-            if !job.is_empty()
-                && job.len() <= 64
-                && job.bytes().all(|b| b.is_ascii_alphanumeric()) =>
-        {
-            Ok(Some(job))
-        }
-        _ => Err(Error::Forbidden),
-    }
 }
 
 fn active_claude_turn(db: &Connection, target: &LeadTarget, turn: &TurnId) -> Result<(), Error> {

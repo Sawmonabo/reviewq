@@ -244,7 +244,7 @@ pub(super) fn run_detail(
         lead_metadata,
         sessions,
         next_session,
-        launch: crate::sqlite::launches::run_launch_details(connection, &run_id)?,
-        request_evidence: crate::sqlite::launches::request_evidence(connection, &run_id)?,
+        launch: crate::launch::run_launch_details(connection, &run_id)?,
+        request_evidence: crate::launch::request_evidence(connection, &run_id)?,
     })
 }

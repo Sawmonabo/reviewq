@@ -1,9 +1,9 @@
-//! One gate per agent host, so a host or GitLab that fails for a passing reason costs one
-//! try per wait, however many launches wait. A launch of the host that fails so closes its
-//! gate: the host's launches wait there, holding no slot, ordered by how often each failed and
-//! then by when it entered the line. When the wait ends the first one ready tries alone; if it
-//! gets past the failure, every launch goes on in order, and otherwise the wait doubles, from
-//! `FIRST_PAUSE` to `LAST_PAUSE`. A launch that failed waits its own pause too, from
+//! One circuit breaker per agent host, so a host or GitLab that fails for a passing reason
+//! costs one try per wait, however many launches wait. A launch of the host that fails so
+//! opens its breaker: the host's launches wait there, holding no slot, ordered by how often
+//! each failed and then by when it entered the line. When the wait ends the first one ready
+//! tries alone; if it gets past the failure, every launch goes on in order, and otherwise the
+//! wait doubles, from `FIRST_PAUSE` to `LAST_PAUSE`. A launch that failed waits its own pause too, from
 //! `FIRST_PAUSE` doubling to `LAST_PAUSE`, before it is ready again, and one that failed less
 //! often tries first, after at most `FIRST_PAUSE`: so a launch that keeps failing by itself,
 //! as for its own merge request, holds the others back for one short wait each time it fails,
@@ -18,53 +18,47 @@ use reviewq_utils::text::with_full_stop;
 use tokio::sync::{Semaphore, oneshot};
 use tokio::time::Instant;
 
-use super::{Cause, Place, Slot};
+use super::queue::{Place, Slot, WaitCause};
 use crate::Error;
 use crate::sessions::identity::HostProvider;
 
 const FIRST_PAUSE: Duration = Duration::from_secs(2);
 const LAST_PAUSE: Duration = Duration::from_secs(60);
 
-/// How long a launch that failed `failures` times in a row waits before it is ready again.
-pub(super) fn own_pause(failures: u32) -> Duration {
-    let doublings = failures.saturating_sub(1).min(5);
-    (FIRST_PAUSE * 2_u32.pow(doublings)).min(LAST_PAUSE)
+pub(super) struct CircuitBreakers {
+    codex: Arc<CircuitBreaker>,
+    claude: Arc<CircuitBreaker>,
 }
 
-pub(super) struct Gates {
-    codex: Arc<Gate>,
-    claude: Arc<Gate>,
-}
-
-impl Gates {
+impl CircuitBreakers {
     pub(super) fn new(slots: Arc<Semaphore>) -> Self {
-        let gate = |host| {
-            Arc::new(Gate {
+        let breaker = |host| {
+            Arc::new(CircuitBreaker {
                 slots: slots.clone(),
                 host,
                 state: Mutex::default(),
             })
         };
         Self {
-            codex: gate(HostProvider::Codex),
-            claude: gate(HostProvider::Claude),
+            codex: breaker(HostProvider::Codex),
+            claude: breaker(HostProvider::Claude),
         }
     }
 
-    pub(super) fn of(&self, host: HostProvider) -> &Arc<Gate> {
+    pub(super) fn breaker(&self, host: HostProvider) -> &Arc<CircuitBreaker> {
         match host {
             HostProvider::Codex => &self.codex,
             HostProvider::Claude => &self.claude,
         }
     }
 
-    /// What the gate of `host` waits out while it is closed.
-    pub(super) fn cause(&self, host: HostProvider) -> Option<Cause> {
-        self.of(host).cause()
+    /// What the breaker of `host` waits out while it is open.
+    pub(super) fn cause(&self, host: HostProvider) -> Option<WaitCause> {
+        self.breaker(host).cause()
     }
 }
 
-pub(super) struct Gate {
+pub(super) struct CircuitBreaker {
     slots: Arc<Semaphore>,
     host: HostProvider,
     state: Mutex<State>,
@@ -83,7 +77,7 @@ struct State {
 }
 
 struct Closed {
-    cause: Cause,
+    cause: WaitCause,
     pause: Duration,
     /// When the current wait ends.
     due: Instant,
@@ -103,18 +97,18 @@ struct Waiter {
     ready: Instant,
 }
 
-/// A launch let through the gate: its slot, asked for in order, and whether it tries alone.
-/// A launch whose own pause has not ended gets `Slot::Gate`, to wait it out and come back.
+/// A launch let through the breaker: its slot, asked for in order, and whether it tries alone.
+/// A launch whose own pause has not ended gets `Slot::Breaker`, to wait it out and come back.
 pub(super) struct Go {
     pub(super) slot: Slot,
     pub(super) probe: Option<Probe>,
 }
 
-/// The one launch trying while its gate is closed. Dropped without a report, as when it is
+/// The one launch trying while its breaker is open. Dropped without a report, as when it is
 /// withdrawn, its wait ends, or it ends for a reason that says nothing of the failure, it lets
 /// the next launch try at once.
 pub(super) struct Probe {
-    gate: Arc<Gate>,
+    breaker: Arc<CircuitBreaker>,
     episode: u64,
     reported: bool,
 }
@@ -122,20 +116,20 @@ pub(super) struct Probe {
 impl Drop for Probe {
     fn drop(&mut self) {
         if !self.reported {
-            self.gate.lost(self.episode);
+            self.breaker.lost(self.episode);
         }
     }
 }
 
-impl Gate {
-    pub(super) fn cause(&self) -> Option<Cause> {
+impl CircuitBreaker {
+    pub(super) fn cause(&self) -> Option<WaitCause> {
         let state = self.state.lock().ok()?;
         state.closed.as_ref().map(|closed| closed.cause)
     }
 
     /// Puts the launch at `place`, which entered the line at `since_ms` and failed `failures`
-    /// times in a row, its own pause ending at `ready`, in line at the gate while it is
-    /// closed, and answers when it goes on; `None` while the gate is open.
+    /// times in a row, its own pause ending at `ready`, in line at the breaker while it is
+    /// open, and answers when it goes on; `None` while the breaker is closed.
     pub(super) fn wait(
         self: &Arc<Self>,
         failures: u32,
@@ -168,13 +162,13 @@ impl Gate {
     }
 
     /// A launch of this host that had failed `failures` times in a row failed again for a
-    /// passing reason, `error`, at a step that waits on `cause`: the gate closes, or, after
+    /// passing reason, `error`, at a step that waits on `cause`: the breaker opens, or, after
     /// its probe failed, waits twice as long, unless a launch that failed less often waits.
     pub(super) fn failed(
         self: &Arc<Self>,
         probe: Option<Probe>,
         failures: u32,
-        cause: Cause,
+        cause: WaitCause,
         error: &Error,
     ) {
         let Ok(mut state) = self.state.lock() else {
@@ -205,7 +199,7 @@ impl Gate {
                     }
                 }
             }
-            // A launch that began before the gate closed adds no wait.
+            // A launch that began before the breaker opened adds no wait.
             Some(_) => return,
             None => {
                 state.episode += 1;
@@ -228,7 +222,7 @@ impl Gate {
         self.arm(&mut state, pause);
     }
 
-    /// A launch of this host got past where a failure would hold it: the gate opens, and
+    /// A launch of this host got past where a failure would hold it: the breaker closes, and
     /// every launch waiting there goes on in order.
     pub(super) fn passed(&self, probe: Option<Probe>) {
         if let Some(mut probe) = probe {
@@ -254,7 +248,7 @@ impl Gate {
                 waiter.place.waits_on(None);
                 Slot::ask(&self.slots)
             } else {
-                Slot::Gate
+                Slot::Breaker
             };
             // One that stopped waiting meanwhile gives its turn back by dropping it.
             let _ = waiter.go.send(Go { slot, probe: None });
@@ -264,21 +258,24 @@ impl Gate {
     /// Lets the first launch ready try once `pause` passed, unless a later wait replaces it.
     fn arm(self: &Arc<Self>, state: &mut State, pause: Duration) {
         state.timers += 1;
-        let (gate, episode, timer) = (self.clone(), state.episode, state.timers);
+        let (breaker, episode, timer) = (self.clone(), state.episode, state.timers);
         if let Some(closed) = state.closed.as_mut() {
             closed.due = Instant::now() + pause;
         }
         tokio::spawn(async move {
             tokio::time::sleep(pause).await;
-            let current = gate.state.lock().is_ok_and(|state| state.timers == timer);
+            let current = breaker
+                .state
+                .lock()
+                .is_ok_and(|state| state.timers == timer);
             if current {
-                gate.release_probe(episode);
+                breaker.release_probe(episode);
             }
         });
     }
 
-    /// The wait of `episode` ended: the first launch ready tries alone, the gate waits for
-    /// the first one's own pause when none is ready, and it opens when none waits.
+    /// The wait of `episode` ended: the first launch ready tries alone, the breaker waits for
+    /// the first one's own pause when none is ready, and it closes when none waits.
     fn release_probe(self: &Arc<Self>, episode: u64) {
         let Ok(mut state) = self.state.lock() else {
             return;
@@ -315,7 +312,7 @@ impl Gate {
             let go = Go {
                 slot: Slot::ask(&self.slots),
                 probe: Some(Probe {
-                    gate: self.clone(),
+                    breaker: self.clone(),
                     episode,
                     reported: false,
                 }),
@@ -349,6 +346,12 @@ impl Gate {
         }
         self.release_probe(episode);
     }
+}
+
+/// How long a launch that failed `failures` times in a row waits before it is ready again.
+pub(super) fn own_pause(failures: u32) -> Duration {
+    let doublings = failures.saturating_sub(1).min(5);
+    (FIRST_PAUSE * 2_u32.pow(doublings)).min(LAST_PAUSE)
 }
 
 fn host_name(host: HostProvider) -> &'static str {

@@ -7,7 +7,7 @@ use reviewq_core::followups::{
     MonitorCommand, MonitorReceipt, MonitorReplay, MonitorRequest, OriginalMonitorRequest,
     project_receipt, selection,
 };
-use reviewq_core::launch::{Cause, LaunchDoor, LaunchStage};
+use reviewq_core::launch::{LaunchCommand, LaunchQueueState, Started, Unsaved, WaitCause};
 use reviewq_core::queue::resolve::{self as targets, ResolvedReview, resolve};
 use reviewq_core::sessions::identity::HostProvider;
 use reviewq_protocol::api::followups::MonitorState;
@@ -22,9 +22,8 @@ use tokio::time::{Instant, timeout_at};
 
 use super::operations::{dashboard, run_summary};
 use crate::entry::error::refusal_text;
-use crate::entry::launch::queue::Unsaved;
 use crate::entry::pages::parse;
-use crate::entry::{Entry, launch, questions};
+use crate::entry::{Entry, questions};
 
 /// How long before its cut a `start_review` that waits for its own launch answers anyway, so
 /// the answer is written before the call is cut off.
@@ -41,72 +40,47 @@ pub(super) async fn start(
     let canonical = serde_json::to_vec(&args).map_err(|_| Error::Internal)?;
     let digest: [u8; 32] = Sha256::digest(canonical).into();
     let submission: SubmissionId = parse(args.submission_id.as_str())?;
-    if let Some(found) = entry
-        .store
-        .launch_receipt(actor.clone(), None, submission.clone(), Some(digest))
+    let launch = entry.core.launch();
+    if let Some(stored) = launch
+        .saved(&entry.launch, actor.clone(), submission.clone(), digest)
         .await?
     {
-        let stored = launch::reconcile(entry, actor, found).await?;
         return launch_output(entry, stored.value);
     }
     let review = match resolve(&entry.core, &entry.source, &actor, &args.target).await? {
         ResolvedReview::Review(id, _) => id,
         ResolvedReview::Alternatives(urls) => return Ok(alternatives(urls)),
     };
-    let started = launch::execute(entry, actor.clone(), command(args, review.clone())?).await?;
+    let command = LaunchCommand::from_tool(args, review.clone())?;
+    let started = launch
+        .execute(&entry.launch, actor.clone(), command)
+        .await?;
     // Only a launch this call started on a free slot is waited for here: its wait is for its
     // work, and it ends before the call's cut. One in line, or another call's, is answered at
     // once, so a call that would only wait for its turn holds none of the turns the tool calls
     // share. Either way the launch goes on in the service.
     let entered = match started {
-        launch::Started::Saved(stored) => return launch_output(entry, stored.value),
-        launch::Started::Lined(entered) => entered,
+        Started::Saved(stored) => return launch_output(entry, stored.value),
+        Started::Lined(entered) => entered,
     };
     let stage = Unsaved::of(entered.stage(), entered.since_ms());
-    if entered.own() || matches!(entered.stage(), LaunchStage::Ended(_)) {
+    if entered.own() || matches!(entered.stage(), LaunchQueueState::Ended(_)) {
         let (reader, since) = (actor.clone(), entered.since_ms());
         // Waited for until it ends, the cut comes, or it goes back in line to wait out a
         // passing failure, which the agent reads as queued rather than waiting through it.
-        let settled = launch::settled(entry, actor, entered);
+        let settled = launch.settled(&entry.launch, actor, entered);
         if let Ok(Some(stored)) = timeout_at(until - ANSWER_MARGIN, settled).await {
             return launch_output(entry, stored?.value);
         }
         // Where it is now: back in line, or starting, as one that just saved its attempt and
         // left the line is.
-        let now = entry.launches.stage(&reader, &review, &submission);
+        let now = entry.launch.stage(&reader, &review, &submission);
         let unsaved = now.map_or(Unsaved::Starting(since), |now| {
             Unsaved::of(now.stage, now.since_ms)
         });
         return Ok(unsaved_output(entry, &review, unsaved));
     }
     Ok(unsaved_output(entry, &review, stage))
-}
-
-/// The launch `request` saved in line by `start_review` for `review`, as the tool reads it.
-pub(in crate::entry) fn agent_command(
-    request: &str,
-    review: ReviewId,
-) -> Result<launch::LaunchCommand, Error> {
-    let args: StartReview = serde_json::from_str(request).map_err(|_| Error::InvalidRequest)?;
-    command(args, review)
-}
-
-fn command(args: StartReview, review: ReviewId) -> Result<launch::LaunchCommand, Error> {
-    let request = serde_json::to_string(&args).map_err(|_| Error::Internal)?;
-    Ok(launch::LaunchCommand {
-        review,
-        provider: launch::provider(args.provider),
-        submission: parse(args.submission_id.as_str())?,
-        selection: launch::selection(args.invocation, args.context, args.model, args.effort)?,
-        expected_revision: None,
-        expected_sha: args
-            .expected_sha
-            .map(|sha| parse(sha.as_str()))
-            .transpose()?,
-        digest: Sha256::digest(&request).into(),
-        door: LaunchDoor::Agent,
-        request,
-    })
 }
 
 /// The answer for a launch with no saved attempt yet.
@@ -133,19 +107,21 @@ pub(super) fn unsaved_status(unsaved: Unsaved) -> String {
 }
 
 /// What an agent reads of a launch in line: what it waits for, as far as ReviewQ knows.
-fn queued_status(cause: Option<Cause>) -> String {
+fn queued_status(cause: Option<WaitCause>) -> String {
     let waits = match cause {
         None => "Queued for a free slot; ReviewQ starts it by itself when one frees.",
-        Some(Cause::Host(HostProvider::Codex)) => {
+        Some(WaitCause::Host(HostProvider::Codex)) => {
             "Queued: Codex was busy or could not be reached, so ReviewQ waits and tries again by itself."
         }
-        Some(Cause::Host(HostProvider::Claude)) => {
+        Some(WaitCause::Host(HostProvider::Claude)) => {
             "Queued: Claude Code was busy or could not be reached, so ReviewQ waits and tries again by itself."
         }
-        Some(Cause::GitLab) => {
+        Some(WaitCause::GitLab) => {
             "Queued: GitLab was busy or could not be reached, so ReviewQ waits and tries again by itself."
         }
-        Some(Cause::ReviewQ) => "Queued: ReviewQ was busy, so it waits and tries again by itself.",
+        Some(WaitCause::ReviewQ) => {
+            "Queued: ReviewQ was busy, so it waits and tries again by itself."
+        }
     };
     format!("{waits} {LAUNCH_QUEUED}")
 }
@@ -160,10 +136,10 @@ fn launch_output(
     stored: reviewq_core::launch::LaunchReceipt,
 ) -> Result<Value, Error> {
     let url = dashboard(entry, &stored.review, stored.run.as_ref());
-    let receipt = launch::project_receipt(stored)?;
+    let receipt = reviewq_core::launch::project_receipt(stored)?;
     let session = if matches!(receipt.state, LaunchState::Confirmed) {
         Some(
-            json!({"runId":receipt.run_id, "sessionKey":receipt.session_key,"nativeId":receipt.native_id}),
+            json!({"runId":receipt.run_id, "sessionKey":receipt.session_key,"nativeId":receipt.agent_session_id}),
         )
     } else {
         None
