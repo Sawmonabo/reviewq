@@ -48,9 +48,17 @@ labelled!(
     }
 );
 
+impl QuestionState {
+    /// Whether an answer attempt in this state may still settle: it was sent, or its outcome
+    /// is unknown.
+    pub fn can_settle(self) -> bool {
+        matches!(self, Self::Submitting | Self::Uncertain)
+    }
+}
+
 labelled!(
     QuestionMode {
-        Native => "native",
+        Agent => "agent",
         Async => "async",
     }
 );
@@ -154,7 +162,7 @@ pub struct RunDetail {
     pub review_id: ReviewId,
     pub run_id: RunId,
     pub lead_session_key: SessionKey,
-    pub lead_native_id: ResourceId,
+    pub lead_agent_session_id: ResourceId,
     pub lead_cwd: String,
     pub lead_metadata: SessionMetadata,
     pub sessions: Page<SessionSummary>,
@@ -172,7 +180,7 @@ pub struct SessionSummary {
     pub session_key: SessionKey,
     pub parent_session_key: Option<SessionKey>,
     pub provider: HostProviderDto,
-    pub native_id: ResourceId,
+    pub agent_session_id: ResourceId,
     pub cwd: String,
     pub metadata: SessionMetadata,
 }
@@ -203,7 +211,7 @@ pub struct TerminalResult {
     pub run_id: RunId,
     pub session_key: SessionKey,
     pub provider: HostProviderDto,
-    pub native_id: ResourceId,
+    pub agent_session_id: ResourceId,
     #[serde(flatten)]
     pub handoff: TerminalHandoff,
 }
@@ -227,7 +235,7 @@ pub type TerminalResponse = Success<TerminalResult>;
 pub struct RegisterSessionRequest {
     pub review_id: ReviewId,
     pub provider: HostProviderDto,
-    pub native_id: ResourceId,
+    pub agent_session_id: ResourceId,
 }
 
 #[derive(Debug, Serialize)]
@@ -238,7 +246,7 @@ pub struct RegisteredSession {
     pub run_id: RunId,
     pub lead_session_key: SessionKey,
     pub provider: HostProviderDto,
-    pub native_id: ResourceId,
+    pub agent_session_id: ResourceId,
     pub cwd: String,
     pub review_checkout: Option<String>,
 }

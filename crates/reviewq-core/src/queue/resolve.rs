@@ -56,7 +56,7 @@ pub async fn resolve(
 ) -> Result<ResolvedReview, Error> {
     if let Ok(id) = target.parse::<ReviewId>() {
         match core
-            .queue()
+            .sessions()
             .resolve_selection(actor.clone(), id.clone(), None)
             .await
         {
@@ -66,7 +66,10 @@ pub async fn resolve(
         }
     }
     if let Ok(key) = target.parse::<SessionKey>()
-        && let Some(binding) = core.queue().registered_session(actor.clone(), key).await?
+        && let Some(binding) = core
+            .sessions()
+            .registered_session(actor.clone(), key)
+            .await?
     {
         return Ok(ResolvedReview::Review(
             binding.review_id().clone(),

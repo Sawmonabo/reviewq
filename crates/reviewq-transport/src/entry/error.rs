@@ -203,11 +203,17 @@ fn refused(message: String) -> (StatusCode, Failure) {
 }
 
 pub(super) fn failure(error: Error) -> (StatusCode, Failure) {
+    let body = ErrorBody::from(&error);
+    let candidates = match error {
+        Error::Ambiguous(candidates) => Some(candidates),
+        _ => None,
+    };
     (
-        status(error.code()),
+        status(body.code),
         Failure {
             cursor: None,
-            error: ErrorBody::from(&error),
+            error: body,
+            candidates,
         },
     )
 }

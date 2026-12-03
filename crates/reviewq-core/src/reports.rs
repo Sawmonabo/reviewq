@@ -7,7 +7,6 @@
 
 use std::sync::Arc;
 
-use reviewq_protocol::ids::{RunId, SubmissionId};
 use reviewq_store::{Cache, CacheSpec, Schema};
 
 pub use closing::submit_review;
@@ -33,7 +32,7 @@ pub use publishing::{
     ClosingCommit, CommitKind, NewVersion, PublishCommit, PublishOutcome, VersionFacts,
 };
 pub use record_rows::RecordField;
-pub use records::{Author, HookSession, RecordReceipt, RecordWrite, Recorded, WriteRefusal};
+pub use records::{Author, RecordReceipt, RecordWrite, Recorded, WriteRefusal};
 pub use revision::{FindingEdit, ReportEdits};
 pub use sections::{MAX_EXTRA_NOTES, NoteKey, NoteRecord, NoteWrite, save_section};
 pub use settling::{SettleCandidate, settle_due};
@@ -47,11 +46,9 @@ pub use version_context::{
     Collection, ContextKey, ContextPosition, ContextRequest, FindingChange, FindingPreview,
     FindingSelection, PublishedFinding, ReportContextRows,
 };
+pub(crate) use versions::authorize_feedback;
 pub use versions::{HistoryPosition, ReportHistoryRows};
-pub(crate) use versions::{authorize_feedback, authorize_run};
 
-use crate::actor::Actor;
-use crate::events::Snapshot;
 use crate::{Core, Error};
 use display_index::Builds;
 
@@ -182,29 +179,6 @@ impl LineStats {
             self.max.max(self.line),
         )
     }
-}
-
-pub async fn send_feedback(
-    core: &Core,
-    actor: Actor,
-    run: RunId,
-    submission_id: SubmissionId,
-    text: crate::sessions::MessageBody,
-    reference: crate::sessions::ReportRef,
-) -> Result<Snapshot<crate::sessions::DeliveryReceipt>, Error> {
-    use crate::sessions::{LeadStore, SubmitMessage};
-
-    let target = core
-        .queue()
-        .read_run(actor.clone(), run, None, 1)
-        .await?
-        .value
-        .lead;
-    core.admit_message(
-        actor,
-        SubmitMessage::user_input(target, submission_id, text, Some(reference)),
-    )
-    .await
 }
 
 /// What reports raises in the notification list.

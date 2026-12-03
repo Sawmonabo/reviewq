@@ -287,7 +287,7 @@ export function useLaunchSubmit({
       const result = await registerRun({
         reviewId: active.reviewId,
         provider,
-        nativeId: agentSessionId.trim(),
+        agentSessionId: agentSessionId.trim(),
       });
       if (!controller.signal.aborted) onOpen(result.reviewId, result.runId);
     } catch (error) {

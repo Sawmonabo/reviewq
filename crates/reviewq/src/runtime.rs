@@ -18,7 +18,7 @@ use reviewq_core::providers::http::HttpClient;
 use reviewq_core::providers::issue_trackers::registry::IssueTrackerRegistry;
 use reviewq_core::providers::issue_trackers::services::IssueTrackerServices;
 use reviewq_core::sessions::identity::HostProvider;
-use reviewq_core::sessions::{ClaudeCompanion, DELIVERY, LeadStore, NativeHost, deliver_one};
+use reviewq_core::sessions::{ClaudeCompanion, DELIVERY, NativeHost, deliver_one};
 use reviewq_core::settings::NativeSkills;
 use reviewq_core::transcripts::file::FileTranscripts;
 use reviewq_core::{Core, Options};
@@ -411,7 +411,7 @@ pub(crate) async fn serve(profile: PathBuf, options: Serve) -> Result<(), Failur
     if matches!(&start, Ok(true)) {
         if let Some(host) = host.filter(|_| sends_allowed) {
             workers.push(tokio::spawn(dispatch_deliveries(
-                store.clone(),
+                (*store).clone(),
                 host,
                 store.subscribe(&[DELIVERY]),
                 source.clone(),
@@ -493,7 +493,7 @@ async fn check_codex_hooks(host: Arc<dyn NativeHost>, paths: install::paths::Pat
 }
 
 async fn dispatch_deliveries(
-    store: Arc<dyn LeadStore>,
+    core: Core,
     host: Arc<dyn NativeHost>,
     mut commits: Subscription,
     sources: Arc<reviewq_core::settings::State>,
@@ -505,7 +505,8 @@ async fn dispatch_deliveries(
         commits.mark_seen();
         let mut retry = false;
         if running.len() < CONCURRENCY {
-            match store
+            match core
+                .sessions()
                 .recoverable_deliveries(HostProvider::Codex, None, CONCURRENCY as u16)
                 .await
             {
@@ -518,14 +519,14 @@ async fn dispatch_deliveries(
                         if active.values().any(|running| running == &id) {
                             continue;
                         }
-                        let store = store.clone();
+                        let core = core.clone();
                         let host = host.clone();
                         let sources = sources.clone();
                         let task = running.spawn(async move {
                             if !matches!(
                                 tokio::time::timeout(
                                     reviewq_core::sessions::DELIVERY_LIMIT,
-                                    deliver_one(store, host.as_ref(), candidate, sources)
+                                    deliver_one(core, host.as_ref(), candidate, sources)
                                 )
                                 .await,
                                 Ok(Ok(()))
@@ -540,7 +541,7 @@ async fn dispatch_deliveries(
             }
         }
         let due = if running.len() < CONCURRENCY && !retry {
-            match store.next_delivery_due(HostProvider::Codex).await {
+            match core.sessions().next_delivery_due(HostProvider::Codex).await {
                 Ok(due) => due,
                 Err(_) => {
                     retry = true;

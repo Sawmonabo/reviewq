@@ -692,7 +692,7 @@ fn configure_monitor(
         state,
         threads,
     } = configuration;
-    let lead = queue::lead_for_run(db, run)?.ok_or(Error::NotFound)?;
+    let lead = crate::sessions::lead_for_run(db, run)?.ok_or(Error::NotFound)?;
     if lead.review_id() != review {
         return Err(Error::NotFound);
     }

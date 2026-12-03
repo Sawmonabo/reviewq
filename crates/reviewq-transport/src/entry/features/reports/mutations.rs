@@ -67,18 +67,21 @@ pub(in crate::entry::features) async fn feedback(
         &input.quote,
         input.quote_ref,
     )?;
-    let receipt = reviewq_core::reports::send_feedback(
-        &entry.core,
-        actor,
-        run,
-        parse(input.submission_id.as_str())?,
-        MessageBody::new(input.text.as_str())?,
-        reference,
-    )
-    .await?;
+    let receipt = entry
+        .core
+        .sessions()
+        .send_to_lead(
+            actor,
+            run,
+            None,
+            parse(input.submission_id.as_str())?,
+            MessageBody::new(input.text.as_str())?,
+            Some(reference),
+        )
+        .await?;
     Ok((
         StatusCode::ACCEPTED,
-        Json(crate::entry::messages::project(receipt)?),
+        Json(reviewq_core::sessions::messages::project(receipt)?),
     ))
 }
 

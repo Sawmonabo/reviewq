@@ -11,9 +11,11 @@ use reviewq_core::sessions::identity::HostProvider;
 use reviewq_core::sessions::request_id;
 use reviewq_core::sessions::{
     ClaudeQuestionAnswers, HeldQuestion, QuestionAccess, QuestionAnswer, QuestionForm,
-    QuestionMode, QuestionStatus, claude_answer_digest,
+    claude_answer_digest,
 };
 use reviewq_core::transcripts::TranscriptSession;
+use reviewq_protocol::api::sessions::QuestionMode;
+use reviewq_protocol::api::sessions::QuestionState;
 use reviewq_protocol::ids::{ReportHash, SubmissionId};
 use sha2::{Digest, Sha256};
 use tokio::sync::oneshot;
@@ -90,8 +92,8 @@ impl Claude {
                 turn: address.turn.clone(),
                 item: address.assistant.clone(),
                 blocking: true,
-                mode: QuestionMode::Native,
-                state: QuestionStatus::Pending,
+                mode: QuestionMode::Agent,
+                state: QuestionState::Pending,
                 answered_elsewhere: false,
                 questions,
                 locator: None,
@@ -108,7 +110,7 @@ impl Claude {
         &self,
         session: &TranscriptSession,
         address: &HeldQuestion,
-        status: QuestionStatus,
+        status: QuestionState,
         answer_digest: Option<ReportHash>,
     ) -> bool {
         let Ok(mut live) = self.questions.0.lock() else {
@@ -122,7 +124,7 @@ impl Claude {
         };
         if matches!(
             entry.form.state,
-            QuestionStatus::Answered | QuestionStatus::Closed
+            QuestionState::Answered | QuestionState::Closed
         ) {
             return false;
         }
@@ -131,7 +133,7 @@ impl Claude {
             return false;
         }
         entry.form.state = status;
-        entry.form.answered_elsewhere = status == QuestionStatus::Answered
+        entry.form.answered_elsewhere = status == QuestionState::Answered
             && !entry
                 .submission
                 .as_ref()
@@ -190,7 +192,7 @@ impl AgentQuestions for Claude {
                     Err(Error::Conflict)
                 };
             }
-            if entry.form.state != QuestionStatus::Pending {
+            if entry.form.state != QuestionState::Pending {
                 return Err(Error::StaleRevision);
             }
             let answers = entry
@@ -207,7 +209,7 @@ impl AgentQuestions for Claude {
             let native = claude_answer_digest(&answers).ok_or(Error::InvalidRequest)?;
             let callback = entry.callback.take().ok_or(Error::Unavailable)?;
             if callback.send(answers).is_err() {
-                entry.form.state = QuestionStatus::Unavailable;
+                entry.form.state = QuestionState::Unavailable;
                 entry.expires = Some(Instant::now() + RETAIN_FOR);
                 return Err(Error::Unavailable);
             }
@@ -216,7 +218,7 @@ impl AgentQuestions for Claude {
                 browser: digest,
                 native,
             });
-            entry.form.state = QuestionStatus::Submitting;
+            entry.form.state = QuestionState::Submitting;
             entry.expires = Some(Instant::now() + RETAIN_FOR);
             Ok(entry.form.clone())
         })
@@ -235,13 +237,13 @@ impl LiveQuestion {
 fn retain_current(live: &mut Vec<LiveQuestion>) {
     let now = Instant::now();
     live.retain_mut(|entry| {
-        if entry.form.state == QuestionStatus::Pending
+        if entry.form.state == QuestionState::Pending
             && entry
                 .callback
                 .as_ref()
                 .is_some_and(oneshot::Sender::is_closed)
         {
-            entry.form.state = QuestionStatus::Unavailable;
+            entry.form.state = QuestionState::Unavailable;
             entry.callback = None;
             entry.expires = Some(now + RETAIN_FOR);
         }

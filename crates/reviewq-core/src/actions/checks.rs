@@ -89,7 +89,7 @@ impl Actions<'_> {
 /// The run's lead as stored, with its merge request; `NotFound` when the lead changed and
 /// `Unavailable` when the project is no longer configured.
 pub(crate) fn verified_lead(db: &Connection, lead: &LeadTarget) -> Result<MrIdentity, Error> {
-    if queue::lead_for_run(db, lead.run_id())?.as_ref() != Some(lead) {
+    if crate::sessions::lead_for_run(db, lead.run_id())?.as_ref() != Some(lead) {
         return Err(Error::NotFound);
     }
     let identity = queue::identity(db, lead.review_id())?;
@@ -276,7 +276,7 @@ fn due(db: &Connection, limit: u16) -> Result<Vec<ActionWork>, Error> {
     let mut output = Vec::new();
     while let Some(row) = rows.next()? {
         let run = parse(text(row, 0)?)?;
-        let Some(lead) = queue::lead_for_run(db, &run)? else {
+        let Some(lead) = crate::sessions::lead_for_run(db, &run)? else {
             continue;
         };
         if let Some(item) = work_for_lead(db, lead)? {

@@ -81,7 +81,7 @@ export function useQuestionJump(
     (form) => typeof form.locator === "string" && !visible.has(questionKey(form)),
   );
   const detached = forms.find(
-    (form) => form.mode === "native" && !form.locator && !visible.has(questionKey(form)),
+    (form) => form.mode === "agent" && !form.locator && !visible.has(questionKey(form)),
   );
 
   async function jump(

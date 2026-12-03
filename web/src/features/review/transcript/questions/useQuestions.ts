@@ -128,7 +128,7 @@ export function useQuestions(
     stateFor,
     reconcile,
     blocking: actions.filter(
-      ({ form }) => form.blocking && form.mode === "native" && needsResponse(form.status),
+      ({ form }) => form.blocking && form.mode === "agent" && needsResponse(form.status),
     ),
     nonblocking: actions.flatMap(({ form }) =>
       !form.blocking && needsResponse(form.status) ? [form] : [],
@@ -156,7 +156,7 @@ export function canAnswer(form: Form) {
     form.status === "pending" &&
     form.answerable &&
     form.questions.length > 0 &&
-    ((form.mode === "native" && form.blocking) ||
+    ((form.mode === "agent" && form.blocking) ||
       form.questions.every((question) => !question.isSecret))
   );
 }

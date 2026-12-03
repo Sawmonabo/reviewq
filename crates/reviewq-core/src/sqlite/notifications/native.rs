@@ -165,7 +165,7 @@ fn record(
         let inserted = crate::sessions::questions::remember_async(db, &session, &evidence)?;
         questions_changed |= inserted;
         if inserted
-            && evidence.state == crate::sessions::QuestionStatus::Pending
+            && evidence.state == reviewq_protocol::api::sessions::QuestionState::Pending
             && let Some(id) = insert(
                 db,
                 HostProvider::Codex,

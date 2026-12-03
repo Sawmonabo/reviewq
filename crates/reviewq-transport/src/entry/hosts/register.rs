@@ -27,7 +27,7 @@ pub(in crate::entry) async fn register(
     let input: RegisterSessionRequest =
         serde_json::from_slice(&bytes).map_err(|_| Error::InvalidRequest)?;
     let review_id = parse(input.review_id.as_str())?;
-    let native: AgentSessionId = parse(input.native_id.as_str())?;
+    let native: AgentSessionId = parse(input.agent_session_id.as_str())?;
     let (revision, review) = authorize_registration(&entry.core, actor, review_id).await?;
     let source = entry.source.current().await?;
     if source.revision != revision {
@@ -65,7 +65,7 @@ pub(in crate::entry) async fn register(
     {
         return Err(Error::Conflict.into());
     }
-    let registered = register_proven(entry.store.as_ref(), proof, review, revision).await?;
+    let registered = register_proven(&entry.core, proof, review, revision).await?;
     if let (HostProvider::Codex, Some(host)) = (provider, &entry.host) {
         let _ = host.approve_hooks().await;
     }
@@ -76,7 +76,7 @@ pub(in crate::entry) async fn register(
             run_id: lead.run_id().clone(),
             lead_session_key: lead.session_key().clone(),
             provider: input.provider,
-            native_id: input.native_id,
+            agent_session_id: input.agent_session_id,
             cwd: lead
                 .binding()
                 .cwd()

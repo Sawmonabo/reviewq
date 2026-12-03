@@ -11,7 +11,7 @@ use reviewq_core::Error;
 use reviewq_core::sessions::identity::HostProvider;
 use reviewq_core::sessions::request_id;
 use reviewq_core::sessions::{
-    ObservedAsyncQuestion, Question, QuestionAnchor, QuestionForm, QuestionKey, QuestionStatus,
+    ObservedAgentQuestion, Question, QuestionAnchor, QuestionForm, QuestionKey,
 };
 use reviewq_core::transcripts::file::json::date;
 use reviewq_core::transcripts::file::records::{ReadMode, Window};
@@ -19,6 +19,7 @@ use reviewq_core::transcripts::file::{
     Cancel, FileSource, FileTranscripts, locate, position, reader, records,
 };
 use reviewq_core::transcripts::{SourceAnchor, TranscriptSession};
+use reviewq_protocol::api::sessions::QuestionState;
 use reviewq_protocol::ids::{InputId, ReportHash, TurnId};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -52,7 +53,7 @@ impl CodexQuestionReads {
     pub async fn async_questions(
         &self,
         session: TranscriptSession,
-        known: Vec<ObservedAsyncQuestion>,
+        known: Vec<ObservedAgentQuestion>,
         request: Option<String>,
     ) -> Result<Vec<QuestionForm>, Error> {
         let unavailable: Vec<_> = known.iter().map(unverified).collect();
@@ -74,7 +75,7 @@ impl CodexQuestionReads {
     pub fn prove_async_question(
         &self,
         session: TranscriptSession,
-        evidence: ObservedAsyncQuestion,
+        evidence: ObservedAgentQuestion,
     ) -> impl Future<Output = Result<Option<QuestionForm>, Error>> + Send + '_ {
         self.file.inspect(session, move |source, cancel| {
             prove(&source, &evidence, cancel)
@@ -120,13 +121,13 @@ struct Content {
 }
 
 struct Observation {
-    evidence: ObservedAsyncQuestion,
+    evidence: ObservedAgentQuestion,
     questions: Vec<Question>,
     end: u64,
 }
 
 impl Observation {
-    fn located(self, source: &FileSource, state: QuestionStatus) -> QuestionForm {
+    fn located(self, source: &FileSource, state: QuestionState) -> QuestionForm {
         let mut form = self.evidence.form(state);
         let anchor = self.evidence.key.anchor;
         let file = position::file_position(&source.file, anchor.opening, self.end).ok();
@@ -158,8 +159,8 @@ impl ReplyProof {
 pub async fn observe_async_questions(
     session: TranscriptSession,
     started_at_ms: i64,
-    known: Vec<ObservedAsyncQuestion>,
-) -> Result<Vec<ObservedAsyncQuestion>, Error> {
+    known: Vec<ObservedAgentQuestion>,
+) -> Result<Vec<ObservedAgentQuestion>, Error> {
     let stopped = Cancel::new();
     let cancel = stopped.flag();
     tokio::task::spawn_blocking(move || match locate::open(&CODEX, &session, &cancel)? {
@@ -210,9 +211,9 @@ pub async fn locate_question_forms(
 pub async fn verify_pending_async_question(
     mut session: TranscriptSession,
     path: std::path::PathBuf,
-    mut evidence: ObservedAsyncQuestion,
+    mut evidence: ObservedAgentQuestion,
 ) -> Result<bool, Error> {
-    if evidence.state != reviewq_core::sessions::QuestionStatus::Submitting {
+    if evidence.state != QuestionState::Submitting {
         return Err(Error::PreconditionFailed);
     }
     let stopped = Cancel::new();
@@ -223,17 +224,13 @@ pub async fn verify_pending_async_question(
         return Err(Error::Conflict);
     }
     session.source = Some(source);
-    evidence.state = reviewq_core::sessions::QuestionStatus::Pending;
+    evidence.state = QuestionState::Pending;
     tokio::task::spawn_blocking(move || {
         let source = locate::open(&CODEX, &session, &cancel)?.ok_or(Error::Unavailable)?;
         let form = prove(&source, &evidence, &cancel)?;
         match form.state {
-            reviewq_core::sessions::QuestionStatus::Pending
-                if !form.questions.iter().any(|q| q.secret) =>
-            {
-                Ok(true)
-            }
-            reviewq_core::sessions::QuestionStatus::Answered => Ok(false),
+            QuestionState::Pending if !form.questions.iter().any(|q| q.secret) => Ok(true),
+            QuestionState::Answered => Ok(false),
             _ => Err(Error::Forbidden),
         }
     })
@@ -241,13 +238,13 @@ pub async fn verify_pending_async_question(
     .map_err(|_| Error::Unavailable)?
 }
 
-fn unverified(evidence: &ObservedAsyncQuestion) -> QuestionForm {
+fn unverified(evidence: &ObservedAgentQuestion) -> QuestionForm {
     evidence.form(unverified_state(evidence.state))
 }
 
-fn unverified_state(state: QuestionStatus) -> QuestionStatus {
-    if state == QuestionStatus::Pending {
-        QuestionStatus::Unavailable
+fn unverified_state(state: QuestionState) -> QuestionState {
+    if state == QuestionState::Pending {
+        QuestionState::Unavailable
     } else {
         state
     }
@@ -255,7 +252,7 @@ fn unverified_state(state: QuestionStatus) -> QuestionStatus {
 
 fn read(
     source: &FileSource,
-    known: &[ObservedAsyncQuestion],
+    known: &[ObservedAgentQuestion],
     request: Option<&str>,
     cancel: &AtomicBool,
 ) -> Result<Vec<QuestionForm>, Error> {
@@ -270,11 +267,9 @@ fn read(
             Ok(Some(found)) => {
                 if matches!(
                     evidence.state,
-                    QuestionStatus::Pending
-                        | QuestionStatus::Submitting
-                        | QuestionStatus::Uncertain
+                    QuestionState::Pending | QuestionState::Submitting | QuestionState::Uncertain
                 ) {
-                    let can_be_pending = evidence.state == QuestionStatus::Pending
+                    let can_be_pending = evidence.state == QuestionState::Pending
                         && evidence.key.anchor.generation == generation;
                     candidates.push((forms.len(), can_be_pending));
                     proofs.push(ReplyProof::new(&evidence.key));
@@ -299,8 +294,8 @@ fn read(
         for ((index, can_be_pending), proof) in candidates.into_iter().zip(proofs) {
             let form = &mut forms[index];
             form.state = match proof.answered {
-                Some(true) => QuestionStatus::Answered,
-                Some(false) if can_be_pending && complete == length => QuestionStatus::Pending,
+                Some(true) => QuestionState::Answered,
+                Some(false) if can_be_pending && complete == length => QuestionState::Pending,
                 _ => form.state,
             };
         }
@@ -331,9 +326,9 @@ fn read(
 fn observe(
     source: &FileSource,
     started_at_ms: i64,
-    known: &[ObservedAsyncQuestion],
+    known: &[ObservedAgentQuestion],
     cancel: &AtomicBool,
-) -> Result<Vec<ObservedAsyncQuestion>, Error> {
+) -> Result<Vec<ObservedAgentQuestion>, Error> {
     let generation = position::generation(source)?;
     let complete = end(source, length(source)?, cancel)?;
     let mut evidence: Vec<_> = recent(source, cancel, &generation, complete)?
@@ -350,14 +345,14 @@ fn observe(
     for item in known.iter().filter(|item| {
         matches!(
             item.state,
-            QuestionStatus::Pending | QuestionStatus::Submitting | QuestionStatus::Uncertain
+            QuestionState::Pending | QuestionState::Submitting | QuestionState::Uncertain
         ) && item.key.anchor.generation == generation
     }) {
         let Some(mut found) = exact(source, &mut lines, &generation, complete, item)? else {
             continue;
         };
         if answered_after(source, &mut lines, complete, &item.key).unwrap_or(false) {
-            found.evidence.state = QuestionStatus::Answered;
+            found.evidence.state = QuestionState::Answered;
             evidence.push(found.evidence);
         }
     }
@@ -411,11 +406,11 @@ fn question_locations(
 
 fn prove(
     source: &FileSource,
-    evidence: &ObservedAsyncQuestion,
+    evidence: &ObservedAgentQuestion,
     cancel: &AtomicBool,
 ) -> Result<QuestionForm, Error> {
     let generation = position::generation(source)?;
-    if evidence.state != QuestionStatus::Pending {
+    if evidence.state != QuestionState::Pending {
         return Err(Error::PreconditionFailed);
     }
     if evidence.key.anchor.generation != generation {
@@ -429,9 +424,9 @@ fn prove(
     let found =
         exact(source, &mut lines, &generation, complete, evidence)?.ok_or(Error::StaleRevision)?;
     let state = if answered_after(source, &mut lines, complete, &evidence.key)? {
-        QuestionStatus::Answered
+        QuestionState::Answered
     } else {
-        QuestionStatus::Pending
+        QuestionState::Pending
     };
     Ok(found.located(source, state))
 }
@@ -454,7 +449,7 @@ fn exact(
     lines: &mut reader::Lines<'_>,
     generation: &str,
     length: u64,
-    evidence: &ObservedAsyncQuestion,
+    evidence: &ObservedAgentQuestion,
 ) -> Result<Option<Observation>, Error> {
     let start = evidence.key.anchor.opening;
     if start >= length || !position::boundary(&source.file, start)? {
@@ -514,7 +509,7 @@ fn recent(
                 && seen.insert(found.evidence.key.request.clone())
             {
                 if answers.contains(&address(&found.evidence.key)) {
-                    found.evidence.state = QuestionStatus::Answered;
+                    found.evidence.state = QuestionState::Answered;
                 }
                 output.push(found);
             }
@@ -655,11 +650,11 @@ fn observe_question(
         },
     };
     Some(Observation {
-        evidence: ObservedAsyncQuestion {
+        evidence: ObservedAgentQuestion {
             key,
             line_sha256: ReportHash::from_sha256(Sha256::digest(bytes).into()),
             occurred_at_ms: date(record.timestamp)?,
-            state: QuestionStatus::Pending,
+            state: QuestionState::Pending,
         },
         questions,
         end: start + bytes.len() as u64,

@@ -21,7 +21,7 @@ use crate::sessions::interrupt::{InterruptClaim, InterruptGuard, InterruptState}
 use crate::sessions::readiness::ReadyWorkflow;
 use crate::sessions::recovery::{Candidate, NativeFailure, RecoveryAuthorization};
 use crate::sessions::{
-    DeliveryObservation, DispatchGuard, HostActivity, MessageBody, ObservedAsyncQuestion,
+    DeliveryObservation, DispatchGuard, HostActivity, MessageBody, ObservedAgentQuestion,
     QuestionAccess, QuestionAnswer, QuestionForm, ReportRef, SessionMetadata,
 };
 use crate::settings::NativeSkill;
@@ -314,7 +314,7 @@ pub struct TrackedSession {
     pub known_failure: Option<TurnId>,
     pub child_cursor: Option<NativeChildCursor>,
     pub started_at_ms: i64,
-    pub questions: Vec<ObservedAsyncQuestion>,
+    pub questions: Vec<ObservedAgentQuestion>,
     /// The session is its run's lead, and the run has an open pass that is not waiting, or
     /// unpublished records on a published version and no pass: whether the lead is idle can
     /// change what settling does. Only then does an agent read the saved turns of a thread
@@ -343,7 +343,7 @@ pub struct Attention {
     pub terminal_failure: Option<TurnId>,
     pub recoverable: Option<NativeFailure>,
     pub events: Vec<NativeOccurrence>,
-    pub async_questions: Vec<ObservedAsyncQuestion>,
+    pub async_questions: Vec<ObservedAgentQuestion>,
 }
 
 /// What asking an agent to trust ReviewQ's own hooks found.

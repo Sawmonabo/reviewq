@@ -5,7 +5,8 @@ use reviewq_core::events::Snapshot;
 use reviewq_core::launch::{LaunchFound, project_receipt};
 use reviewq_core::queue::resolve::{self as targets, ResolvedReview, resolve};
 use reviewq_core::queue::{ManagementFilter, RunSummary, project_review};
-use reviewq_core::sessions::{DeliveryReceipt, MessageBody, MessageReplay, SubmitMessage};
+use reviewq_core::sessions::messages::{project, recorded_state};
+use reviewq_core::sessions::{DeliveryReceipt, MessageBody, MessageReplay};
 use reviewq_core::transcripts::{ContentRequest, PageRequest};
 use reviewq_protocol::ids::{ReviewId, RunId, SessionKey, SubmissionId};
 use reviewq_protocol::tools::managing::{
@@ -14,9 +15,9 @@ use reviewq_protocol::tools::managing::{
 };
 use serde_json::{Value, json};
 
-use crate::entry::features::{recovery, reports};
+use crate::entry::features::reports;
 use crate::entry::pages::{PageQuery, parse, read_run};
-use crate::entry::{Entry, messages, questions};
+use crate::entry::{Entry, questions};
 
 pub(super) async fn list(entry: &Entry, actor: Actor, args: SearchReviews) -> Result<Value, Error> {
     let limit = list_limit(args.limit)?;
@@ -132,25 +133,27 @@ pub(super) async fn get(entry: &Entry, actor: Actor, args: GetReview) -> Result<
         .data;
         let lead: SessionKey = parse(detail.lead_session_key.as_str())?;
         let recovery = entry
-            .store
-            .recovery_state(actor.clone(), run.clone(), lead.clone())
+            .core
+            .sessions()
+            .recovery(actor.clone(), run.clone(), lead.clone())
             .await?
-            .value
-            .map(recovery::episode)
-            .transpose()?;
+            .data;
         let delivery = if let Some(submission) = args.message_submission_id {
-            let stored = reviewq_core::sessions::receipt(
-                entry.store.as_ref(),
-                actor.clone(),
-                run.clone(),
-                lead.clone(),
-                parse(submission.as_str())?,
-            )
-            .await?;
-            json!({"receipt":messages::project(stored)?.data})
+            let stored = entry
+                .core
+                .sessions()
+                .receipt(
+                    actor.clone(),
+                    run.clone(),
+                    lead.clone(),
+                    parse(submission.as_str())?,
+                )
+                .await?;
+            json!({"receipt":project(stored)?.data})
         } else {
             let last = entry
-                .store
+                .core
+                .sessions()
                 .read_messages(actor.clone(), run.clone(), lead, None, 1)
                 .await?
                 .value
@@ -159,7 +162,7 @@ pub(super) async fn get(entry: &Entry, actor: Actor, args: GetReview) -> Result<
                 .next();
             last.map_or(Value::Null, |value| json!({
                 "submissionId":value.submission_id.as_str(),
-                "state": messages::recorded_state(value.state),
+                "state": recorded_state(value.state),
                 "serviceAdmitted":value.service_admitted,
                 "updatedAt":reviewq_protocol::timestamp::Timestamp::from_unix_milliseconds(value.updated_at_ms),
                 "outcomeDetail":value.outcome_detail,
@@ -436,7 +439,8 @@ pub(super) async fn send(
         })
         .transpose()?;
     if let Some(receipt) = entry
-        .store
+        .core
+        .sessions()
         .replay_message(
             actor.clone(),
             MessageReplay {
@@ -474,17 +478,10 @@ pub(super) async fn send(
         let lead = choices.runs.into_iter().next().ok_or(Error::NotFound)?;
         (lead.run_id, lead.lead_session_key)
     };
-    let lead = entry
-        .store
-        .lookup_lead(actor.clone(), run, session)
-        .await?
-        .value;
     let receipt = entry
-        .store
-        .admit_message(
-            actor.clone(),
-            SubmitMessage::user_input(lead, submission, text, report),
-        )
+        .core
+        .sessions()
+        .send_to_lead(actor.clone(), run, Some(session), submission, text, report)
         .await?;
     send_result(entry, actor, receipt).await
 }
@@ -501,7 +498,7 @@ async fn send_result(
         .await?
         .map(|available| json!({"available": available}));
     Ok(json!({
-        "receipt":messages::project(receipt)?.data,
+        "receipt":project(receipt)?.data,
         "dashboard":dashboard(entry, target.review_id(), Some(target.run_id())),
         "companion":companion,
     }))
@@ -518,14 +515,14 @@ async fn selection(
     if let Some(session) = session {
         let run = entry
             .core
-            .queue()
+            .sessions()
             .run_for_session(actor.clone(), id, session.clone())
             .await?;
         return Ok(Some((run, session)));
     }
     Ok(entry
         .core
-        .queue()
+        .sessions()
         .resolve_selection(actor.clone(), id, None)
         .await?
         .value

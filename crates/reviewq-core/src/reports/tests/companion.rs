@@ -11,11 +11,10 @@ use crate::Error;
 use crate::actor::Actor;
 use crate::providers::agents::provider::TranscriptAnchor;
 use crate::providers::agents::services::{Polling, Presence};
-use crate::queue;
 use crate::sessions::identity::LeadTarget;
 use crate::sessions::{
-    ClaudeHost, HostActivity, LeadStore, MessageBody, MessagePurpose, PresenceEvent,
-    PresenceReport, SessionState, SubmitMessage, TurnResult,
+    ClaudeHost, HostActivity, MessageBody, MessagePurpose, PresenceEvent, PresenceReport,
+    SessionState, SubmitMessage, TurnResult,
 };
 use crate::transcripts::FilePosition;
 
@@ -28,9 +27,9 @@ pub(super) async fn restarted_companion(store: &Core) {
     let plugin = "INSERT INTO claude_plugin_sessions(session_key,latest_prompt_manual,proof_sha256)
         VALUES('claude:lead',0,zeroblob(32))";
     sql(store, plugin).await;
-    let lead = store
-        .store()
-        .read(|db| Ok::<_, Error>(queue::lead_for_run(db, &"run".parse().unwrap())?.unwrap()));
+    let lead = store.store().read(|db| {
+        Ok::<_, Error>(crate::sessions::lead_for_run(db, &"run".parse().unwrap())?.unwrap())
+    });
     let lead = lead.await.unwrap();
     let live = async || {
         let context = store.claude_workflow_context(lead.clone(), None);
@@ -76,7 +75,8 @@ pub(super) async fn restarted_companion(store: &Core) {
         purpose: MessagePurpose::User,
         report_ref: None,
     };
-    let admitted = store.admit_message(Actor::local_operator(), message);
+    let sessions = store.sessions();
+    let admitted = sessions.admit_message(Actor::local_operator(), message);
     admitted.await.unwrap();
     let offer = store.offer(lead.clone(), zero.clone());
     let offer = offer.await.unwrap().unwrap();

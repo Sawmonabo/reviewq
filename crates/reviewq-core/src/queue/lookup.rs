@@ -1,52 +1,23 @@
 //! Finding a stored review: by merge request, by a link the last refresh read, by session, and
 //! the lead a selection names.
 
+use reviewq_protocol::ids::ReviewId;
 use reviewq_protocol::ids::numbers::Revision;
-use reviewq_protocol::ids::{ReviewId, RunId, SessionKey};
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, params};
 
 use super::management::{self, ManagementFilter, ManagementReviews, ManagementRuns};
-use super::overview::lead_for_run;
 use super::refresh::read_sync;
-use super::reviews::{allow_review, find_review_id, scope};
-use super::{Queue, check_limit, identity, source};
+use super::reviews::{allow_review, find_review_id};
+use super::{Queue, check_limit, source};
 use crate::Error;
 use crate::actor::Actor;
 use crate::events::{Snapshot, snapshot};
-use crate::providers::agents::identity::SessionTarget;
 use crate::providers::git_hosting::MrIdentity;
 use crate::providers::git_hosting::provider::MergeRequestAddress;
 use crate::providers::git_hosting::reviews::ReviewSource;
 use crate::rows::{parse, text};
-use crate::sessions::identity::LeadTarget;
+use crate::sessions::scope;
 use crate::settings;
-
-/// One scoped review and its requested or default registered lead.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct SelectedLead {
-    review_id: ReviewId,
-    lead: Option<LeadTarget>,
-}
-
-impl SelectedLead {
-    pub fn new(review_id: ReviewId, lead: Option<LeadTarget>) -> Result<Self, Error> {
-        if lead
-            .as_ref()
-            .is_some_and(|target| target.review_id() != &review_id)
-        {
-            return Err(Error::NotFound);
-        }
-        Ok(Self { review_id, lead })
-    }
-
-    pub fn review_id(&self) -> &ReviewId {
-        &self.review_id
-    }
-
-    pub fn lead(&self) -> Option<&LeadTarget> {
-        self.lead.as_ref()
-    }
-}
 
 impl Queue<'_> {
     pub(crate) async fn review_by_mr(
@@ -95,53 +66,6 @@ impl Queue<'_> {
             .await
     }
 
-    pub(crate) async fn registered_session(
-        &self,
-        actor: Actor,
-        session: SessionKey,
-    ) -> Result<Option<SessionTarget>, Error> {
-        self.core
-            .store()
-            .read(move |db| {
-                let binding = db
-                    .prepare_cached(
-                        "SELECT r.review_id, r.run_id FROM sessions s JOIN runs r USING(run_id)
-                     WHERE s.session_key=?1",
-                    )?
-                    .query_row([session.as_str()], |row| {
-                        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-                    })
-                    .optional()?;
-                let Some((review, run)) = binding else {
-                    return Ok(None);
-                };
-                let review = parse(&review)?;
-                let mr = identity(db, &review)?;
-                allow_review(db, scope(db, &actor)?, &review, &mr)?;
-                Ok(Some(SessionTarget::new(review, parse(&run)?, session)))
-            })
-            .await
-    }
-
-    pub async fn run_for_session(
-        &self,
-        actor: Actor,
-        review: ReviewId,
-        session: SessionKey,
-    ) -> Result<RunId, Error> {
-        self.core.store().read(move |connection| {
-            let access = scope(connection, &actor)?;
-            let mr = identity(connection, &review)?;
-            allow_review(connection, access, &review, &mr)?;
-            let id = connection.query_row(
-                "SELECT r.run_id FROM runs r JOIN sessions s USING(run_id) WHERE r.review_id=?1 AND s.session_key=?2",
-                params![review.as_str(), session.as_str()],
-                |row| row.get::<_, String>(0),
-            ).optional()?.ok_or(Error::NotFound)?;
-            parse(&id)
-        }).await
-    }
-
     /// A page of the reviews `filter` selects. A non-empty `search` also requires the text the
     /// dashboard's queue search matches, or the title of a finding a published version of one
     /// of the review's runs showed; it is at most 200 characters.
@@ -175,37 +99,6 @@ impl Queue<'_> {
             .store()
             .read(move |tx| snapshot(tx, management::runs(tx, actor, review, offset, limit)?))
             .await
-    }
-
-    /// An explicit missing or foreign run always returns scoped not-found.
-    pub async fn resolve_selection(
-        &self,
-        actor: Actor,
-        review_id: ReviewId,
-        run_id: Option<RunId>,
-    ) -> Result<Snapshot<SelectedLead>, Error> {
-        self.core.store().read(move |tx| {
-            let access = scope(tx, &actor)?;
-            let identity = identity(tx, &review_id)?;
-            allow_review(tx, access, &review_id, &identity)?;
-            let chosen = match run_id {
-                Some(id) => {
-                    let lead = lead_for_run(tx, &id)?.ok_or(Error::NotFound)?;
-                    if lead.review_id() != &review_id {
-                        return Err(Error::NotFound);
-                    }
-                    Some(lead)
-                }
-                None => {
-                    let latest = tx.query_row(
-                        "SELECT run_id FROM runs WHERE review_id=?1 ORDER BY started_at_ms DESC, run_id DESC LIMIT 1",
-                        [review_id.as_str()], |row| row.get::<_, String>(0),
-                    ).optional()?;
-                    latest.map(|id| lead_for_run(tx, &parse(&id)?)).transpose()?.flatten()
-                }
-            };
-            snapshot(tx, SelectedLead::new(review_id, chosen)?)
-        }).await
     }
 }
 

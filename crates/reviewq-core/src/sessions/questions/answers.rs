@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 
+use reviewq_protocol::api::sessions::{QuestionMode, QuestionState};
 use reviewq_protocol::events::ResourceKey;
 use reviewq_protocol::ids::{InputId, SubmissionId, TurnId};
 use reviewq_store::WriteTransaction;
@@ -12,7 +13,7 @@ use sha2::{Digest, Sha256};
 
 use super::{
     FIELDS, QuestionAccess, QuestionAdmission, QuestionAnchor, QuestionForm, QuestionKey,
-    QuestionMode, QuestionReceipt, QuestionStatus,
+    QuestionReceipt,
 };
 use crate::Error;
 use crate::actor::{Actor, ActorScope};
@@ -142,7 +143,8 @@ impl QuestionAnswer {
 
     pub async fn replay(&self, digest: [u8; 32]) -> Result<Option<QuestionReceipt>, Error> {
         self.access
-            .store
+            .core
+            .sessions()
             .replay_question(
                 self.access.actor.clone(),
                 self.access.session.clone(),
@@ -155,7 +157,8 @@ impl QuestionAnswer {
 
     pub async fn reserve(&self, receipt: QuestionReceipt) -> Result<QuestionAdmission, Error> {
         self.access
-            .store
+            .core
+            .sessions()
             .reserve_question(
                 self.access.actor.clone(),
                 self.access.session.clone(),
@@ -168,7 +171,8 @@ impl QuestionAnswer {
     pub async fn check(&self) -> Result<(), Error> {
         let current = self
             .access
-            .store
+            .core
+            .sessions()
             .current_session(
                 self.access.actor.clone(),
                 self.access.session.target.run_id().clone(),
@@ -244,7 +248,7 @@ pub(super) fn reserve(
         return Ok(QuestionAdmission::Existing(existing));
     }
     let key = &receipt.key;
-    if receipt.state != QuestionStatus::Submitting || key.anchor.generation.len() != 64 {
+    if receipt.state != QuestionState::Submitting || key.anchor.generation.len() != 64 {
         return Err(Error::InvalidRequest);
     }
     // One answer at a time is sent, and none once an answer is known to have arrived or the
@@ -340,14 +344,14 @@ pub(super) fn receipt(row: &Row<'_>) -> Result<QuestionReceipt, Error> {
     })
 }
 
-pub(super) fn question_state(value: &str) -> Result<QuestionStatus, Error> {
+pub(super) fn question_state(value: &str) -> Result<QuestionState, Error> {
     Ok(match value {
-        "pending" => QuestionStatus::Pending,
-        "submitting" => QuestionStatus::Submitting,
-        "answered" => QuestionStatus::Answered,
-        "closed" => QuestionStatus::Closed,
-        "unavailable" => QuestionStatus::Unavailable,
-        "uncertain" => QuestionStatus::Uncertain,
+        "pending" => QuestionState::Pending,
+        "submitting" => QuestionState::Submitting,
+        "answered" => QuestionState::Answered,
+        "closed" => QuestionState::Closed,
+        "unavailable" => QuestionState::Unavailable,
+        "uncertain" => QuestionState::Uncertain,
         _ => return Err(Error::Internal),
     })
 }

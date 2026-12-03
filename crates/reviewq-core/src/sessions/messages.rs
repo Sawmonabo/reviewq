@@ -3,21 +3,30 @@
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use futures_util::future::BoxFuture;
-use reviewq_protocol::ids::{
-    InputId, MessageId, ReceiptId, ReportHash, ResourceId, ReviewId, RunId, SessionKey,
-    SubmissionId, TurnId,
+use reviewq_protocol::api::sessions::messages::{
+    MessageAttachment as WireAttachment, MessageHistoryItem, MessageHistoryPage,
 };
+use reviewq_protocol::api::sessions::{
+    DeliveryReceipt as ReceiptDto, DeliveryReceiptResponse, DeliveryReceiptState,
+    DeliveryReportRef, DeliveryState as WireDeliveryState, ObservedInputDto,
+    RecordedPurpose as WirePurpose,
+};
+use reviewq_protocol::ids::numbers::SafeCount;
+use reviewq_protocol::ids::{
+    InputId, MessageId, PageCursor, ReceiptId, ReportHash, ResourceId, ReviewId, RunId, SessionKey,
+    SubmissionId, TranscriptItemId, TurnId,
+};
+use reviewq_protocol::reply::{Page, Success};
+use reviewq_protocol::timestamp::Timestamp;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use sha2::{Digest, Sha256};
 
+use crate::Error;
 use crate::actor::Actor;
 use crate::events::{Snapshot, snapshot};
-use crate::reports::authorize_run;
 use crate::rows::{parse, text};
-use crate::sessions::DeliveryState;
 use crate::sessions::identity::LeadTarget;
-use crate::{Core, Error};
+use crate::sessions::{DeliveryOutcome, DeliveryReceipt, DeliveryState, Sessions, authorize_run};
 
 const MAX_MESSAGE_CHARACTERS: usize = 12_000;
 const MAX_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
@@ -190,46 +199,167 @@ pub struct MessageHistory {
     pub cursor_message_id: Option<MessageId>,
 }
 
-/// Reads the one canonical private message history. Admission and recovery use LeadStore.
-pub trait MessageHistoryStore: Send + Sync {
-    fn read_messages(
+/// The history page's cursor: the last item's time, row and shown ID.
+#[derive(serde::Deserialize, serde::Serialize)]
+struct MessageCursor(i64, i64, ResourceId);
+
+impl Sessions<'_> {
+    /// One page of a session's private message history, newest first, at most
+    /// `limit` messages (20 when none is given) and at most 508 KiB of items.
+    pub async fn messages(
+        &self,
+        actor: Actor,
+        run: RunId,
+        session: SessionKey,
+        limit: Option<u16>,
+        cursor: Option<&str>,
+    ) -> Result<Success<MessageHistoryPage>, Error> {
+        let limit = limit.unwrap_or(MAX_MESSAGE_HISTORY_PAGE);
+        let scope =
+            serde_json::to_vec(&("browser-messages-v2", run.as_str(), session.as_str(), limit))
+                .map_err(|_| Error::Internal)?;
+        let core = self.core;
+        let cursor: Option<MessageCursor> = cursor
+            .map(|token| core.decode_cursor(&scope, token))
+            .transpose()?;
+        let after = cursor
+            .as_ref()
+            .map(|MessageCursor(time, row_id, _)| MessagePosition {
+                created_at_ms: *time,
+                row_id: *row_id,
+            });
+        let stored = self
+            .read_messages(actor, run.clone(), session.clone(), after, limit)
+            .await?;
+        if let Some(MessageCursor(_, _, expected)) = cursor {
+            let found = stored
+                .value
+                .cursor_message_id
+                .as_ref()
+                .ok_or(Error::CursorExpired)?;
+            if display_message_id(&run, &session, found.as_str())? != expected {
+                return Err(Error::CursorExpired);
+            }
+        }
+        let mut budget: usize = 512 * 1024 - 4096;
+        let mut last = None;
+        let mut has_more = stored.value.has_more;
+        let mut items = Vec::new();
+        for message in stored.value.items {
+            let time = message.position.created_at_ms;
+            let row_id = message.position.row_id;
+            let item = project_message(&run, &session, message)?;
+            let charge = serde_json::to_vec(&item)
+                .map_err(|_| Error::Internal)?
+                .len()
+                + 1;
+            let Some(remaining) = budget.checked_sub(charge) else {
+                has_more = true;
+                break;
+            };
+            budget = remaining;
+            last = Some(MessageCursor(time, row_id, item.message_id.clone()));
+            items.push(item);
+        }
+        let next_cursor = has_more
+            .then(|| {
+                let last = last.ok_or(Error::PayloadTooLarge)?;
+                PageCursor::new(&core.encode_cursor(&scope, &last)?).map_err(|_| Error::Internal)
+            })
+            .transpose()?;
+        let page = Page::new(items, next_cursor).ok_or(Error::Internal)?;
+        Ok(Success {
+            data: page,
+            cursor: stored.cursor,
+        })
+    }
+
+    /// Reads the one canonical private message history. Admission and recovery write it.
+    pub async fn read_messages(
         &self,
         actor: Actor,
         run: RunId,
         session: SessionKey,
         after: Option<MessagePosition>,
         limit: u16,
-    ) -> BoxFuture<'_, Result<Snapshot<MessageHistory>, Error>>;
+    ) -> Result<Snapshot<MessageHistory>, Error> {
+        if !(1..=MAX_MESSAGE_HISTORY_PAGE).contains(&limit) {
+            return Err(Error::InvalidRequest);
+        }
+        self.core
+            .store()
+            .read(move |tx| {
+                authorize_run(tx, &actor, &run)?;
+                let exists: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM sessions WHERE run_id=?1 AND session_key=?2)",
+                    params![run.as_str(), session.as_str()],
+                    |row| row.get(0),
+                )?;
+                if !exists {
+                    return Err(Error::NotFound);
+                }
+                snapshot(tx, read_page(tx, &run, &session, after, limit)?)
+            })
+            .await
+    }
 }
 
-impl MessageHistoryStore for Core {
-    fn read_messages(
-        &self,
-        actor: Actor,
-        run: RunId,
-        session: SessionKey,
-        after: Option<MessagePosition>,
-        limit: u16,
-    ) -> BoxFuture<'_, Result<Snapshot<MessageHistory>, Error>> {
-        Box::pin(async move {
-            if !(1..=MAX_MESSAGE_HISTORY_PAGE).contains(&limit) {
-                return Err(Error::InvalidRequest);
-            }
-            self.store()
-                .read(move |tx| {
-                    authorize_run(tx, &actor, &run)?;
-                    let exists: bool = tx.query_row(
-                        "SELECT EXISTS(SELECT 1 FROM sessions WHERE run_id=?1 AND session_key=?2)",
-                        params![run.as_str(), session.as_str()],
-                        |row| row.get(0),
-                    )?;
-                    if !exists {
-                        return Err(Error::NotFound);
-                    }
-                    snapshot(tx, read_page(tx, &run, &session, after, limit)?)
-                })
-                .await
+/// A message's receipt as the routes and the agent tools reply with it.
+pub fn project(stored: Snapshot<DeliveryReceipt>) -> Result<DeliveryReceiptResponse, Error> {
+    let row = stored.value;
+    let state = match row.outcome {
+        DeliveryOutcome::Queued => DeliveryReceiptState::Queued { observed_input: () },
+        DeliveryOutcome::Dispatching => DeliveryReceiptState::Dispatching { observed_input: () },
+        DeliveryOutcome::Started(input) => DeliveryReceiptState::Started {
+            observed_input: ObservedInputDto {
+                turn_id: input.turn_id.clone(),
+                entry_id: TranscriptItemId::new(input.entry_id.as_str())
+                    .map_err(|_| Error::Internal)?,
+            },
+        },
+        DeliveryOutcome::Rejected => DeliveryReceiptState::Rejected { observed_input: () },
+        DeliveryOutcome::Uncertain => DeliveryReceiptState::Uncertain { observed_input: () },
+    };
+    let report_ref = row
+        .report_ref
+        .map(|reference| {
+            let resource =
+                |id: &ReceiptId| ResourceId::new(id.as_str()).map_err(|_| Error::Internal);
+            Ok::<_, Error>(DeliveryReportRef {
+                receipt_id: resource(&reference.receipt_id)?,
+                report_hash: reference.report_hash.clone(),
+                current_receipt_id: reference
+                    .current_receipt_id
+                    .as_ref()
+                    .map(resource)
+                    .transpose()?,
+            })
         })
+        .transpose()?;
+    Ok(Success {
+        cursor: stored.cursor,
+        data: ReceiptDto {
+            submission_id: row.submission_id.clone(),
+            run_id: row.target.run_id().clone(),
+            session_key: row.target.session_key().clone(),
+            state,
+            report_ref,
+            created_at: Timestamp::from_unix_milliseconds(row.created_at_ms)
+                .ok_or(Error::Internal)?,
+            updated_at: Timestamp::from_unix_milliseconds(row.updated_at_ms)
+                .ok_or(Error::Internal)?,
+        },
+    })
+}
+
+/// A message's delivery state as the wire names it.
+pub fn recorded_state(value: DeliveryState) -> WireDeliveryState {
+    match value {
+        DeliveryState::Queued => WireDeliveryState::Queued,
+        DeliveryState::Dispatching => WireDeliveryState::Dispatching,
+        DeliveryState::Started => WireDeliveryState::Started,
+        DeliveryState::Rejected => WireDeliveryState::Rejected,
+        DeliveryState::Uncertain => WireDeliveryState::Uncertain,
     }
 }
 
@@ -361,6 +491,58 @@ fn decode(row: &Row<'_>) -> Result<RecordedMessage, Error> {
             .filter(|detail| detail != super::delivery::AWAITING_INPUT),
         followup_batch_id: row.get(16)?,
         updated_at_ms: row.get(14)?,
+    })
+}
+
+fn project_message(
+    run: &RunId,
+    session: &SessionKey,
+    value: RecordedMessage,
+) -> Result<MessageHistoryItem, Error> {
+    let resource = |value: ReceiptId| ResourceId::new(value.as_str()).map_err(|_| Error::Internal);
+    let attachment = value
+        .attachment
+        .map(|value| -> Result<_, Error> {
+            Ok(WireAttachment {
+                receipt_id: value.receipt_id.map(resource).transpose()?,
+                report_hash: value.report_hash,
+                current_receipt_id: value.current_receipt_id.map(resource).transpose()?,
+                quote: value.quote,
+                quote_offset: value
+                    .quote_offset
+                    .map(|offset| SafeCount::new(offset).ok_or(Error::Internal))
+                    .transpose()?,
+            })
+        })
+        .transpose()?;
+    Ok(MessageHistoryItem {
+        message_id: display_message_id(run, session, value.message_id.as_str())?,
+        submission_id: value.submission_id.clone(),
+        purpose: match value.purpose {
+            RecordedPurpose::User => WirePurpose::User,
+            RecordedPurpose::ReportFeedback => WirePurpose::ReportFeedback,
+            RecordedPurpose::Recovery => WirePurpose::Recovery,
+            RecordedPurpose::ThreadFollowup => WirePurpose::ThreadFollowup,
+            RecordedPurpose::Publication => WirePurpose::Publication,
+        },
+        state: recorded_state(value.state),
+        outcome_detail: value.outcome_detail,
+        followup_batch_id: value
+            .followup_batch_id
+            .map(|id| ResourceId::new(&id).map_err(|_| Error::Internal))
+            .transpose()?,
+        text: value.text,
+        attachment,
+        agent_turn_id: value.native_turn_id,
+        transcript_item_id: value
+            .native_entry_id
+            .map(|id| TranscriptItemId::new(id.as_str()).map_err(|_| Error::Internal))
+            .transpose()?,
+        service_admitted: value.service_admitted,
+        created_at: Timestamp::from_unix_milliseconds(value.position.created_at_ms)
+            .ok_or(Error::Internal)?,
+        updated_at: Timestamp::from_unix_milliseconds(value.updated_at_ms)
+            .ok_or(Error::Internal)?,
     })
 }
 

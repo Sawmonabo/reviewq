@@ -15,7 +15,7 @@ use reviewq_utils::hash::update_framed;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use sha2::{Digest, Sha256};
 
-use super::versions::{authorize_run, resource};
+use super::versions::resource;
 use crate::Error;
 use crate::actor::{Actor, ActorScope};
 use crate::events::{Snapshot, snapshot};
@@ -23,6 +23,7 @@ use crate::followups::mark_result_read;
 use crate::receipts::{record_receipt, verify_replay};
 use crate::reports::Reports;
 use crate::rows::{parse, parsed_optional, text};
+use crate::sessions::authorize_run;
 
 const DISPOSITION: &str = "report_disposition";
 const VIEWED: &str = "report_viewed";

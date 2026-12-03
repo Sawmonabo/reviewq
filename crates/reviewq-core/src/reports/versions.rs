@@ -12,16 +12,16 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use super::artifacts::{read_artifact_bytes, section_text};
 use crate::Error;
-use crate::actor::{Actor, ActorScope};
+use crate::actor::Actor;
 use crate::events::{Snapshot, snapshot};
 use crate::markdown::{project_table, require_markdown_budget};
-use crate::queue;
 use crate::reports::{
     ContextRequest, DisplayWindowPosition, DisplayWindowState, MAX_SECTION_SCALARS, PageLimit,
     PublishedFinding, ReportContextRows, Reports,
 };
 use crate::rows::{parse, parsed_optional, text};
 use crate::sessions::MessageBody;
+use crate::sessions::authorize_run;
 
 /// The longest byte range one read of a version's text returns.
 const MAX_SOURCE_BYTES: u64 = 64 * 1024;
@@ -433,37 +433,6 @@ impl Reports<'_> {
             .await
     }
 }
-pub(crate) fn authorize_run(
-    connection: &Connection,
-    actor: &Actor,
-    run: &RunId,
-) -> Result<(), Error> {
-    let access = queue::scope(connection, actor)?;
-    let review = if let ActorScope::AgentSession(identity) = actor.scope() {
-        let lead = queue::lead_for_run(connection, run)?.ok_or(Error::NotFound)?;
-        if identity != lead.binding().identity() {
-            return Err(Error::NotFound);
-        }
-        lead.review_id().clone()
-    } else {
-        let review = connection
-            .query_row(
-                "SELECT review_id FROM runs WHERE run_id=?1",
-                [run.as_str()],
-                |row| row.get::<_, String>(0),
-            )
-            .optional()?
-            .ok_or(Error::NotFound)?;
-        parse(&review)?
-    };
-    queue::allow_review(
-        connection,
-        access,
-        &review,
-        &queue::identity(connection, &review)?,
-    )
-}
-
 pub(crate) fn current_receipt(
     connection: &Connection,
     run: &RunId,

@@ -11,13 +11,13 @@ use sha2::{Digest, Sha256};
 use super::item::{
     CACHED_ITEM_FROM, Context, ITEM_COLUMNS, QueueItem, SCOPE_PREDICATE, project_review, queue_item,
 };
-use super::reviews::{ReadScope, scope};
 use super::{PageContext, Queue, check_limit, make_context, projection};
 use crate::Core;
 use crate::Error;
 use crate::actor::Actor;
 use crate::events::{Snapshot, snapshot};
 use crate::rows::{parse, text};
+use crate::sessions::{ReadScope, scope};
 
 const RUNS: &[u8] = b"reviewq-run-cards-v1";
 

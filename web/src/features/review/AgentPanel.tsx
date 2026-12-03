@@ -296,7 +296,7 @@ function SessionPicker({
             >
               <span className="session-menu-name">
                 <strong>{item.metadata.name ?? `${readable(item.provider)} subagent`}</strong>
-                <small title={item.nativeId}>
+                <small title={item.agentSessionId}>
                   {item.metadata.startedAt
                     ? `${readable(item.provider)} · ${formatActivityTime(item.metadata.startedAt)}`
                     : readable(item.provider)}

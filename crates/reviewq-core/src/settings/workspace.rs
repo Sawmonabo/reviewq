@@ -121,7 +121,10 @@ impl Settings<'_> {
         self.core
             .store()
             .read(move |tx| {
-                if matches!(queue::scope(tx, &actor)?, queue::ReadScope::Review(_)) {
+                if matches!(
+                    crate::sessions::scope(tx, &actor)?,
+                    crate::sessions::ReadScope::Review(_)
+                ) {
                     return Err(Error::Forbidden);
                 }
                 snapshot(tx, context(tx)?)

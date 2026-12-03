@@ -20,7 +20,6 @@ use super::item::{
     CACHED_ITEM_FROM, Context, ITEM_COLUMNS, SCOPE_PREDICATE, project_review, queue_item,
 };
 use super::list::SprintPair;
-use super::reviews::scope;
 use super::runs::{MR_SEARCH, RUN_IDS, RunCard, read_scope, run_ids, signature};
 use super::{LOCK_WAIT, PageContext, Queue, check_limit, make_context, projection, sprints};
 use crate::Core;
@@ -29,6 +28,7 @@ use crate::actor::Actor;
 use crate::events::{Snapshot, snapshot};
 use crate::providers::issue_trackers::provider::IssueTrackerConnection;
 use crate::rows::{parse, text};
+use crate::sessions::scope;
 use crate::settings;
 use crate::settings::workspace::WorkspaceScope;
 

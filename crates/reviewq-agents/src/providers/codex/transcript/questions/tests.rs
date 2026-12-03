@@ -81,7 +81,7 @@ async fn answered_details_and_jump_survive_copy_to_new_generation() {
         .await
         .unwrap();
     assert_eq!(known.len(), 1);
-    assert_eq!(known[0].state, QuestionStatus::Answered);
+    assert_eq!(known[0].state, QuestionState::Answered);
 
     // Keep the original inode allocated so the replacement cannot reuse it.
     fs::rename(rollout, rollout.with_extension("original")).unwrap();
@@ -95,7 +95,7 @@ async fn answered_details_and_jump_survive_copy_to_new_generation() {
     let [form] = forms.as_slice() else {
         panic!("one saved form")
     };
-    assert_eq!(form.state, QuestionStatus::Answered);
+    assert_eq!(form.state, QuestionState::Answered);
     assert_eq!(form.questions[0].options[0].label, "Keep both");
 
     let locator = form.locator.clone().unwrap();
@@ -136,7 +136,7 @@ async fn answered_details_and_jump_survive_copy_to_new_generation() {
             .async_questions(session.clone(), known.clone(), None)
             .await
             .unwrap();
-        assert_eq!(forms[0].state, QuestionStatus::Answered);
+        assert_eq!(forms[0].state, QuestionState::Answered);
         assert!(forms[0].questions.is_empty());
         assert!(forms[0].locator.is_none());
     }
@@ -156,7 +156,7 @@ async fn pending_send_proof_requires_current_generation_and_complete_unanswered_
     let source = locate::open(&CODEX, &session, &cancelled).unwrap().unwrap();
     assert_eq!(
         prove(&source, pending, &cancelled).unwrap().state,
-        QuestionStatus::Pending
+        QuestionState::Pending
     );
 
     let mut relocated = pending.clone();
@@ -166,22 +166,22 @@ async fn pending_send_proof_requires_current_generation_and_complete_unanswered_
         Some(Error::StaleRevision)
     );
     let forms = read(&source, &[relocated], None, &cancelled).unwrap();
-    assert_eq!(forms[0].state, QuestionStatus::Unavailable);
+    assert_eq!(forms[0].state, QuestionState::Unavailable);
     assert!(!forms[0].questions.is_empty());
 
     let mut append = OpenOptions::new().append(true).open(rollout).unwrap();
     append.write_all(reply("other-thread").as_bytes()).unwrap();
     assert_eq!(
         prove(&source, pending, &cancelled).unwrap().state,
-        QuestionStatus::Pending
+        QuestionState::Pending
     );
     append.write_all(reply("thread").as_bytes()).unwrap();
     assert_eq!(
         prove(&source, pending, &cancelled).unwrap().state,
-        QuestionStatus::Answered
+        QuestionState::Answered
     );
     let forms = read(&source, &known, Some(&pending.key.request), &cancelled).unwrap();
-    assert_eq!(forms[0].state, QuestionStatus::Answered);
+    assert_eq!(forms[0].state, QuestionState::Answered);
     append.write_all(b"{").unwrap();
     assert_eq!(
         prove(&source, pending, &cancelled).err(),

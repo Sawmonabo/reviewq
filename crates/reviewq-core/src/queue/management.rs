@@ -11,11 +11,12 @@ use super::item::{
 use super::overview::RunSummary;
 use super::projection;
 use super::refresh::{SourceSync, read_sync};
-use super::reviews::{ReadScope, allow_review, scope};
+use super::reviews::allow_review;
 use super::runs::MR_SEARCH;
 use crate::Error;
 use crate::actor::Actor;
 use crate::rows::{parse, parsed, text};
+use crate::sessions::{ReadScope, scope};
 use crate::settings;
 
 /// A review one of whose runs published a finding titled with the search: one of the reviews

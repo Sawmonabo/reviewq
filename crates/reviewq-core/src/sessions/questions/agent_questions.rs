@@ -1,6 +1,7 @@
 //! Answers sent to an agent's asynchronous questions as messages, and the questions it holds
 //! open.
 
+use reviewq_protocol::api::sessions::QuestionState;
 use reviewq_protocol::events::ResourceKey;
 use reviewq_protocol::ids::{DeliveryId, SubmissionId};
 use reviewq_store::WriteTransaction;
@@ -17,8 +18,8 @@ use crate::rows::{parse, text};
 use crate::sessions::delivery::{find_receipt, insert_intent};
 use crate::sessions::identity::{HostProvider, LeadTarget};
 use crate::sessions::{
-    AsyncQuestionDispatch, DeliveryOutcome, MessageBody, ObservedAsyncQuestion, QuestionAnchor,
-    QuestionKey, QuestionStatus, SubmitMessage,
+    AsyncQuestionDispatch, DeliveryOutcome, MessageBody, ObservedAgentQuestion, QuestionAnchor,
+    QuestionKey, SubmitMessage,
 };
 use crate::transcripts::TranscriptSession;
 use crate::transcripts::session;
@@ -33,7 +34,7 @@ pub(in crate::sessions) fn list(
     session: &TranscriptSession,
     request: Option<&str>,
     active: bool,
-) -> Result<Vec<ObservedAsyncQuestion>, Error> {
+) -> Result<Vec<ObservedAgentQuestion>, Error> {
     let mut statement = db.prepare_cached(&format!(
         "SELECT {FIELDS} FROM agent_questions q
          WHERE (q.run_id,q.session_key)=(?1,?2) AND (?3 IS NULL OR q.request_id=?3)
@@ -56,11 +57,11 @@ pub(in crate::sessions) fn list(
 pub(crate) fn remember(
     db: &Connection,
     session: &TranscriptSession,
-    evidence: &ObservedAsyncQuestion,
+    evidence: &ObservedAgentQuestion,
 ) -> Result<bool, Error> {
     let state = match evidence.state {
-        QuestionStatus::Pending => "pending",
-        QuestionStatus::Answered => "answered",
+        QuestionState::Pending => "pending",
+        QuestionState::Answered => "answered",
         _ => return Err(Error::InvalidRequest),
     };
     let changed = db.execute(
@@ -85,10 +86,10 @@ pub(super) fn admit(
     actor: Actor,
     session: TranscriptSession,
     submission: SubmissionId,
-    question: ObservedAsyncQuestion,
+    question: ObservedAgentQuestion,
     body: MessageBody,
     digest: [u8; 32],
-) -> Result<QuestionStatus, Error> {
+) -> Result<QuestionState, Error> {
     check(tx, &actor, &session)?;
     let target = &session.target;
     if session.binding.identity().provider() != HostProvider::Codex {
@@ -108,7 +109,7 @@ pub(super) fn admit(
     )? {
         return Ok(state);
     }
-    if question.state != QuestionStatus::Pending || !review_open(tx, target)? {
+    if question.state != QuestionState::Pending || !review_open(tx, target)? {
         return Err(Error::PreconditionFailed);
     }
     let current = list(tx, &session, Some(&question.key.request), false)?
@@ -132,7 +133,7 @@ pub(super) fn admit(
         return Err(Error::StaleRevision);
     }
     emit(tx, target)?;
-    Ok(QuestionStatus::Submitting)
+    Ok(QuestionState::Submitting)
 }
 
 pub(super) fn replay(
@@ -142,7 +143,7 @@ pub(super) fn replay(
     submission: &SubmissionId,
     request: &str,
     digest: &[u8; 32],
-) -> Result<Option<QuestionStatus>, Error> {
+) -> Result<Option<QuestionState>, Error> {
     let Some((delivery, recorded)) = find_receipt(db, &actor.key(), OPERATION, submission)? else {
         return Ok(None);
     };
@@ -282,8 +283,8 @@ fn emit(tx: &mut WriteTransaction<'_>, target: &SessionTarget) -> Result<(), Err
     Ok(())
 }
 
-fn evidence(row: &Row<'_>) -> Result<ObservedAsyncQuestion, Error> {
-    Ok(ObservedAsyncQuestion {
+fn evidence(row: &Row<'_>) -> Result<ObservedAgentQuestion, Error> {
+    Ok(ObservedAgentQuestion {
         key: QuestionKey {
             request: row.get(0)?,
             turn: parse(text(row, 1)?)?,

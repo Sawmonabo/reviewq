@@ -19,9 +19,7 @@ use reviewq_core::providers::agents::services::{
 };
 use reviewq_core::providers::agents::transcript::LiveTranscript;
 use reviewq_core::sessions::readiness::NativeWorkflowProof;
-use reviewq_core::sessions::{
-    ClaudeCompanion, LeadStore, MessageHistoryStore, NativeHost, NativeTerminal,
-};
+use reviewq_core::sessions::{ClaudeCompanion, NativeHost, NativeTerminal};
 use reviewq_core::settings::NativeSkills;
 use reviewq_core::system::SystemControl;
 use reviewq_core::transcripts::file::FileTranscripts;
@@ -70,25 +68,19 @@ use reviewq_protocol::ids::numbers::Revision;
 /// Shared application ports for one ReviewQ listener pair.
 pub trait Store:
     EventLog
-    + LeadStore
     + SessionCallbacks
     + Presence
     + Polling
     + QuestionCallbacks
-    + reviewq_core::sessions::QuestionStore
-    + MessageHistoryStore
     + reviewq_core::sessions::recovery::RecoveryStore
 {
 }
 impl<
     S: EventLog
-        + LeadStore
         + SessionCallbacks
         + Presence
         + Polling
         + QuestionCallbacks
-        + reviewq_core::sessions::QuestionStore
-        + MessageHistoryStore
         + reviewq_core::sessions::recovery::RecoveryStore,
 > Store for S
 {

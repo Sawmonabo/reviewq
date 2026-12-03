@@ -178,7 +178,8 @@ pub(super) async fn read_run(
                 session_key: row.session_key.clone(),
                 parent_session_key: row.parent.clone(),
                 provider: provider(row.provider),
-                native_id: ResourceId::new(row.native_id.as_str()).map_err(|_| Error::Internal)?,
+                agent_session_id: ResourceId::new(row.native_id.as_str())
+                    .map_err(|_| Error::Internal)?,
                 cwd: row.cwd.as_path().display().to_string(),
                 metadata: session_metadata(&row.metadata),
             })
@@ -201,8 +202,10 @@ pub(super) async fn read_run(
         review_id: value.lead.review_id().clone(),
         run_id: value.lead.run_id().clone(),
         lead_session_key: value.lead.session_key().clone(),
-        lead_native_id: ResourceId::new(value.lead.binding().identity().native_id().as_str())
-            .map_err(|_| Error::Internal)?,
+        lead_agent_session_id: ResourceId::new(
+            value.lead.binding().identity().native_id().as_str(),
+        )
+        .map_err(|_| Error::Internal)?,
         lead_cwd: value.lead.binding().cwd().as_path().display().to_string(),
         lead_metadata: session_metadata(&value.lead_metadata),
         sessions: Page::new(sessions, next).ok_or(Error::Internal)?,
@@ -240,7 +243,7 @@ pub(super) async fn resolve(
     let run_id = query.run_id.as_deref().map(parse).transpose()?;
     let Snapshot { value, cursor } = entry
         .core
-        .queue()
+        .sessions()
         .resolve_selection(actor, review_id, run_id)
         .await?;
     let review_id = value.review_id().clone();

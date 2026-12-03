@@ -25,7 +25,6 @@ pub use list::{
     QueueFacet, QueueFacets, QueueFilter, QueueListItem, QueueOrder, QueueOwnership, QueuePage,
     QueuePhase, QueuePosition, QueueSortKey, SprintFilter, SprintPair, UnmatchedTicket,
 };
-pub use lookup::SelectedLead;
 pub use management::{FindingMatch, ManagementFilter, ManagementReviews, ManagementRuns};
 pub use overview::{
     DiscussionCounts, ReviewOverview, RunDetail, RunPosition, RunSummary, SessionPosition,
@@ -44,10 +43,8 @@ pub use tracking::{TicketAuthority, TrackReview, TrackedReviewReceipt};
 pub(crate) use discussions::{
     DiscussionInvalidation, discussion_epoch, invalidate_discussions, record_discussions,
 };
-pub use overview::lead_for_run;
 pub(crate) use reviews::{
-    ReadScope, allow_review, check_observation, configured, identity, save_observations,
-    save_review, scope, source,
+    allow_review, check_observation, configured, identity, save_observations, save_review, source,
 };
 pub(crate) use signals::{count_discussions, observe_signals, observe_source};
 pub(crate) use stage::sql_functions;

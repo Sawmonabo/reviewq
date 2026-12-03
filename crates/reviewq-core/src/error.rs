@@ -35,6 +35,10 @@ pub enum Error {
     SessionFolderTooLarge,
     #[error("Resource conflict.")]
     Conflict,
+    /// A target that names more than one review: the reply is `conflict` and lists their
+    /// addresses as its `candidates`.
+    #[error("Resource conflict.")]
+    Ambiguous(Vec<String>),
     #[error("Source revision changed.")]
     StaleRevision,
     #[error("Submission ID already used for different input.")]
@@ -90,7 +94,7 @@ impl Error {
             Self::Unauthorized => ErrorCode::Unauthorized,
             Self::Forbidden => ErrorCode::Forbidden,
             Self::NotFound | Self::SessionFolderTooLarge => ErrorCode::NotFound,
-            Self::Conflict => ErrorCode::Conflict,
+            Self::Conflict | Self::Ambiguous(_) => ErrorCode::Conflict,
             Self::StaleRevision => ErrorCode::StaleRevision,
             Self::IdempotencyConflict => ErrorCode::IdempotencyConflict,
             Self::CursorExpired => ErrorCode::CursorExpired,

@@ -2,13 +2,21 @@
 //! agent observes, and cancelling or completing an episode.
 
 use futures_util::future::BoxFuture;
+use reviewq_protocol::api::sessions::recovery::{
+    CancelRecoveryResponse, Episode as WireEpisode, RecoveryPreferences,
+    RecoveryPreferencesResponse, RecoveryStateResponse,
+};
+use reviewq_protocol::api::sessions::{Kind as WireKind, RecoveryState as WireState};
 use reviewq_protocol::ids::numbers::Revision;
-use reviewq_protocol::ids::{GitSha, ReportHash, RunId, SessionKey, TurnId};
+use reviewq_protocol::ids::{GitSha, ReportHash, ResourceId, RunId, SessionKey, TurnId};
 use reviewq_protocol::labelled;
+use reviewq_protocol::reply::Success;
+use reviewq_protocol::timestamp::Timestamp;
 
 use crate::Error;
 use crate::actor::Actor;
 use crate::events::Snapshot;
+use crate::sessions::Sessions;
 use crate::sessions::identity::LeadTarget;
 use crate::sessions::readiness::ReadyWorkflow;
 
@@ -103,30 +111,6 @@ pub enum ManagedInterruptTarget {
 }
 
 pub trait RecoveryStore: Send + Sync {
-    fn recovery_preferences(
-        &self,
-        actor: Actor,
-    ) -> BoxFuture<'_, Result<Snapshot<Preferences>, Error>>;
-    fn save_recovery_preferences(
-        &self,
-        actor: Actor,
-        expected: Revision,
-        automatic: bool,
-    ) -> BoxFuture<'_, Result<Snapshot<Preferences>, Error>>;
-    fn recovery_state(
-        &self,
-        actor: Actor,
-        run: RunId,
-        session: SessionKey,
-    ) -> BoxFuture<'_, Result<Snapshot<Option<Episode>>, Error>>;
-    fn cancel_recovery(
-        &self,
-        actor: Actor,
-        run: RunId,
-        session: SessionKey,
-        episode_id: String,
-        expected: Revision,
-    ) -> BoxFuture<'_, Result<Snapshot<Episode>, Error>>;
     fn due_recovery(&self) -> BoxFuture<'_, Result<Vec<Candidate>, Error>>;
     fn defer_recovery(
         &self,
@@ -157,79 +141,6 @@ pub trait RecoveryStore: Send + Sync {
 }
 
 impl RecoveryStore for Core {
-    fn recovery_preferences(
-        &self,
-        actor: Actor,
-    ) -> BoxFuture<'_, Result<Snapshot<Preferences>, Error>> {
-        Box::pin(async move {
-            actor.require_operator()?;
-            self.store().read(|db| snapshot(db, preferences(db)?)).await
-        })
-    }
-
-    fn save_recovery_preferences(
-        &self,
-        actor: Actor,
-        expected: Revision,
-        automatic: bool,
-    ) -> BoxFuture<'_, Result<Snapshot<Preferences>, Error>> {
-        Box::pin(async move {
-            actor.require_operator()?;
-            self.store()
-                .write(move |tx| set_preferences(tx, expected, automatic))
-                .await
-        })
-    }
-
-    fn recovery_state(
-        &self,
-        actor: Actor,
-        run: RunId,
-        session: SessionKey,
-    ) -> BoxFuture<'_, Result<Snapshot<Option<Episode>>, Error>> {
-        Box::pin(async move {
-            self.store()
-                .read(move |db| {
-                    let lead = lead(db, &actor, &run, &session)?;
-                    // Only a Codex lead is resumed, so another host's lead has no episode, and
-                    // the managing `get_review`, which reads this for every lead, still answers.
-                    let codex = lead.binding().identity().provider() == HostProvider::Codex;
-                    snapshot(db, if codex { latest(db, &lead)? } else { None })
-                })
-                .await
-        })
-    }
-
-    fn cancel_recovery(
-        &self,
-        actor: Actor,
-        run: RunId,
-        session: SessionKey,
-        episode_id: String,
-        expected: Revision,
-    ) -> BoxFuture<'_, Result<Snapshot<Episode>, Error>> {
-        Box::pin(async move {
-            actor.require_operator()?;
-            self.store().write(move |tx| {
-                let lead=target(tx,&actor,&run,&session)?;
-                let current=latest(tx,&lead)?.ok_or(Error::NotFound)?;
-                if current.id!=episode_id || current.revision!=expected {return Err(Error::StaleRevision);}
-                if matches!(current.state,crate::sessions::recovery::RecoveryState::Complete | crate::sessions::recovery::RecoveryState::Cancelled) {
-                    return snapshot(tx,current);
-                }
-                let changed=tx.execute(
-                    "UPDATE recovery_episodes SET state='cancelled',reason='recovery_cancelled_by_operator',
-                        due_at_ms=NULL,revision=revision+1
-                     WHERE episode_id=?1 AND run_id=?2 AND lead_session_key=?3 AND revision=?4",
-                    params![episode_id,run.as_str(),session.as_str(),expected.as_sqlite_integer()],
-                )?;
-                if changed!=1 {return Err(Error::StaleRevision);}
-                emit(tx,&lead)?;
-                snapshot(tx,latest(tx,&lead)?.ok_or(Error::NotFound)?)
-            }).await
-        })
-    }
-
     fn due_recovery(&self) -> BoxFuture<'_, Result<Vec<Candidate>, Error>> {
         Box::pin(async move {
             self.store()
@@ -352,6 +263,99 @@ impl RecoveryStore for Core {
     }
 }
 
+impl Sessions<'_> {
+    /// Whether ReviewQ resumes a lead's failed turn by itself.
+    pub async fn recovery_preferences(
+        &self,
+        actor: Actor,
+    ) -> Result<RecoveryPreferencesResponse, Error> {
+        actor.require_operator()?;
+        let stored = self
+            .core
+            .store()
+            .read(|db| snapshot(db, preferences(db)?))
+            .await?;
+        Ok(Success {
+            data: project_preferences(stored.value),
+            cursor: stored.cursor,
+        })
+    }
+
+    pub async fn save_recovery_preferences(
+        &self,
+        actor: Actor,
+        expected: Revision,
+        automatic: bool,
+    ) -> Result<RecoveryPreferencesResponse, Error> {
+        actor.require_operator()?;
+        let stored = self
+            .core
+            .store()
+            .write(move |tx| set_preferences(tx, expected, automatic))
+            .await?;
+        Ok(Success {
+            data: project_preferences(stored.value),
+            cursor: stored.cursor,
+        })
+    }
+
+    /// The latest recovery episode of the lead `session` of `run`.
+    pub async fn recovery(
+        &self,
+        actor: Actor,
+        run: RunId,
+        session: SessionKey,
+    ) -> Result<RecoveryStateResponse, Error> {
+        let stored = self
+            .core
+            .store()
+            .read(move |db| {
+                let lead = lead(db, &actor, &run, &session)?;
+                // Only a Codex lead is resumed, so another host's lead has no episode, and
+                // the managing `get_review`, which reads this for every lead, still answers.
+                let codex = lead.binding().identity().provider() == HostProvider::Codex;
+                snapshot(db, if codex { latest(db, &lead)? } else { None })
+            })
+            .await?;
+        Ok(Success {
+            data: stored.value.map(project_episode).transpose()?,
+            cursor: stored.cursor,
+        })
+    }
+
+    pub async fn cancel_recovery(
+        &self,
+        actor: Actor,
+        run: RunId,
+        session: SessionKey,
+        episode_id: String,
+        expected: Revision,
+    ) -> Result<CancelRecoveryResponse, Error> {
+        actor.require_operator()?;
+        let stored = self.core.store().write(move |tx| {
+            let lead=target(tx,&actor,&run,&session)?;
+            let current=latest(tx,&lead)?.ok_or(Error::NotFound)?;
+            if current.id!=episode_id || current.revision!=expected {return Err(Error::StaleRevision);}
+            if matches!(current.state,crate::sessions::recovery::RecoveryState::Complete | crate::sessions::recovery::RecoveryState::Cancelled) {
+                return snapshot(tx,current);
+            }
+            let changed=tx.execute(
+                "UPDATE recovery_episodes SET state='cancelled',reason='recovery_cancelled_by_operator',
+                    due_at_ms=NULL,revision=revision+1
+                 WHERE episode_id=?1 AND run_id=?2 AND lead_session_key=?3 AND revision=?4",
+                params![episode_id,run.as_str(),session.as_str(),expected.as_sqlite_integer()],
+            )?;
+            if changed!=1 {return Err(Error::StaleRevision);}
+            emit(tx,&lead)?;
+            snapshot(tx,latest(tx,&lead)?.ok_or(Error::NotFound)?)
+        }).await?;
+        Ok(Success {
+            data: project_episode(stored.value)?,
+            cursor: stored.cursor,
+        })
+    }
+}
+
 /// The Codex lead `session` of `run` whose recovery the actor may change.
 fn target(
     db: &Connection,
@@ -373,7 +377,7 @@ fn lead(
     run: &RunId,
     session: &SessionKey,
 ) -> Result<LeadTarget, Error> {
-    let lead = queue::lead_for_run(db, run)?.ok_or(Error::NotFound)?;
+    let lead = crate::sessions::lead_for_run(db, run)?.ok_or(Error::NotFound)?;
     if lead.session_key() != session {
         return Err(Error::NotFound);
     }
@@ -453,7 +457,7 @@ pub(crate) fn observe_failure(
 ) -> Result<(), Error> {
     let db = &**tx;
     let lease = &session.target;
-    let Some(lead) = queue::lead_for_run(db, lease.run_id())? else {
+    let Some(lead) = crate::sessions::lead_for_run(db, lease.run_id())? else {
         return Ok(());
     };
     if lead.target() != lease || lead.binding() != &session.binding {
@@ -615,7 +619,7 @@ fn due(db: &Connection) -> Result<Vec<Candidate>, Error> {
     let mut output = Vec::new();
     while let Some(row) = rows.next()? {
         let run: RunId = parse(&row.get::<_, String>(6)?)?;
-        let Some(lead) = queue::lead_for_run(db, &run)? else {
+        let Some(lead) = crate::sessions::lead_for_run(db, &run)? else {
             continue;
         };
         if lead.session_key().as_str() != row.get::<_, String>(7)? {
@@ -652,6 +656,44 @@ fn decode(row: &Row<'_>, due_column: usize) -> Result<Episode, Error> {
         state: parse(&row.get::<_, String>(4)?)?,
         reason: row.get(5)?,
         due_at_ms: row.get(due_column)?,
+    })
+}
+
+fn project_preferences(value: Preferences) -> RecoveryPreferences {
+    RecoveryPreferences {
+        revision: value.revision,
+        auto_resume_codex_reviews: value.automatic,
+    }
+}
+
+fn project_episode(value: Episode) -> Result<WireEpisode, Error> {
+    Ok(WireEpisode {
+        episode_id: ResourceId::new(&value.id).map_err(|_| Error::Internal)?,
+        revision: value.revision,
+        failed_turn_id: value.turn.clone(),
+        kind: match value.kind {
+            RecoveryKind::UsageLimit => WireKind::UsageLimit,
+            RecoveryKind::ModelCapacity => WireKind::ModelCapacity,
+            RecoveryKind::Access => WireKind::Access,
+        },
+        state: match value.state {
+            RecoveryState::Disabled => WireState::Disabled,
+            RecoveryState::Waiting => WireState::Waiting,
+            RecoveryState::Queued => WireState::Queued,
+            RecoveryState::Started => WireState::Started,
+            RecoveryState::Uncertain => WireState::Uncertain,
+            RecoveryState::Cancelled => WireState::Cancelled,
+            RecoveryState::Complete => WireState::Complete,
+        },
+        reason: value.reason,
+        next_attempt_at: if matches!(
+            (value.kind, value.state),
+            (RecoveryKind::ModelCapacity, RecoveryState::Waiting)
+        ) {
+            value.due_at_ms.and_then(Timestamp::from_unix_milliseconds)
+        } else {
+            None
+        },
     })
 }
 

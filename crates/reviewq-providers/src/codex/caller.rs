@@ -8,9 +8,9 @@ use std::sync::Arc;
 
 use reviewq_core::Error;
 use reviewq_core::providers::agents::provider::{AgentSessions, CallerClaim, CallerLookup};
-use reviewq_core::queue::lead_for_run;
 use reviewq_core::reports::runs_called_from;
 use reviewq_core::sessions::identity::{HostProvider, LeadTarget};
+use reviewq_core::sessions::lead_for_run;
 use reviewq_core::sessions::{lead_of_registered_session, runs_with_subagent, subagent_recordings};
 use reviewq_protocol::ids::{AgentSessionId, ResourceId, RunId};
 use rusqlite::Connection;

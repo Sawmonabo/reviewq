@@ -148,7 +148,7 @@ fn due(db: &Connection, limit: u16) -> Result<Vec<PendingCheck>, Error> {
         let batch_id = text(row, 0)?.to_owned();
         let review = parse(text(row, 1)?)?;
         let run = parse(text(row, 2)?)?;
-        let lead = queue::lead_for_run(db, &run)?.ok_or(Error::NotFound)?;
+        let lead = crate::sessions::lead_for_run(db, &run)?.ok_or(Error::NotFound)?;
         if lead.review_id() != &review || lead.session_key().as_str() != text(row, 4)? {
             continue;
         }

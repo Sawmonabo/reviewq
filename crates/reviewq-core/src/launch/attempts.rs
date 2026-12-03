@@ -614,7 +614,7 @@ fn register_bound(
         |row| row.get::<_, Option<String>>(0),
     )?;
     if let Some(run) = found {
-        return crate::queue::lead_for_run(tx, &parse(&run)?)?
+        return crate::sessions::lead_for_run(tx, &parse(&run)?)?
             .filter(|target| {
                 target.binding() == &proof.binding && target.review_id() == &bound.review
             })

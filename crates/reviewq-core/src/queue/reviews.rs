@@ -1,7 +1,5 @@
 //! The stored merge requests: saving what a source observed, finding one, and who may read it.
 
-use std::os::unix::ffi::OsStrExt;
-
 use reviewq_protocol::api::queue::MergeRequestState;
 use reviewq_protocol::events::{MAX_INVALIDATION_KEYS, ResourceKey};
 use reviewq_protocol::ids::ReviewId;
@@ -13,18 +11,10 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 use uuid::Uuid;
 
 use crate::Error;
-use crate::actor::{Actor, ActorScope};
-use crate::providers::agents::identity::AgentIdentity;
 use crate::providers::git_hosting::reviews::{ReviewAuthor, ReviewSource};
 use crate::providers::git_hosting::{GitHostingOrigin, MrIdentity};
 use crate::rows::{parse, parsed, text};
-
-pub(crate) enum ReadScope {
-    Local,
-    /// The agent tools: every configured project, never a retained review of one that is not.
-    Agent,
-    Review(ReviewId),
-}
+use crate::sessions::ReadScope;
 
 impl ReviewSource {
     pub fn web_url(&self) -> Result<String, Error> {
@@ -73,16 +63,6 @@ pub(crate) fn save_observations(
     }
     crate::notifications::publish(tx, &inbox)?;
     Ok(results)
-}
-
-pub(crate) fn scope(connection: &Connection, actor: &Actor) -> Result<ReadScope, Error> {
-    match actor.scope() {
-        ActorScope::LocalOperator => Ok(ReadScope::Local),
-        ActorScope::Agent => Ok(ReadScope::Agent),
-        ActorScope::AgentSession(native) => {
-            native_review(connection, native).map(ReadScope::Review)
-        }
-    }
 }
 
 pub(crate) fn configured(connection: &Connection, identity: &MrIdentity) -> Result<bool, Error> {
@@ -294,21 +274,4 @@ fn on_review_closed(
     let alerts = crate::reports::unresolved_alerts(tx, review, None)?;
     inbox.extend(crate::notifications::withdraw(tx, alerts)?);
     crate::followups::archive_monitor(tx, review, now)
-}
-
-fn native_review(connection: &Connection, native: &AgentIdentity) -> Result<ReviewId, Error> {
-    let review = connection
-        .query_row(
-            "SELECT runs.review_id FROM sessions JOIN runs USING(run_id)
-         WHERE provider=?1 AND agent_home=?2 AND agent_id=?3",
-            params![
-                native.provider().as_str(),
-                native.profile().as_path().as_os_str().as_bytes(),
-                native.native_id().as_str()
-            ],
-            |row| row.get::<_, String>(0),
-        )
-        .optional()?
-        .ok_or(Error::NotFound)?;
-    review.parse().map_err(|_| Error::Internal)
 }

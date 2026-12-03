@@ -20,13 +20,13 @@ use crate::providers::git_hosting::provider::ReviewListing;
 use crate::providers::git_hosting::reviews::ReviewSource;
 use crate::queue;
 use crate::queue::resolve::{ReviewResolution, resolve_review};
-use crate::rows::parse;
+use crate::rows::{parse, parsed, path, text};
+use crate::sessions::Sessions;
 use crate::sessions::identity::{HostProvider, LeadTarget};
 use crate::sessions::session_state::{
     HostActivity, MetadataUpdate, SessionMetadata, activity_columns, record_metadata,
     record_session_state, session_facts,
 };
-use crate::sessions::{LeadStore, NativeLink};
 use crate::{Core, Error};
 
 /// The provider-verified review and lead to register in one transaction.
@@ -42,6 +42,188 @@ pub struct RegisterLead {
     pub native_source: Option<AbsolutePath>,
     pub activity: Option<HostActivity>,
     pub metadata: SessionMetadata,
+}
+
+/// The session a host hook names: the stop gate and the read-back after compaction. A hook
+/// always speaks for the session's own agent, never for a subagent, so only a run's lead
+/// session gets a block or a read-back.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum HookSession {
+    /// Claude's hook: the ReviewQ session key of the linked conversation.
+    Claude(SessionKey),
+    /// Codex's hook: the thread it ran for.
+    Codex(AgentSessionId),
+}
+
+/// One scoped review and its requested or default registered lead.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SelectedLead {
+    review_id: ReviewId,
+    lead: Option<LeadTarget>,
+}
+
+impl SelectedLead {
+    pub fn new(review_id: ReviewId, lead: Option<LeadTarget>) -> Result<Self, Error> {
+        if lead
+            .as_ref()
+            .is_some_and(|target| target.review_id() != &review_id)
+        {
+            return Err(Error::NotFound);
+        }
+        Ok(Self { review_id, lead })
+    }
+
+    pub fn review_id(&self) -> &ReviewId {
+        &self.review_id
+    }
+
+    pub fn lead(&self) -> Option<&LeadTarget> {
+        self.lead.as_ref()
+    }
+}
+
+/// What an actor may read.
+pub(crate) enum ReadScope {
+    /// The local operator: a retained review, or a discovered one in a configured project.
+    Local,
+    /// The agent tools: every configured project, never a retained review of one that is not.
+    Agent,
+    Review(ReviewId),
+}
+
+impl Sessions<'_> {
+    /// Registers a proven lead, or returns the existing lead for an identical registration.
+    pub(crate) async fn register_lead(
+        &self,
+        actor: Actor,
+        input: RegisterLead,
+    ) -> Result<Snapshot<LeadTarget>, Error> {
+        self.core
+            .store()
+            .write(move |tx| register(tx, actor, input))
+            .await
+    }
+
+    /// Rechecks actor scope and confirms the exact run/session is its lead.
+    pub(in crate::sessions) async fn lookup_lead(
+        &self,
+        actor: Actor,
+        run_id: RunId,
+        session_key: SessionKey,
+    ) -> Result<Snapshot<LeadTarget>, Error> {
+        self.core
+            .store()
+            .read(move |tx| {
+                let target = lead_for_run(tx, &run_id)?.ok_or(Error::NotFound)?;
+                if target.session_key() != &session_key {
+                    return Err(Error::NotFound);
+                }
+                allow_target(tx, &actor, &target)?;
+                snapshot(tx, target)
+            })
+            .await
+    }
+
+    /// The lead registered for the agent session `binding` names, when its folder matches too.
+    pub async fn lead(&self, binding: AgentBinding) -> Result<Snapshot<Option<LeadTarget>>, Error> {
+        self.core
+            .store()
+            .read(move |tx| {
+                let target = lead_for_agent_session(tx, binding.identity())?;
+                if let Some(target) = &target {
+                    if target.binding() != &binding {
+                        return Err(Error::Forbidden);
+                    }
+                    allow_target(
+                        tx,
+                        &Actor::agent_session(binding.identity().clone()),
+                        target,
+                    )?;
+                }
+                snapshot(tx, target)
+            })
+            .await
+    }
+
+    /// The run and review of `session`, when `actor` may read them; `None` for a session in no
+    /// run.
+    pub(crate) async fn registered_session(
+        &self,
+        actor: Actor,
+        session: SessionKey,
+    ) -> Result<Option<SessionTarget>, Error> {
+        self.core
+            .store()
+            .read(move |db| {
+                let binding = db
+                    .prepare_cached(
+                        "SELECT r.review_id, r.run_id FROM sessions s JOIN runs r USING(run_id)
+                     WHERE s.session_key=?1",
+                    )?
+                    .query_row([session.as_str()], |row| {
+                        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                    })
+                    .optional()?;
+                let Some((review, run)) = binding else {
+                    return Ok(None);
+                };
+                let review = parse(&review)?;
+                let mr = queue::identity(db, &review)?;
+                queue::allow_review(db, scope(db, &actor)?, &review, &mr)?;
+                Ok(Some(SessionTarget::new(review, parse(&run)?, session)))
+            })
+            .await
+    }
+
+    pub async fn run_for_session(
+        &self,
+        actor: Actor,
+        review: ReviewId,
+        session: SessionKey,
+    ) -> Result<RunId, Error> {
+        self.core.store().read(move |connection| {
+            let access = scope(connection, &actor)?;
+            let mr = queue::identity(connection, &review)?;
+            queue::allow_review(connection, access, &review, &mr)?;
+            let id = connection.query_row(
+                "SELECT r.run_id FROM runs r JOIN sessions s USING(run_id) WHERE r.review_id=?1 AND s.session_key=?2",
+                params![review.as_str(), session.as_str()],
+                |row| row.get::<_, String>(0),
+            ).optional()?.ok_or(Error::NotFound)?;
+            parse(&id)
+        }).await
+    }
+
+    /// An explicit missing or foreign run always returns scoped not-found.
+    pub async fn resolve_selection(
+        &self,
+        actor: Actor,
+        review_id: ReviewId,
+        run_id: Option<RunId>,
+    ) -> Result<Snapshot<SelectedLead>, Error> {
+        self.core.store().read(move |tx| {
+            let access = scope(tx, &actor)?;
+            let identity = queue::identity(tx, &review_id)?;
+            queue::allow_review(tx, access, &review_id, &identity)?;
+            let chosen = match run_id {
+                Some(id) => {
+                    let lead = lead_for_run(tx, &id)?.ok_or(Error::NotFound)?;
+                    if lead.review_id() != &review_id {
+                        return Err(Error::NotFound);
+                    }
+                    Some(lead)
+                }
+                None => {
+                    let latest = tx.query_row(
+                        "SELECT run_id FROM runs WHERE review_id=?1 ORDER BY started_at_ms DESC, run_id DESC LIMIT 1",
+                        [review_id.as_str()], |row| row.get::<_, String>(0),
+                    ).optional()?;
+                    latest.map(|id| lead_for_run(tx, &parse(&id)?)).transpose()?.flatten()
+                }
+            };
+            snapshot(tx, SelectedLead::new(review_id, chosen)?)
+        }).await
+    }
 }
 
 /// The stored review `actor` may register a lead on, in a configured project, with the
@@ -73,7 +255,7 @@ pub async fn authorize_registration(
 
 /// One binding operation for operator selection and host-issued terminal links.
 pub async fn register_proven(
-    store: &(impl LeadStore + ?Sized),
+    core: &Core,
     proof: SessionProof,
     review: ReviewSource,
     expected_settings: Revision,
@@ -83,7 +265,7 @@ pub async fn register_proven(
         .provider()
         .session_key(identity.native_id())
         .map_err(|_| Error::InvalidRequest)?;
-    store
+    core.sessions()
         .register_lead(
             Actor::agent_session(identity.clone()),
             RegisterLead {
@@ -104,13 +286,13 @@ pub async fn register_proven(
 
 /// Links either provider using its independently verified native identity, to the review the
 /// app already holds for `target` when it holds exactly one, otherwise to what the source
-/// resolves.
+/// resolves. A target that names several reviews is `Error::Ambiguous` with their addresses.
 pub async fn link_proven(
     core: &Core,
     source: &dyn ReviewListing,
     proof: SessionProof,
     target: String,
-) -> Result<NativeLink, Error> {
+) -> Result<Snapshot<LeadTarget>, Error> {
     let workspace = core
         .settings()
         .workspace(Actor::local_operator())
@@ -118,11 +300,9 @@ pub async fn link_proven(
         .value;
     let review = match resolve_review(core, source, workspace.projects, target).await? {
         ReviewResolution::Found(review) => review,
-        ReviewResolution::Ambiguous(urls) => return Ok(NativeLink::Ambiguous(urls)),
+        ReviewResolution::Ambiguous(urls) => return Err(Error::Ambiguous(urls)),
     };
-    register_proven(core, proof, review, workspace.revision)
-        .await
-        .map(NativeLink::Linked)
+    register_proven(core, proof, review, workspace.revision).await
 }
 
 pub(crate) fn register(
@@ -255,6 +435,181 @@ pub(crate) fn register(
     snapshot(tx, target)
 }
 
+/// The registered lead of `run_id`, or `None` for a run with none.
+pub fn lead_for_run(connection: &Connection, run_id: &RunId) -> Result<Option<LeadTarget>, Error> {
+    let mut statement = connection.prepare_cached(
+        "SELECT r.review_id, r.lead_session_key, s.provider, s.agent_home, s.agent_id, s.cwd
+         FROM runs r JOIN sessions s ON s.run_id=r.run_id AND s.session_key=r.lead_session_key
+         WHERE r.run_id=?1 AND s.parent_session_key IS NULL",
+    )?;
+    let mut rows = statement.query([run_id.as_str()])?;
+    let Some(row) = rows.next()? else {
+        return Ok(None);
+    };
+    let target = SessionTarget::new(parse(text(row, 0)?)?, run_id.clone(), parse(text(row, 1)?)?);
+    let identity = AgentIdentity::new(parsed(row, 2)?, path(row.get(3)?)?, parse(text(row, 4)?)?);
+    Ok(Some(LeadTarget::new(
+        target,
+        AgentBinding::new(identity, path(row.get(5)?)?),
+    )))
+}
+
+/// The lead whose registered session of `provider` is `agent_id`, on a review of a configured
+/// project. A session registered under two agent homes cannot be told apart and is
+/// `Forbidden`.
+pub fn lead_of_registered_session(
+    db: &Connection,
+    provider: HostProvider,
+    agent_id: &AgentSessionId,
+) -> Result<Option<LeadTarget>, Error> {
+    let mut statement = db.prepare_cached(
+        "SELECT s.session_key FROM sessions s
+         JOIN runs u ON u.run_id=s.run_id AND u.lead_session_key=s.session_key
+         JOIN reviews r ON r.review_id=u.review_id
+         JOIN settings_projects p ON p.origin=r.origin AND p.project_id=r.project_id
+         WHERE s.provider=?1 AND s.agent_id=?2
+         LIMIT 2",
+    )?;
+    let keys: Vec<String> = statement
+        .query_map(params![provider.as_str(), agent_id.as_str()], |row| {
+            row.get(0)
+        })?
+        .collect::<Result<_, _>>()?;
+    match keys.as_slice() {
+        [] => Ok(None),
+        [key] => match run_lead(db, &parse(key)?) {
+            Ok(lead) => Ok(Some(lead)),
+            Err(Error::NotFound) => Ok(None),
+            Err(error) => Err(error),
+        },
+        _ => Err(Error::Forbidden),
+    }
+}
+
+/// The runs that recorded `agent_id`, a session of `provider`, as a subagent: at most two.
+pub fn runs_with_subagent(
+    db: &Connection,
+    provider: HostProvider,
+    agent_id: &AgentSessionId,
+) -> Result<Vec<RunId>, Error> {
+    subagent_runs(
+        db,
+        "SELECT DISTINCT run_id FROM sessions WHERE agent_id=?1 AND provider=?2
+           AND parent_session_key IS NOT NULL LIMIT 2",
+        provider,
+        agent_id,
+    )
+}
+
+/// The run of each recording of `agent_id`, a session of `provider`, as a subagent: at most two.
+/// A session one run recorded twice, under two profiles, gives that run twice.
+pub fn subagent_recordings(
+    db: &Connection,
+    provider: HostProvider,
+    agent_id: &AgentSessionId,
+) -> Result<Vec<RunId>, Error> {
+    subagent_runs(
+        db,
+        "SELECT run_id FROM sessions WHERE agent_id=?1 AND provider=?2
+           AND parent_session_key IS NOT NULL LIMIT 2",
+        provider,
+        agent_id,
+    )
+}
+
+/// The session a hook names, its run, and whether it is that run's registered lead. `None`
+/// for a session in no run, or a Codex thread that two profiles share.
+pub(crate) fn session_in_run(
+    db: &Connection,
+    session: &HookSession,
+) -> Result<Option<(RunId, SessionKey, bool)>, Error> {
+    let (sql, key) = match session {
+        HookSession::Claude(key) => (
+            "SELECT s.run_id, s.session_key, r.lead_session_key=s.session_key
+             FROM sessions s JOIN runs r USING(run_id) WHERE s.session_key=?1",
+            key.as_str(),
+        ),
+        HookSession::Codex(thread) => (
+            "SELECT s.run_id, s.session_key, r.lead_session_key=s.session_key
+             FROM sessions s JOIN runs r USING(run_id)
+             WHERE s.agent_id=?1 AND s.provider='codex' LIMIT 2",
+            thread.as_str(),
+        ),
+    };
+    let mut statement = db.prepare_cached(sql)?;
+    let rows: Vec<(String, String, bool)> = statement
+        .query_map(params![key], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })?
+        .collect::<Result<_, _>>()?;
+    match rows.as_slice() {
+        [(run, session, lead)] => Ok(Some((parse(run)?, parse(session)?, *lead))),
+        _ => Ok(None),
+    }
+}
+
+/// The lead of the run whose registered lead session is `session`, or `NotFound`.
+pub fn run_lead(db: &Connection, session: &SessionKey) -> Result<LeadTarget, Error> {
+    let run = db
+        .query_row(
+            "SELECT r.run_id FROM sessions s
+             JOIN runs r ON r.run_id=s.run_id AND r.lead_session_key=s.session_key
+             WHERE s.session_key=?1",
+            [session.as_str()],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()?
+        .ok_or(Error::NotFound)?;
+    let lead = lead_for_run(db, &parse(&run)?)?.ok_or(Error::NotFound)?;
+    if lead.session_key() != session {
+        return Err(Error::NotFound);
+    }
+    Ok(lead)
+}
+
+/// Refuses a run `actor` may not read.
+pub(crate) fn authorize_run(
+    connection: &Connection,
+    actor: &Actor,
+    run: &RunId,
+) -> Result<(), Error> {
+    let access = scope(connection, actor)?;
+    let review = if let ActorScope::AgentSession(identity) = actor.scope() {
+        let lead = lead_for_run(connection, run)?.ok_or(Error::NotFound)?;
+        if identity != lead.binding().identity() {
+            return Err(Error::NotFound);
+        }
+        lead.review_id().clone()
+    } else {
+        let review = connection
+            .query_row(
+                "SELECT review_id FROM runs WHERE run_id=?1",
+                [run.as_str()],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?
+            .ok_or(Error::NotFound)?;
+        parse(&review)?
+    };
+    queue::allow_review(
+        connection,
+        access,
+        &review,
+        &queue::identity(connection, &review)?,
+    )
+}
+
+/// What `actor` may read: everything, the configured projects, or one review.
+pub(crate) fn scope(connection: &Connection, actor: &Actor) -> Result<ReadScope, Error> {
+    match actor.scope() {
+        ActorScope::LocalOperator => Ok(ReadScope::Local),
+        ActorScope::Agent => Ok(ReadScope::Agent),
+        ActorScope::AgentSession(native) => {
+            session_review(connection, native).map(ReadScope::Review)
+        }
+    }
+}
+
 pub(in crate::sessions) fn lead_for_agent_session(
     tx: &Connection,
     identity: &AgentIdentity,
@@ -270,7 +625,7 @@ pub(in crate::sessions) fn lead_for_agent_session(
     if parent.is_some() {
         return Err(Error::Conflict);
     }
-    let target = queue::lead_for_run(tx, &parse(&run)?)?.ok_or(Error::Conflict)?;
+    let target = lead_for_run(tx, &parse(&run)?)?.ok_or(Error::Conflict)?;
     Ok(Some(target))
 }
 
@@ -287,7 +642,7 @@ pub(in crate::sessions) fn allow_target(
     actor: &Actor,
     target: &LeadTarget,
 ) -> Result<(), Error> {
-    let access = queue::scope(connection, actor)?;
+    let access = scope(connection, actor)?;
     let source = queue::identity(connection, target.review_id())?;
     queue::allow_review(connection, access, target.review_id(), &source)?;
     if let ActorScope::AgentSession(identity) = actor.scope()
@@ -301,9 +656,40 @@ pub(in crate::sessions) fn allow_target(
 pub(crate) fn ensure_lead(db: &Connection, lead: &LeadTarget) -> Result<(), Error> {
     let native = lead.binding().identity();
     if native.provider() != HostProvider::Claude
-        || queue::lead_for_run(db, lead.run_id())?.as_ref() != Some(lead)
+        || lead_for_run(db, lead.run_id())?.as_ref() != Some(lead)
     {
         return Err(Error::NotFound);
     }
     allow_target(db, &Actor::agent_session(native.clone()), lead)
+}
+
+/// The one review of the run whose session the agent session `native` is.
+fn session_review(connection: &Connection, native: &AgentIdentity) -> Result<ReviewId, Error> {
+    let review = connection
+        .query_row(
+            "SELECT runs.review_id FROM sessions JOIN runs USING(run_id)
+         WHERE provider=?1 AND agent_home=?2 AND agent_id=?3",
+            params![
+                native.provider().as_str(),
+                native.profile().as_path().as_os_str().as_bytes(),
+                native.native_id().as_str()
+            ],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()?
+        .ok_or(Error::NotFound)?;
+    review.parse().map_err(|_| Error::Internal)
+}
+
+fn subagent_runs(
+    db: &Connection,
+    sql: &str,
+    provider: HostProvider,
+    agent_id: &AgentSessionId,
+) -> Result<Vec<RunId>, Error> {
+    let mut statement = db.prepare_cached(sql)?;
+    let rows = statement.query_map(params![agent_id.as_str(), provider.as_str()], |row| {
+        row.get::<_, String>(0)
+    })?;
+    rows.map(|run| parse(&run?)).collect()
 }

@@ -9,7 +9,7 @@
 use reviewq_protocol::api::reports::CallerRole;
 use reviewq_protocol::events::ResourceKey;
 use reviewq_protocol::ids::numbers::{RecordRevision, Revision};
-use reviewq_protocol::ids::{AgentSessionId, FindingId, RunId, SessionKey};
+use reviewq_protocol::ids::{FindingId, RunId};
 use reviewq_protocol::tools::Tool;
 use reviewq_protocol::tools::field_errors::FieldError;
 use reviewq_protocol::tools::reviewing::results::{FindingReceipt, NoteReceipt};
@@ -29,17 +29,6 @@ use crate::Error;
 use crate::providers::agents::provider::{CallerLookup, ToolCaller};
 use crate::queue;
 use crate::sessions::identity::HostProvider;
-
-/// The session a host hook names: the stop gate and the read-back after compaction. A hook
-/// always speaks for the session's own agent, never for a subagent, so only a run's lead
-/// session gets a block or a read-back.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum HookSession {
-    /// Claude's hook: the ReviewQ session key of the linked conversation.
-    Claude(SessionKey),
-    /// Codex's hook: the thread it ran for.
-    Codex(AgentSessionId),
-}
 
 /// Who last changed a record.
 #[derive(Clone, Debug, Eq, PartialEq)]

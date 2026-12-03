@@ -8,10 +8,11 @@ use reviewq_protocol::ids::numbers::{EventCursor, Revision};
 use reviewq_store::WriteTransaction;
 use rusqlite::{Connection, OptionalExtension, params};
 
-use super::reviews::{allow_review, scope};
+use super::reviews::allow_review;
 use crate::Core;
 use crate::Error;
 use crate::actor::Actor;
+use crate::sessions::scope;
 use crate::settings;
 
 pub(crate) struct DiscussionEpoch {

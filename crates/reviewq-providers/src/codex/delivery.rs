@@ -129,7 +129,7 @@ impl Codex {
         let automatic = guard.workflow().is_some();
         let followup = guard.is_followup();
         let head = if automatic {
-            match guard.verify_workflow_source().await {
+            match guard.verify_source().await {
                 Ok(head) => Some(head),
                 Err(Error::Conflict | Error::StaleRevision | Error::Forbidden) => {
                     return Err(DeliveryObservation::Rejected);

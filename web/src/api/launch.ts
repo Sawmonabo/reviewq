@@ -57,7 +57,7 @@ export async function registerRun(body: RegisterSessionRequest) {
   if (
     data.provider !== body.provider ||
     data.reviewId !== body.reviewId ||
-    data.nativeId !== body.nativeId
+    data.agentSessionId !== body.agentSessionId
   )
     throw new Error("The registered session identity changed.");
   return data;

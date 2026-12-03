@@ -203,8 +203,9 @@ pub(super) async fn registered_lead(
         context.cwd.clone(),
     );
     let registered = entry
-        .store
-        .lookup_native_lead(binding.clone())
+        .core
+        .sessions()
+        .lead(binding.clone())
         .await?
         .value
         .ok_or(Error::NotFound)?;

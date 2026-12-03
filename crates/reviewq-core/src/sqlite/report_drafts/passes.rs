@@ -7,13 +7,13 @@ use reviewq_protocol::tools::reviewing::results::FindingLine;
 use reviewq_utils::clock::unix_millis;
 use rusqlite::{Connection, params};
 
-use super::caller;
 use crate::Error;
 use crate::reports::passes::{current, describe, lead_seen, open_pass};
 use crate::reports::record_rows::{self, LINE_COLUMNS};
 use crate::reports::records::active_findings;
 use crate::reports::rules::{GateDecision, GateFacts, gate};
-use crate::reports::{GateAnswer, GateRequest, HookSession, ReadBack};
+use crate::reports::{GateAnswer, GateRequest, ReadBack};
+use crate::sessions::HookSession;
 
 const RELEASE: GateAnswer = GateAnswer {
     decision: GateDecision::Release { blocks: 0 },
@@ -31,10 +31,12 @@ pub(crate) fn released(
     if matches!(request.session, HookSession::Codex(_)) && !stop_hook_reported(db)? {
         return Ok(None);
     }
-    Ok(match caller::hook(db, &request.session)? {
-        Some((_, _, true)) => None,
-        _ => Some(RELEASE),
-    })
+    Ok(
+        match crate::sessions::session_in_run(db, &request.session)? {
+            Some((_, _, true)) => None,
+            _ => Some(RELEASE),
+        },
+    )
 }
 
 /// Answers one stop request and, for Codex, stores that its stop hook reported.
@@ -45,7 +47,7 @@ pub(crate) fn answer(db: &Connection, request: &GateRequest) -> Result<GateAnswe
         )?
         .execute([])?;
     }
-    let Some((run, session, true)) = caller::hook(db, &request.session)? else {
+    let Some((run, session, true)) = crate::sessions::session_in_run(db, &request.session)? else {
         return Ok(RELEASE);
     };
     let time = unix_millis().ok_or(Error::Internal)?;
@@ -92,7 +94,7 @@ pub(crate) fn answer(db: &Connection, request: &GateRequest) -> Result<GateAnswe
 
 /// The open pass and every active finding, newest change first, for a run's lead session.
 pub(crate) fn read_back(db: &Connection, session: &HookSession) -> Result<Option<ReadBack>, Error> {
-    let Some((run, _, true)) = caller::hook(db, session)? else {
+    let Some((run, _, true)) = crate::sessions::session_in_run(db, session)? else {
         return Ok(None);
     };
     Ok(Some(ReadBack {

@@ -2,11 +2,11 @@ use std::collections::BTreeMap;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use reviewq_core::Error;
-use reviewq_core::sessions::QuestionStatus;
 use reviewq_core::sessions::identity::LeadTarget;
 use reviewq_core::sessions::interrupt::InterruptState;
 use reviewq_core::sessions::readiness::{Readiness, ReadyWorkflow};
 use reviewq_core::sessions::recovery::{RecoveryAuthorization, RecoveryKind};
+use reviewq_protocol::api::sessions::QuestionState;
 use reviewq_protocol::ids::{ReportHash, TurnId};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -93,9 +93,7 @@ impl Codex {
             .any(|question| {
                 matches!(
                     question.state,
-                    QuestionStatus::Pending
-                        | QuestionStatus::Submitting
-                        | QuestionStatus::Uncertain
+                    QuestionState::Pending | QuestionState::Submitting | QuestionState::Uncertain
                 )
             })
         {

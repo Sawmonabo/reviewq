@@ -1,19 +1,22 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use reviewq_protocol::ids::{AgentSessionId, GitSha, RunId, SessionKey, SubmissionId};
+use reviewq_protocol::ids::{AgentSessionId, DeliveryId, GitSha, RunId, SessionKey, SubmissionId};
 use tokio::time::Instant;
 
-use crate::Error;
 use crate::actor::Actor;
 use crate::events::Snapshot;
+use crate::providers::agents::identity::SessionTarget;
 use crate::retry::until_recorded;
-use crate::sessions::readiness::{ReadinessBinding, Requirement};
+use crate::sessions::identity::HostProvider;
+use crate::sessions::linking::allow_target;
+use crate::sessions::readiness::{self, ReadinessBinding, ReadinessRequirements};
 use crate::sessions::{
-    DeliveryClaim, DeliveryReceipt, DeliveryWork, LeadStore, MessageBody, NativeHost,
-    RecoverableDelivery, SubmitMessage,
+    DeliveryClaim, DeliveryObservation, DeliveryReceipt, DeliveryRecoveryCursor, DeliveryWork,
+    MAX_RECOVERY_LIMIT, MessageBody, MessageReplay, NativeHost, RecoverableDelivery,
+    RecoverableDeliveryState, ReportRef, Sessions, SubmitMessage, lead_for_run,
 };
-use crate::settings;
+use crate::{Core, Error, settings};
 
 /// How long one delivery attempt may take, from its claim to its recorded outcome. The
 /// service cuts `deliver_one` at this time. Within it the host must return its
@@ -27,7 +30,7 @@ const FINISH_RESERVE: Duration = Duration::from_secs(10);
 
 /// The dispatch adapter must call this after preparing the exact native request.
 pub struct DispatchGuard {
-    store: Arc<dyn LeadStore>,
+    core: Core,
     claim: DeliveryClaim,
     workflow_confirmed: bool,
     sources: Arc<settings::State>,
@@ -36,7 +39,7 @@ pub struct DispatchGuard {
 
 /// Checks a saved lead's existing follow-up claim before loading it.
 pub struct FollowupResume {
-    store: Arc<dyn LeadStore>,
+    core: Core,
     claim: DeliveryClaim,
 }
 
@@ -46,7 +49,8 @@ impl FollowupResume {
     }
 
     pub async fn check(self, pending_threads: Vec<AgentSessionId>) -> Result<(), Error> {
-        self.store
+        self.core
+            .sessions()
             .authorize_followup_dispatch(self.claim, pending_threads)
             .await
     }
@@ -82,7 +86,7 @@ impl DispatchGuard {
             return Err(Error::Forbidden);
         }
         Ok(FollowupResume {
-            store: self.store.clone(),
+            core: self.core.clone(),
             claim: self.claim.clone(),
         })
     }
@@ -90,36 +94,20 @@ impl DispatchGuard {
     pub async fn workflow_requirements(
         &self,
     ) -> Result<crate::sessions::readiness::ReadinessRequirements, Error> {
-        self.store.workflow_requirements(&self.claim).await
+        self.core
+            .sessions()
+            .workflow_requirements(&self.claim)
+            .await
     }
 
-    /// Uses the current credential generation to observe the actual remote workflow requirements.
-    pub async fn verify_workflow_source(&self) -> Result<GitSha, Error> {
+    /// Checks the workflow's review at the Git host under the current settings, and answers the
+    /// head it read.
+    pub async fn verify_source(&self) -> Result<GitSha, Error> {
         let guard = self.workflow().ok_or(Error::InvalidRequest)?;
-        let views = self.sources.current().await?;
-        if views.revision != guard.settings || !views.collection_enabled {
-            return Err(Error::StaleRevision);
-        }
-        let reader = views.reader.ok_or(Error::Unavailable)?.reviews;
-        let requirements = self.workflow_requirements().await?;
-        if matches!(requirements.requirement, Requirement::Recovery) {
-            let live = reader
-                .authenticated_review_head(requirements.identity.clone())
-                .await?;
-            requirements.check_review(
-                &live.identity,
-                &live.head_sha,
-                live.state,
-                live.authenticated_actor,
-                &guard.head,
-            )?;
-            return Ok(live.head_sha);
-        }
-        let snapshot = reader
-            .workflow_snapshot(requirements.identity.clone())
-            .await?;
-        requirements.check(&snapshot, &guard.head)?;
-        Ok(snapshot.review.head_sha)
+        self.core
+            .sessions()
+            .verify_source(&self.sources, &self.claim, guard, true)
+            .await
     }
 
     /// Records successful revalidation by the adapter immediately before automatic delivery.
@@ -140,41 +128,26 @@ impl DispatchGuard {
         if self.workflow().is_some() && !self.workflow_confirmed {
             return Err(Error::Forbidden);
         }
+        let sessions = self.core.sessions();
         if self.is_followup() {
-            self.store
+            sessions
                 .authorize_followup_dispatch(self.claim, pending_threads)
                 .await
         } else {
-            self.store.authorize_dispatch(self.claim).await
+            sessions.authorize_dispatch(self.claim).await
         }
     }
 }
 
-pub async fn send_message(
-    store: &(impl LeadStore + ?Sized),
-    actor: Actor,
-    run: RunId,
-    session: SessionKey,
-    submission: SubmissionId,
-    message: MessageBody,
-) -> Result<Snapshot<DeliveryReceipt>, Error> {
-    let target = store.lookup_lead(actor.clone(), run, session).await?.value;
-    store
-        .admit_message(
-            actor,
-            SubmitMessage::user_input(target, submission, message, None),
-        )
-        .await
-}
-
 pub async fn deliver_one(
-    store: Arc<dyn LeadStore>,
+    core: Core,
     host: &dyn NativeHost,
     candidate: RecoverableDelivery,
     sources: Arc<settings::State>,
 ) -> Result<(), Error> {
     let deadline = Instant::now() + DELIVERY_LIMIT - FINISH_RESERVE;
-    let Some(claim) = store
+    let Some(claim) = core
+        .sessions()
         .claim_delivery(candidate.cursor.delivery_id, candidate.state)
         .await?
     else {
@@ -190,7 +163,7 @@ pub async fn deliver_one(
                 text.clone(),
                 report_ref.clone(),
                 DispatchGuard {
-                    store: store.clone(),
+                    core: core.clone(),
                     claim: claim.clone(),
                     workflow_confirmed: false,
                     sources,
@@ -216,23 +189,185 @@ pub async fn deliver_one(
     // The outcome is known now: it is recorded beside the service's cut of this attempt, so a
     // `NotSubmitted` that waits for the store still returns the delivery to the queue.
     until_recorded(move || {
-        let store = store.clone();
+        let core = core.clone();
         let (claim, result) = (claim.clone(), result.clone());
-        async move { store.finish_delivery(claim, result).await }
+        async move { core.sessions().finish_delivery(claim, result).await }
     })
     .await?;
     Ok(())
 }
 
-pub async fn receipt(
-    store: &(impl LeadStore + ?Sized),
-    actor: Actor,
-    run: RunId,
-    session: SessionKey,
-    submission: SubmissionId,
-) -> Result<Snapshot<DeliveryReceipt>, Error> {
-    let lead = store.lookup_lead(actor.clone(), run, session).await?.value;
-    store
-        .read_receipt(actor, lead.target().clone(), submission)
+impl Sessions<'_> {
+    /// Sends a person's message to a lead: `session` of `run`, or the run's lead when none is
+    /// named. Each entry checks that sends are allowed before it calls this.
+    pub async fn send_to_lead(
+        &self,
+        actor: Actor,
+        run: RunId,
+        session: Option<SessionKey>,
+        submission: SubmissionId,
+        text: MessageBody,
+        report: Option<ReportRef>,
+    ) -> Result<Snapshot<DeliveryReceipt>, Error> {
+        let target = match session {
+            Some(session) => self.lookup_lead(actor.clone(), run, session).await?.value,
+            None => {
+                let caller = actor.clone();
+                self.core
+                    .store()
+                    .read(move |db| {
+                        let lead = lead_for_run(db, &run)?.ok_or(Error::NotFound)?;
+                        allow_target(db, &caller, &lead)?;
+                        Ok::<_, Error>(lead)
+                    })
+                    .await?
+            }
+        };
+        self.admit_message(
+            actor,
+            SubmitMessage::user_input(target, submission, text, report),
+        )
         .await
+    }
+
+    /// The receipt of the message `submission` the actor sent to the lead `session` of `run`.
+    pub async fn receipt(
+        &self,
+        actor: Actor,
+        run: RunId,
+        session: SessionKey,
+        submission: SubmissionId,
+    ) -> Result<Snapshot<DeliveryReceipt>, Error> {
+        let lead = self.lookup_lead(actor.clone(), run, session).await?.value;
+        self.read_receipt(actor, lead.target().clone(), submission)
+            .await
+    }
+
+    /// Reads a prior submission before resolving a new recipient among current leads.
+    pub async fn replay_message(
+        &self,
+        actor: Actor,
+        input: MessageReplay,
+    ) -> Result<Option<Snapshot<DeliveryReceipt>>, Error> {
+        self.core
+            .store()
+            .read(move |db| super::replay(db, actor, input))
+            .await
+    }
+
+    /// Scans due dispatch and reconciliation rows in ascending due time and ID order.
+    ///
+    /// Accepts 1 through `MAX_RECOVERY_LIMIT`. Start at None on startup or a new
+    /// reconciliation pass. The last row's cursor continues the current pass.
+    /// State is a hint; dispatch must first confirm queued state and acquire a fence.
+    pub async fn recoverable_deliveries(
+        &self,
+        provider: HostProvider,
+        after: Option<DeliveryRecoveryCursor>,
+        limit: u16,
+    ) -> Result<Vec<RecoverableDelivery>, Error> {
+        if !(1..=MAX_RECOVERY_LIMIT).contains(&limit) {
+            return Err(Error::InvalidRequest);
+        }
+        self.core
+            .store()
+            .read(move |tx| super::recoverable(tx, provider, after, limit))
+            .await
+    }
+
+    /// Earliest durable due time, including work whose backoff has not elapsed.
+    pub async fn next_delivery_due(&self, provider: HostProvider) -> Result<Option<i64>, Error> {
+        self.core
+            .store()
+            .read(move |tx| super::next_due(tx, provider))
+            .await
+    }
+
+    /// Fresh-source proof requirements for exactly one current automatic claim.
+    pub(crate) async fn workflow_requirements(
+        &self,
+        claim: &DeliveryClaim,
+    ) -> Result<ReadinessRequirements, Error> {
+        let claim = claim.clone();
+        self.core
+            .store()
+            .read(move |db| readiness::workflow_requirements(db, claim))
+            .await
+    }
+
+    /// Atomically stores the intent, scoped retry receipt and invalidation.
+    pub(crate) async fn admit_message(
+        &self,
+        actor: Actor,
+        input: SubmitMessage,
+    ) -> Result<Snapshot<DeliveryReceipt>, Error> {
+        self.core
+            .store()
+            .write(move |tx| super::admit(tx, actor, input))
+            .await
+    }
+
+    /// Reads only the initiating actor's receipt at the original address.
+    async fn read_receipt(
+        &self,
+        actor: Actor,
+        target: SessionTarget,
+        submission_id: SubmissionId,
+    ) -> Result<Snapshot<DeliveryReceipt>, Error> {
+        self.core
+            .store()
+            .read(move |tx| super::read_receipt(tx, actor, target, submission_id))
+            .await
+    }
+
+    /// Claims the service delivery ID in the exact expected recoverable state.
+    async fn claim_delivery(
+        &self,
+        delivery_id: DeliveryId,
+        expected_state: RecoverableDeliveryState,
+    ) -> Result<Option<DeliveryClaim>, Error> {
+        self.core
+            .store()
+            .write(move |tx| super::claim(tx, delivery_id, expected_state))
+            .await
+    }
+
+    /// Rechecks the current dispatch fence and authority immediately before agent I/O.
+    async fn authorize_dispatch(&self, claim: DeliveryClaim) -> Result<(), Error> {
+        self.core
+            .store()
+            .write(move |tx| {
+                super::authorize_dispatch(tx, claim.clone())?;
+                super::mark_sent(tx, &claim)
+            })
+            .await
+    }
+
+    /// Also checks live Codex input requests against the registered follow-up family.
+    async fn authorize_followup_dispatch(
+        &self,
+        claim: DeliveryClaim,
+        pending_threads: Vec<AgentSessionId>,
+    ) -> Result<(), Error> {
+        self.core
+            .store()
+            .write(move |tx| {
+                readiness::authorize_followup_dispatch(tx, claim.clone(), pending_threads)?;
+                super::mark_sent(tx, &claim)
+            })
+            .await
+    }
+
+    /// Commits a matching claim and fence. Started also requires its observed delivery ID to
+    /// match the claim. A stale observation returns conflict.
+    async fn finish_delivery(
+        &self,
+        claim: DeliveryClaim,
+        observation: DeliveryObservation,
+    ) -> Result<DeliveryReceipt, Error> {
+        self.core
+            .store()
+            .write(move |tx| super::finish(tx, claim, observation))
+            .await
+    }
 }

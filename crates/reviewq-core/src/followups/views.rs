@@ -157,7 +157,7 @@ pub(super) async fn read_preferences(
     let stored = core
         .store()
         .read(move |db| {
-            queue::scope(db, &actor)?;
+            crate::sessions::scope(db, &actor)?;
             snapshot(db, preferences(db)?)
         })
         .await?;
@@ -368,7 +368,7 @@ pub fn project_preferences(value: Preferences) -> Result<dto::FollowupPreference
 
 /// Refuses an actor who may not see the review.
 pub(crate) fn authorize(db: &Connection, actor: &Actor, review: &ReviewId) -> Result<(), Error> {
-    let access = queue::scope(db, actor)?;
+    let access = crate::sessions::scope(db, actor)?;
     let identity = queue::identity(db, review)?;
     queue::allow_review(db, access, review, &identity)
 }

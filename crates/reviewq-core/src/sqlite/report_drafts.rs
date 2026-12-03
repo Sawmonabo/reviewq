@@ -2,19 +2,19 @@
 //! and finds its caller inside it. A caller tied to no review, or a subagent calling a
 //! lead-only tool, is refused there with the sentence for the calling agent.
 
-pub(crate) mod caller;
 pub(crate) mod passes;
 
 use crate::Error;
 use crate::providers::agents::provider::CallerLookup;
 use crate::reports::{
-    ClosingRead, DraftSnapshot, GateAnswer, GateRequest, HoldReceipt, HookSession, PublishCommit,
+    ClosingRead, DraftSnapshot, GateAnswer, GateRequest, HoldReceipt, PublishCommit,
     PublishOutcome, ReadBack, Reports,
 };
 use crate::sessions::identity::HostProvider;
 use reviewq_protocol::ids::{ReceiptId, RunId};
 
 use crate::reports::{publishing, snapshot};
+use crate::sessions::HookSession;
 
 impl Reports<'_> {
     /// Holds the run's open pass for `wait_for_user` until the lead's next turn starts, and

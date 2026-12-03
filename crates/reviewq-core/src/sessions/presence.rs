@@ -229,7 +229,8 @@ impl Presence for Core {
         Box::pin(async move {
             self.store()
                 .read(move |db| {
-                    let lead = queue::lead_for_run(db, target.run_id())?.ok_or(Error::NotFound)?;
+                    let lead = crate::sessions::lead_for_run(db, target.run_id())?
+                        .ok_or(Error::NotFound)?;
                     if lead.target() != &target {
                         return Err(Error::NotFound);
                     }
@@ -376,7 +377,7 @@ fn heartbeat(
     let db = &**tx;
     let native = lead.binding().identity();
     if native.provider() != HostProvider::Claude
-        || queue::lead_for_run(db, lead.run_id())?.as_ref() != Some(&lead)
+        || crate::sessions::lead_for_run(db, lead.run_id())?.as_ref() != Some(&lead)
     {
         return Err(Error::NotFound);
     }

@@ -12,8 +12,9 @@ use super::passes::owed;
 use super::push_quoted;
 use reviewq_protocol::tools::reviewing::results::FindingLine;
 
-use super::{HookSession, OpenPass, ReadBack, Reports};
+use super::{OpenPass, ReadBack, Reports};
 use crate::Error;
+use crate::sessions::HookSession;
 
 /// The standing rule. The launch input and the selected-thread prompt end with it, the
 /// terminal link returns it and the read-back starts with it, so it reads correctly on its

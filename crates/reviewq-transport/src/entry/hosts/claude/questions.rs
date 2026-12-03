@@ -4,7 +4,8 @@ use axum::Json;
 use axum::extract::State;
 use axum::http::HeaderMap;
 use reviewq_core::Error;
-use reviewq_core::sessions::{ClaudeQuestionAnswers, HeldQuestion, QuestionStatus};
+use reviewq_core::sessions::{ClaudeQuestionAnswers, HeldQuestion};
+use reviewq_protocol::api::sessions::QuestionState;
 use reviewq_protocol::ids::ReportHash;
 use reviewq_protocol::reply::Success;
 use serde::Deserialize;
@@ -76,7 +77,7 @@ pub(super) async fn watch(
         .fence_claude_question(lead.clone(), address.clone(), true)
         .await
     {
-        companion.finish_question(&session, &address, QuestionStatus::Unavailable, None);
+        companion.finish_question(&session, &address, QuestionState::Unavailable, None);
         return Err(error.into());
     }
     let mut shutdown = entry.shutdown.clone();
@@ -90,12 +91,12 @@ pub(super) async fn watch(
             .fence_claude_question(lead.clone(), address.clone(), false)
             .await
         {
-            if companion.finish_question(&session, &address, QuestionStatus::Unavailable, None) {
+            if companion.finish_question(&session, &address, QuestionState::Unavailable, None) {
                 let _ = entry.store.fence_claude_question(lead, address, true).await;
             }
             return Err(error.into());
         }
-    } else if companion.finish_question(&session, &address, QuestionStatus::Unavailable, None) {
+    } else if companion.finish_question(&session, &address, QuestionState::Unavailable, None) {
         let _ = entry.store.fence_claude_question(lead, address, true).await;
     }
     Ok(Json(success(result, entry.committed()?)?))
@@ -134,9 +135,9 @@ pub(super) async fn finish(
         .fence_claude_question(lead.clone(), address.clone(), false)
         .await?;
     let status = match command.status {
-        Outcome::Answered => QuestionStatus::Answered,
-        Outcome::Closed => QuestionStatus::Closed,
-        Outcome::Unavailable => QuestionStatus::Unavailable,
+        Outcome::Answered => QuestionState::Answered,
+        Outcome::Closed => QuestionState::Closed,
+        Outcome::Unavailable => QuestionState::Unavailable,
     };
     let answer_digest: Option<ReportHash> =
         command.answer_digest.as_deref().map(parse).transpose()?;

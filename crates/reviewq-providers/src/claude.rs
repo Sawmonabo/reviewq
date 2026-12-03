@@ -16,9 +16,10 @@ use reviewq_core::providers::agents::provider::{PolledSend, SessionProof, Transc
 use reviewq_core::sessions::identity::HostProvider;
 use reviewq_core::sessions::{
     ClaudeChild, ClaudeCompanion, ClaudeContext, ClaudeQuestionAnswers, HeldQuestion, MessageBody,
-    ProvenSubagent, QuestionStatus,
+    ProvenSubagent,
 };
 use reviewq_core::transcripts::TranscriptSession;
+use reviewq_protocol::api::sessions::QuestionState;
 use reviewq_protocol::ids::{AgentSessionId, InputId, ReportHash};
 use reviewq_protocol::tools::deadlines::LONG;
 use reviewq_utils::fs::AbsolutePath;
@@ -178,7 +179,7 @@ impl ClaudeCompanion for Claude {
         &self,
         session: &TranscriptSession,
         address: &HeldQuestion,
-        status: QuestionStatus,
+        status: QuestionState,
         answer_digest: Option<ReportHash>,
     ) -> bool {
         self.settle_question(session, address, status, answer_digest)

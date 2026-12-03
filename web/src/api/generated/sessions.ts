@@ -89,7 +89,7 @@ export type DeliveryState = "queued" | "dispatching" | "started" | "rejected" | 
  * This interface was referenced by `ApiSchema`'s JSON-Schema
  * via the `definition` "QuestionMode".
  */
-export type QuestionMode = "native" | "async";
+export type QuestionMode = "agent" | "async";
 /**
  * This interface was referenced by `ApiSchema`'s JSON-Schema
  * via the `definition` "QuestionState".
@@ -115,7 +115,7 @@ export type RequestInputSlot = "review_request" | "skill_arguments";
  * via the `definition` "TerminalResult".
  */
 export type TerminalResult = {
-  nativeId: ResourceId;
+  agentSessionId: ResourceId;
   provider: HostProviderDto;
   runId: RunId;
   sessionKey: SessionKey;
@@ -328,18 +328,18 @@ export interface MessageAttachment {
  * via the `definition` "MessageHistoryItem".
  */
 export interface MessageHistoryItem {
+  agentTurnId: TurnId | null;
   attachment: MessageAttachment | null;
   createdAt: Timestamp;
   followupBatchId: ResourceId | null;
   messageId: ResourceId;
-  nativeEntryId: TranscriptItemId | null;
-  nativeTurnId: TurnId | null;
   outcomeDetail: string | null;
   purpose: RecordedPurpose;
   serviceAdmitted: boolean;
   state: DeliveryState;
   submissionId: SubmissionId;
   text: string;
+  transcriptItemId: TranscriptItemId | null;
   updatedAt: Timestamp;
   [k: string]: unknown;
 }
@@ -445,7 +445,7 @@ export interface RecoveryStateResponse {
  * via the `definition` "RegisterSessionRequest".
  */
 export interface RegisterSessionRequest {
-  nativeId: ResourceId;
+  agentSessionId: ResourceId;
   provider: HostProviderDto;
   reviewId: ReviewId;
 }
@@ -454,9 +454,9 @@ export interface RegisterSessionRequest {
  * via the `definition` "RegisteredSession".
  */
 export interface RegisteredSession {
+  agentSessionId: ResourceId;
   cwd: string;
   leadSessionKey: SessionKey;
-  nativeId: ResourceId;
   provider: HostProviderDto;
   reviewCheckout: string | null;
   reviewId: ReviewId;
@@ -504,9 +504,9 @@ export interface RequestInput {
  */
 export interface RunDetail {
   launch: RunLaunchDetails | null;
+  leadAgentSessionId: ResourceId;
   leadCwd: string;
   leadMetadata: SessionMetadata;
-  leadNativeId: ResourceId;
   leadSessionKey: SessionKey;
   requestEvidence?: RequestEvidence | null;
   reviewId: ReviewId;
@@ -560,9 +560,9 @@ export interface SessionSummaryPage {
  * via the `definition` "SessionSummary".
  */
 export interface SessionSummary {
+  agentSessionId: ResourceId;
   cwd: string;
   metadata: SessionMetadata;
-  nativeId: ResourceId;
   parentSessionKey: SessionKey | null;
   provider: HostProviderDto;
   sessionKey: SessionKey;

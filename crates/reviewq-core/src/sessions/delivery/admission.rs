@@ -14,7 +14,6 @@ use crate::actor::Actor;
 use crate::events::Snapshot;
 use crate::events::snapshot;
 use crate::providers::agents::identity::SessionTarget;
-use crate::queue;
 use crate::receipts::record_receipt;
 use crate::reports::authorize_feedback;
 use crate::rows::parse;
@@ -175,7 +174,8 @@ pub(in crate::sessions) fn validate_target(
     actor: &Actor,
     target: &SessionTarget,
 ) -> Result<LeadTarget, Error> {
-    let lead = queue::lead_for_run(connection, target.run_id())?.ok_or(Error::NotFound)?;
+    let lead =
+        crate::sessions::lead_for_run(connection, target.run_id())?.ok_or(Error::NotFound)?;
     if lead.target() != target {
         return Err(Error::NotFound);
     }

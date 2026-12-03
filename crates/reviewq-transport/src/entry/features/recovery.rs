@@ -8,14 +8,13 @@ use reviewq_core::Error;
 use reviewq_core::providers::agents::provider::AgentInterrupts;
 use reviewq_core::sessions::interrupt::{InterruptClaim, InterruptGuard, InterruptState};
 use reviewq_core::sessions::recovery as app;
+use reviewq_protocol::api::sessions::InterruptOutcome;
 use reviewq_protocol::api::sessions::recovery::{
-    CancelRecovery, CancelRecoveryResponse, Episode, InterruptReceipt, InterruptRequest,
-    InterruptResponse, InterruptTarget, InterruptTargetResponse, RecoveryPreferences,
-    RecoveryPreferencesResponse, RecoveryStateResponse, SavePreferences,
+    CancelRecovery, CancelRecoveryResponse, InterruptReceipt, InterruptRequest, InterruptResponse,
+    InterruptTarget, InterruptTargetResponse, RecoveryPreferencesResponse, RecoveryStateResponse,
+    SavePreferences,
 };
-use reviewq_protocol::api::sessions::{InterruptOutcome, RecoveryState};
-use reviewq_protocol::ids::{ResourceId, RunId, SessionKey};
-use reviewq_protocol::timestamp::Timestamp;
+use reviewq_protocol::ids::{RunId, SessionKey};
 use serde::de::DeserializeOwned;
 
 use crate::entry::error::{ApiBytes, ApiPath as Path};
@@ -41,8 +40,9 @@ async fn preferences(
     headers: HeaderMap,
 ) -> Result<Json<RecoveryPreferencesResponse>, ApiError> {
     let actor = entry.auth.browser_actor(&headers, false)?;
-    let stored = entry.store.recovery_preferences(actor).await?;
-    Ok(Json(success(project(stored.value)?, stored.cursor)?))
+    Ok(Json(
+        entry.core.sessions().recovery_preferences(actor).await?,
+    ))
 }
 
 async fn save(
@@ -52,15 +52,17 @@ async fn save(
 ) -> Result<Json<RecoveryPreferencesResponse>, ApiError> {
     let actor = entry.auth.browser_actor(&headers, true)?;
     let input: SavePreferences = read(&bytes)?;
-    let stored = entry
-        .store
-        .save_recovery_preferences(
-            actor,
-            input.expected_revision,
-            input.auto_resume_codex_reviews,
-        )
-        .await?;
-    Ok(Json(success(project(stored.value)?, stored.cursor)?))
+    Ok(Json(
+        entry
+            .core
+            .sessions()
+            .save_recovery_preferences(
+                actor,
+                input.expected_revision,
+                input.auto_resume_codex_reviews,
+            )
+            .await?,
+    ))
 }
 
 async fn current(
@@ -69,14 +71,13 @@ async fn current(
     Path((run, session)): Path<(String, String)>,
 ) -> Result<Json<RecoveryStateResponse>, ApiError> {
     let actor = entry.auth.browser_actor(&headers, false)?;
-    let stored = entry
-        .store
-        .recovery_state(actor, parse(&run)?, parse(&session)?)
-        .await?;
-    Ok(Json(success(
-        stored.value.map(episode).transpose()?,
-        stored.cursor,
-    )?))
+    Ok(Json(
+        entry
+            .core
+            .sessions()
+            .recovery(actor, parse(&run)?, parse(&session)?)
+            .await?,
+    ))
 }
 
 async fn cancel(
@@ -87,17 +88,19 @@ async fn cancel(
 ) -> Result<Json<CancelRecoveryResponse>, ApiError> {
     let actor = entry.auth.browser_actor(&headers, true)?;
     let input: CancelRecovery = read(&bytes)?;
-    let stored = entry
-        .store
-        .cancel_recovery(
-            actor,
-            parse(&run)?,
-            parse(&session)?,
-            input.episode_id.as_str().to_owned(),
-            input.expected_revision,
-        )
-        .await?;
-    Ok(Json(success(episode(stored.value)?, stored.cursor)?))
+    Ok(Json(
+        entry
+            .core
+            .sessions()
+            .cancel_recovery(
+                actor,
+                parse(&run)?,
+                parse(&session)?,
+                input.episode_id.as_str().to_owned(),
+                input.expected_revision,
+            )
+            .await?,
+    ))
 }
 
 async fn interrupt_target(
@@ -216,41 +219,4 @@ fn read<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, Error> {
         return Err(Error::PayloadTooLarge);
     }
     serde_json::from_slice(bytes).map_err(|_| Error::InvalidRequest)
-}
-fn project(value: app::Preferences) -> Result<RecoveryPreferences, Error> {
-    Ok(RecoveryPreferences {
-        revision: value.revision,
-        auto_resume_codex_reviews: value.automatic,
-    })
-}
-pub(in crate::entry) fn episode(value: app::Episode) -> Result<Episode, Error> {
-    use app::{RecoveryKind as Kind, RecoveryState as Status};
-    Ok(Episode {
-        episode_id: ResourceId::new(&value.id).map_err(|_| Error::Internal)?,
-        revision: value.revision,
-        failed_turn_id: value.turn.clone(),
-        kind: match value.kind {
-            Kind::UsageLimit => reviewq_protocol::api::sessions::Kind::UsageLimit,
-            Kind::ModelCapacity => reviewq_protocol::api::sessions::Kind::ModelCapacity,
-            Kind::Access => reviewq_protocol::api::sessions::Kind::Access,
-        },
-        state: match value.state {
-            Status::Disabled => RecoveryState::Disabled,
-            Status::Waiting => RecoveryState::Waiting,
-            Status::Queued => RecoveryState::Queued,
-            Status::Started => RecoveryState::Started,
-            Status::Uncertain => RecoveryState::Uncertain,
-            Status::Cancelled => RecoveryState::Cancelled,
-            Status::Complete => RecoveryState::Complete,
-        },
-        reason: value.reason,
-        next_attempt_at: if matches!(
-            (value.kind, value.state),
-            (Kind::ModelCapacity, Status::Waiting)
-        ) {
-            value.due_at_ms.and_then(Timestamp::from_unix_milliseconds)
-        } else {
-            None
-        },
-    })
 }

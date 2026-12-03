@@ -49,6 +49,10 @@ export interface ErrorBody {
  * via the `definition` "Failure".
  */
 export interface Failure {
+  /**
+   * The reviews a link target could mean, when it named more than one.
+   */
+  candidates?: string[] | null;
   cursor: EventCursor | null;
   error: ErrorBody;
   [k: string]: unknown;

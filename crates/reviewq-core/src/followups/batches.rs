@@ -18,7 +18,6 @@ use uuid::Uuid;
 use super::observations::transfer;
 use super::{ExecutingCheck, PendingCheck, PreparedCheck};
 use crate::Error;
-use crate::queue;
 use crate::reports::passes::open_for_batch;
 use crate::rows::{parse, stored};
 use crate::sessions::DeliveryOutcome;
@@ -178,7 +177,7 @@ pub(crate) fn open_batch(
         note_observation(db, &existing, time, ready, manual)?;
         return Ok(existing);
     }
-    let lead = queue::lead_for_run(db, run)?.ok_or(Error::NotFound)?;
+    let lead = crate::sessions::lead_for_run(db, run)?.ok_or(Error::NotFound)?;
     if lead.review_id() != review {
         return Err(Error::NotFound);
     }
@@ -393,7 +392,7 @@ pub(crate) fn reserve_batch(
     )?;
     if !current
         || settings::revision(db)? != target.settings
-        || queue::lead_for_run(db, &target.run)?.as_ref() != Some(&pending.lead)
+        || crate::sessions::lead_for_run(db, &target.run)?.as_ref() != Some(&pending.lead)
     {
         return Err(Error::StaleRevision);
     }
@@ -642,7 +641,7 @@ pub(crate) fn settle_idle_batch(
     check: ExecutingCheck,
 ) -> Result<(), Error> {
     let lead = &check.lead;
-    if queue::lead_for_run(tx, lead.run_id())?.as_ref() != Some(lead) {
+    if crate::sessions::lead_for_run(tx, lead.run_id())?.as_ref() != Some(lead) {
         return Err(Error::StaleRevision);
     }
     let key = params![

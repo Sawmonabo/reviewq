@@ -14,7 +14,6 @@ use crate::followups::adopt_resumed_turn;
 use crate::providers::agents::provider::LostSessionRecovery;
 use crate::providers::git_hosting::MrIdentity;
 use crate::providers::git_hosting::provider::ReviewListing;
-use crate::queue;
 use crate::reports::reminder::{PRIVATE_WORK, append_rule};
 use crate::rows::parse;
 use crate::sessions::identity::LeadTarget;
@@ -57,7 +56,7 @@ pub(super) fn reserve(tx: &mut WriteTransaction<'_>, input: PreparedRecovery) ->
     let lead = &candidate.lead;
     if !preferences(db)?.automatic
         || settings::revision(db)? != candidate.settings
-        || queue::lead_for_run(db, lead.run_id())?.as_ref() != Some(lead)
+        || crate::sessions::lead_for_run(db, lead.run_id())?.as_ref() != Some(lead)
         || authorization.episode != candidate.episode.id
         || authorization.failed_turn != candidate.episode.turn
         || authorization.kind != candidate.episode.kind

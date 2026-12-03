@@ -3,18 +3,17 @@ use std::sync::{Arc, Mutex};
 
 use axum::Json;
 use axum::extract::State;
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Response};
 use reviewq_core::Error;
+use reviewq_core::events::Snapshot;
 use reviewq_core::providers::agents::provider::HookApproval;
 use reviewq_core::reports::reminder::RULE;
 use reviewq_core::sessions::identity::LeadTarget;
-use reviewq_core::sessions::{
-    ClaudeContext, LiveHooks, NativeHost, NativeLink, link_codex, link_proven,
-};
+use reviewq_core::sessions::{ClaudeContext, LiveHooks, NativeHost, link_codex, link_proven};
 use reviewq_protocol::api::queue::ReviewSelection;
 use reviewq_protocol::ids::AgentSessionId;
-use reviewq_protocol::reply::{Failure, Success};
+use reviewq_protocol::reply::Success;
 use reviewq_utils::fs::AbsolutePath;
 use serde::{Deserialize, Serialize};
 
@@ -40,13 +39,6 @@ struct CodexAddress {
     thread_id: String,
 }
 
-#[derive(Serialize)]
-struct AmbiguousTarget {
-    #[serde(flatten)]
-    failure: Failure,
-    candidates: Vec<String>,
-}
-
 pub(super) async fn link(
     State(entry): State<Arc<Entry>>,
     bridge: Bridge,
@@ -68,10 +60,7 @@ pub(super) async fn link(
         command.target,
     )
     .await?;
-    let notice = match linked {
-        NativeLink::Linked(_) => codex_hooks_notice(&entry, host, thread).await,
-        NativeLink::Ambiguous(_) => None,
-    };
+    let notice = codex_hooks_notice(&entry, host, thread).await;
     link_response(linked, notice)
 }
 
@@ -86,7 +75,7 @@ pub(super) async fn codex_registration(
     let proof = host
         .prove(input.thread_id.parse().map_err(|_| Error::InvalidRequest)?)
         .await?;
-    let registered = entry.store.lookup_native_lead(proof.binding).await?;
+    let registered = entry.core.sessions().lead(proof.binding).await?;
     let lead = registered.value.ok_or(Error::NotFound)?;
     Ok(Json(super::pages::success(
         selection(&lead)?,
@@ -143,12 +132,7 @@ pub(super) async fn claude_registration(
         return Err(Error::Forbidden.into());
     }
     let registered = match claude::verified_context(&entry, command).await {
-        Ok((lead, _)) => Some(
-            entry
-                .store
-                .lookup_native_lead(lead.binding().clone())
-                .await?,
-        ),
+        Ok((lead, _)) => Some(entry.core.sessions().lead(lead.binding().clone()).await?),
         Err(Error::NotFound) => None,
         Err(error) => return Err(error.into()),
     };
@@ -219,26 +203,12 @@ enum HooksNotice {
     Restart,
 }
 
-/// Answers a link: `Linked` for one review, or `409` with the candidates when the target named
-/// several.
+/// Answers a link to one review. A target that named several failed before this with
+/// `Error::Ambiguous`, which the error reply writes as `409` with the candidates.
 fn link_response(
-    result: NativeLink,
+    registered: Snapshot<LeadTarget>,
     hooks_notice: Option<HooksNotice>,
 ) -> Result<Response, ApiError> {
-    let registered = match result {
-        NativeLink::Linked(registered) => registered,
-        NativeLink::Ambiguous(candidates) => {
-            let (_, failure) = super::error::failure(Error::Conflict);
-            return Ok((
-                StatusCode::CONFLICT,
-                Json(AmbiguousTarget {
-                    failure,
-                    candidates,
-                }),
-            )
-                .into_response());
-        }
-    };
     let response = Success {
         data: Linked {
             selection: selection(&registered.value)?,

@@ -7,6 +7,7 @@ use reviewq_core::sessions::identity::HostProvider;
 use reviewq_platform::browser;
 use reviewq_protocol::ids::numbers::EventCursor;
 use reviewq_protocol::ids::{AgentSessionId, ReviewId, RunId, SessionKey};
+use reviewq_protocol::reply;
 use reviewq_transport::{ServiceEndpoint, ServiceIdentity};
 use serde::Deserialize;
 
@@ -65,11 +66,6 @@ struct Linked {
 enum HooksNotice {
     Pending,
     Restart,
-}
-
-#[derive(Deserialize)]
-struct AmbiguousTarget {
-    candidates: Vec<String>,
 }
 
 pub(crate) async fn link(profile: &Path, target: String) -> Result<(), Failure> {
@@ -292,10 +288,14 @@ async fn link_result(response: reqwest::Response) -> Result<Linked, Failure> {
             401 => "ReviewQ did not accept the credential for this link.",
             404 => "The native conversation or requested review could not be verified.",
             409 => {
-                if let Ok(ambiguity) = serde_json::from_slice::<AmbiguousTarget>(&bytes) {
+                if let Ok(reply::Failure {
+                    candidates: Some(candidates),
+                    ..
+                }) = serde_json::from_slice(&bytes)
+                {
                     return Err(format!(
                         "Choose one of these reviews and link its URL.\n{}",
-                        ambiguity.candidates.join("\n")
+                        candidates.join("\n")
                     )
                     .into());
                 }

@@ -260,7 +260,7 @@ fn refused(db: &Connection, run: RunId, caller: &ToolCaller) -> Result<RefusedCl
 
 /// An update's snapshot. `NotFound` for an unknown run, `Conflict` without authority.
 pub(crate) fn update(db: &Connection, run: &RunId) -> Result<DraftSnapshot, Error> {
-    let lead = queue::lead_for_run(db, run)?.ok_or(Error::NotFound)?;
+    let lead = crate::sessions::lead_for_run(db, run)?.ok_or(Error::NotFound)?;
     read(db, lead)?.ok_or(Error::Conflict)
 }
 

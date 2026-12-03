@@ -105,7 +105,7 @@ export function ReviewOverviewPane({
               <div>
                 <dt>Session</dt>
                 <dd>
-                  <code>{run.leadNativeId}</code>
+                  <code>{run.leadAgentSessionId}</code>
                 </dd>
               </div>
               <div>
@@ -164,7 +164,7 @@ export function ReviewOverviewPane({
               <InterruptSession
                 key={run.leadSessionKey}
                 runId={run.runId}
-                nativeId={run.leadNativeId}
+                nativeId={run.leadAgentSessionId}
                 sessionKey={run.leadSessionKey}
               />
             )}

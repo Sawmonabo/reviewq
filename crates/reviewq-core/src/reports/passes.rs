@@ -20,13 +20,14 @@ use super::records::{sequence, unpublished};
 use super::refusals::root;
 use super::rules::GateDecision;
 use super::tool_calls;
-use super::{HookSession, ReportNotice, Reports, capitalized, push_quoted, refusals, sections};
+use super::{ReportNotice, Reports, capitalized, push_quoted, refusals, sections};
 use crate::Error;
 use crate::followups::{frozen, hold_executing_batch, resume_batch};
 use crate::notifications::{Observation, publish, record_notification};
 use crate::providers::agents::provider::CallerLookup;
 use crate::queue;
 use crate::rows::{parse, text};
+use crate::sessions::HookSession;
 use crate::sessions::identity::HostProvider;
 
 /// A pass's state as the lead sees it: a held pass reads as open once the lead's next input

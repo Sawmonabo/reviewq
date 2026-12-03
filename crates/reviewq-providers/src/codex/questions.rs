@@ -11,11 +11,12 @@ use reviewq_core::providers::agents::provider::AgentQuestions;
 use reviewq_core::retry::until_recorded;
 use reviewq_core::sessions::identity::HostProvider;
 use reviewq_core::sessions::{
-    QuestionAccess, QuestionAdmission, QuestionAnswer, QuestionForm, QuestionKey, QuestionMode,
-    QuestionReceipt, QuestionStatus,
+    QuestionAccess, QuestionAdmission, QuestionAnswer, QuestionForm, QuestionKey, QuestionReceipt,
 };
 use reviewq_core::sessions::{request_id, visible};
 use reviewq_core::transcripts::TranscriptSession;
+use reviewq_protocol::api::sessions::QuestionMode;
+use reviewq_protocol::api::sessions::QuestionState;
 use reviewq_protocol::ids::AgentSessionId;
 use reviewq_protocol::tools::deadlines::LONG;
 use serde::Deserialize;
@@ -124,8 +125,8 @@ impl AgentQuestions for Codex {
                 }
                 match form {
                     Some(form) => {
-                        if !(receipt.state == QuestionStatus::Unavailable
-                            && form.state == QuestionStatus::Pending)
+                        if !(receipt.state == QuestionState::Unavailable
+                            && form.state == QuestionState::Pending)
                         {
                             form.state = display_status(receipt.state, Some(form.state));
                         }
@@ -140,7 +141,7 @@ impl AgentQuestions for Codex {
             forms.sort_by_key(|form| {
                 !matches!(
                     form.state,
-                    QuestionStatus::Pending | QuestionStatus::Submitting
+                    QuestionState::Pending | QuestionState::Submitting
                 )
             });
             forms.truncate(8);
@@ -186,7 +187,7 @@ impl AgentQuestions for Codex {
                 return Err(Error::NotFound);
             };
             answer.check_address(&form.request, &form.turn, &form.item)?;
-            if form.state != QuestionStatus::Pending {
+            if form.state != QuestionState::Pending {
                 return Ok(form);
             }
             let secret = answer.validate(&form)?;
@@ -213,7 +214,7 @@ impl AgentQuestions for Codex {
             // question waiting. Its transcript proof runs first, so one that arrived is
             // recorded answered, and the store then refuses to reserve this one.
             for mut earlier in answer.access.attempts(Some(form.request.clone())).await? {
-                if earlier.state == QuestionStatus::Uncertain && earlier.matches(&form) {
+                if earlier.state == QuestionState::Uncertain && earlier.matches(&form) {
                     self.reconcile_question(&answer.access, &mut earlier, path.clone())
                         .await?;
                 }
@@ -237,7 +238,7 @@ impl AgentQuestions for Codex {
                     anchor,
                 },
                 blocking: form.blocking,
-                state: QuestionStatus::Submitting,
+                state: QuestionState::Submitting,
                 digest: (!secret).then_some(digest),
             };
             // A full queue waits its turn; one that stays full refuses before anything is
@@ -284,14 +285,14 @@ async fn answer_in_slot(
     };
     let access = answer.access.clone();
     let (settled, current) = match slot.answer(answer, form.clone()).await {
-        Ok(current) if current.state == QuestionStatus::Unavailable => {
-            (Some(QuestionStatus::Unavailable), current)
+        Ok(current) if current.state == QuestionState::Unavailable => {
+            (Some(QuestionState::Unavailable), current)
         }
         Ok(current) => (None, current),
         Err(failure) => {
             let state = match failure {
-                AnswerError::BeforeSend => QuestionStatus::Unavailable,
-                AnswerError::Uncertain => QuestionStatus::Uncertain,
+                AnswerError::BeforeSend => QuestionState::Unavailable,
+                AnswerError::Uncertain => QuestionState::Uncertain,
             };
             (Some(state), QuestionForm { state, ..form })
         }
@@ -383,21 +384,19 @@ impl Codex {
 
 fn needs_question_proof(receipt: &QuestionReceipt, focused: bool) -> bool {
     receipt.state.can_settle()
-        || (focused && receipt.state == QuestionStatus::Closed && receipt.digest.is_some())
+        || (focused && receipt.state == QuestionState::Closed && receipt.digest.is_some())
 }
 
-fn display_status(durable: QuestionStatus, live: Option<QuestionStatus>) -> QuestionStatus {
+fn display_status(durable: QuestionState, live: Option<QuestionState>) -> QuestionState {
     match (durable, live) {
-        (QuestionStatus::Submitting, Some(QuestionStatus::Submitting)) => {
-            QuestionStatus::Submitting
+        (QuestionState::Submitting, Some(QuestionState::Submitting)) => QuestionState::Submitting,
+        (QuestionState::Submitting | QuestionState::Uncertain, Some(QuestionState::Closed)) => {
+            QuestionState::Closed
         }
-        (QuestionStatus::Submitting | QuestionStatus::Uncertain, Some(QuestionStatus::Closed)) => {
-            QuestionStatus::Closed
-        }
-        (QuestionStatus::Submitting, _) => QuestionStatus::Uncertain,
+        (QuestionState::Submitting, _) => QuestionState::Uncertain,
         // Codex still shows the question waiting, so it takes a new answer; the uncertain one
         // keeps its own record until its transcript proof settles it.
-        (QuestionStatus::Uncertain, Some(QuestionStatus::Pending)) => QuestionStatus::Pending,
+        (QuestionState::Uncertain, Some(QuestionState::Pending)) => QuestionState::Pending,
         (durable, _) => durable,
     }
 }
@@ -411,9 +410,7 @@ impl Questions {
             .filter(|live| {
                 matches!(
                     live.form.state,
-                    QuestionStatus::Pending
-                        | QuestionStatus::Submitting
-                        | QuestionStatus::Uncertain
+                    QuestionState::Pending | QuestionState::Submitting | QuestionState::Uncertain
                 )
             })
             .filter_map(|live| live.thread.parse().ok())
@@ -448,9 +445,9 @@ impl Questions {
                     .filter(|live| live.thread == thread && &live.native_id == id)
                 {
                     live.form.state = match live.form.state {
-                        QuestionStatus::Pending
-                        | QuestionStatus::Submitting
-                        | QuestionStatus::Uncertain => QuestionStatus::Closed,
+                        QuestionState::Pending
+                        | QuestionState::Submitting
+                        | QuestionState::Uncertain => QuestionState::Closed,
                         existing => existing,
                     };
                 }
@@ -467,8 +464,8 @@ impl Questions {
                     .values_mut()
                     .filter(|live| live.thread == thread && live.form.turn.as_str() == turn)
                 {
-                    if live.form.state == QuestionStatus::Pending {
-                        live.form.state = QuestionStatus::Closed;
+                    if live.form.state == QuestionState::Pending {
+                        live.form.state = QuestionState::Closed;
                     }
                 }
             }
@@ -483,7 +480,7 @@ impl Questions {
             || self.0.values().any(|live| {
                 live.thread == native.thread_id
                     && live.native_id == native_id
-                    && (live.form.state != QuestionStatus::Unavailable || live.submission.is_some())
+                    && (live.form.state != QuestionState::Unavailable || live.submission.is_some())
             })
         {
             return;
@@ -496,7 +493,7 @@ impl Questions {
         };
         let request = request_id(&native.thread_id, &native.turn_id, &native.item_id);
         if self.0.get(&request).is_some_and(|prior| {
-            prior.form.state != QuestionStatus::Unavailable || prior.submission.is_some()
+            prior.form.state != QuestionState::Unavailable || prior.submission.is_some()
         }) {
             return;
         }
@@ -512,9 +509,9 @@ impl Questions {
                     turn,
                     item,
                     blocking: native.is_blocking,
-                    mode: QuestionMode::Native,
+                    mode: QuestionMode::Agent,
                     answered_elsewhere: false,
-                    state: QuestionStatus::Pending,
+                    state: QuestionState::Pending,
                     questions,
                     locator: None,
                 },
@@ -535,7 +532,7 @@ impl Questions {
             (
                 !matches!(
                     live.form.state,
-                    QuestionStatus::Pending | QuestionStatus::Submitting
+                    QuestionState::Pending | QuestionState::Submitting
                 ),
                 std::cmp::Reverse(live.seen),
             )
@@ -558,7 +555,7 @@ impl Questions {
             .get_mut(&answer.request)
             .filter(|live| live.thread == answer.identity().native_id().as_str())
             .ok_or(Error::NotFound)?;
-        if live.form.state != QuestionStatus::Pending {
+        if live.form.state != QuestionState::Pending {
             return Ok((live.form.clone(), None));
         }
         if live.form != expected || live.submission.is_some() {
@@ -568,7 +565,7 @@ impl Questions {
         live.submission = Some(Submission {
             expires: Instant::now() + Duration::from_secs(MAX_RESULT_SECONDS),
         });
-        live.form.state = QuestionStatus::Submitting;
+        live.form.state = QuestionState::Submitting;
         let answers = answer
             .answers
             .into_iter()
@@ -583,8 +580,8 @@ impl Questions {
     pub(super) fn disconnect(&mut self) {
         for live in self.0.values_mut() {
             live.form.state = match live.form.state {
-                QuestionStatus::Pending => QuestionStatus::Unavailable,
-                QuestionStatus::Submitting => QuestionStatus::Uncertain,
+                QuestionState::Pending => QuestionState::Unavailable,
+                QuestionState::Submitting => QuestionState::Uncertain,
                 existing => existing,
             };
         }
@@ -596,8 +593,8 @@ impl Questions {
             .0
             .values()
             .filter_map(|live| match live.form.state {
-                QuestionStatus::Pending => Some(live.seen + CACHE_LIFETIME),
-                QuestionStatus::Submitting => live.submission.as_ref().map(|value| value.expires),
+                QuestionState::Pending => Some(live.seen + CACHE_LIFETIME),
+                QuestionState::Submitting => live.submission.as_ref().map(|value| value.expires),
                 _ => None,
             })
             .min()
@@ -609,13 +606,13 @@ impl Questions {
         let now = Instant::now();
         self.0.retain(|_, live| now - live.seen <= CACHE_LIFETIME);
         for live in self.0.values_mut() {
-            if live.form.state == QuestionStatus::Submitting
+            if live.form.state == QuestionState::Submitting
                 && live
                     .submission
                     .as_ref()
                     .is_some_and(|value| value.expires <= now)
             {
-                live.form.state = QuestionStatus::Uncertain;
+                live.form.state = QuestionState::Uncertain;
             }
         }
     }

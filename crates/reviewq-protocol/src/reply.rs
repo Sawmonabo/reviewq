@@ -33,6 +33,9 @@ impl<T> Page<T> {
 pub struct Failure {
     pub error: ErrorBody,
     pub cursor: Option<EventCursor>,
+    /// The reviews a link target could mean, when it named more than one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub candidates: Option<Vec<String>>,
 }
 
 /// A safe error projection suitable for the requesting client.

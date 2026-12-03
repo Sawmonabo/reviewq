@@ -32,7 +32,9 @@ export function timelineRows(
   groupKeys: ReadonlySet<string>,
 ): VisibleRow[] {
   const byEntry = new Map(
-    messages.flatMap((item) => (item.nativeEntryId ? [[item.nativeEntryId, item] as const] : [])),
+    messages.flatMap((item) =>
+      item.transcriptItemId ? [[item.transcriptItemId, item] as const] : [],
+    ),
   );
   const byMessage = new Map(messages.map((item) => [item.messageId, item] as const));
   const linked = new Set<string>();
@@ -43,13 +45,13 @@ export function timelineRows(
     const correlated = entry.messageId ? byMessage.get(entry.messageId) : undefined;
     if (!confirmed && !correlated && !entry.messageId) continue;
     if (!entry.parts.some((part) => part.kind === "user_prompt")) continue;
-    const exact = confirmed && (!entry.turnId || confirmed.nativeTurnId === entry.turnId);
-    const candidate = exact ? confirmed : correlated?.nativeEntryId ? undefined : correlated;
+    const exact = confirmed && (!entry.turnId || confirmed.agentTurnId === entry.turnId);
+    const candidate = exact ? confirmed : correlated?.transcriptItemId ? undefined : correlated;
     const delivery = candidate && !linked.has(candidate.messageId) ? candidate : undefined;
     if (delivery) linked.add(delivery.messageId);
     const key = entry.messageId && deliveryRowKey(entry.messageId);
     const deliveryKey =
-      key && !deliveryKeys.has(key) && (!correlated?.nativeEntryId || correlated === delivery)
+      key && !deliveryKeys.has(key) && (!correlated?.transcriptItemId || correlated === delivery)
         ? key
         : undefined;
     if (deliveryKey) deliveryKeys.add(deliveryKey);

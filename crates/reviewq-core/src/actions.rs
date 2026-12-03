@@ -15,8 +15,8 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::actor::Actor;
 use crate::events::{Snapshot, snapshot};
-use crate::reports::authorize_run;
 use crate::rows::{parse, parsed_optional, text};
+use crate::sessions::authorize_run;
 use crate::{Core, Error};
 
 pub(crate) use checks::{emit, verified_lead};

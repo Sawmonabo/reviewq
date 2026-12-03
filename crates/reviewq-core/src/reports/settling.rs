@@ -320,7 +320,7 @@ fn candidates(db: &Connection) -> Result<Vec<SettleCandidate>, Error> {
 /// Records a failure once per run, pass and kind. An unfinished selected-thread pass holds
 /// its batch for input, so a successor batch can take over its records once its slot goes.
 fn record_failure(tx: &mut WriteTransaction<'_>, failure: &FailureRecord) -> Result<(), Error> {
-    let lead = queue::lead_for_run(tx, &failure.run)?.ok_or(Error::NotFound)?;
+    let lead = crate::sessions::lead_for_run(tx, &failure.run)?.ok_or(Error::NotFound)?;
     let time = unix_millis().ok_or(Error::Internal)?;
     let noted = delivery_failures::note(tx, &lead, failure, time)?;
     if failure.kind == FailureKind::UnfinishedReview

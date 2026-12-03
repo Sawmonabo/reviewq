@@ -12,7 +12,6 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::Error;
 use crate::actor::Actor;
-use crate::queue;
 use crate::rows::parse;
 use crate::sessions::identity::LeadTarget;
 use crate::sessions::linking::allow_target;
@@ -159,7 +158,7 @@ fn scoped(
     run: &RunId,
     session: &SessionKey,
 ) -> Result<LeadTarget, Error> {
-    let target = queue::lead_for_run(db, run)?.ok_or(Error::NotFound)?;
+    let target = crate::sessions::lead_for_run(db, run)?.ok_or(Error::NotFound)?;
     if target.session_key() != session {
         return Err(Error::NotFound);
     }

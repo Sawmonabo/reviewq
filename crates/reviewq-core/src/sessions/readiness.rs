@@ -25,7 +25,9 @@ use crate::sessions::delivery::{
 use crate::sessions::identity::{HostProvider, LeadTarget};
 use crate::sessions::linking::bytes;
 use crate::sessions::questions::agent_questions;
-use crate::sessions::{DeliveryClaim, DeliveryWork, MessageBody, MessagePurpose, SubmitMessage};
+use crate::sessions::{
+    DeliveryClaim, DeliveryWork, MessageBody, MessagePurpose, Sessions, SubmitMessage,
+};
 use crate::settings;
 use crate::sqlite::followups::work::CODEX_CONTEXT_READY;
 
@@ -230,6 +232,53 @@ pub trait NativeWorkflowProof: Send + Sync {
         turn: Option<TurnId>,
         call_id: String,
     ) -> BoxFuture<'_, Result<ActiveCall, Error>>;
+}
+
+impl Sessions<'_> {
+    /// Checks the review of an automatic claim at the Git host and answers the head it read.
+    /// With `check_settings` (the direct send) the settings must still be `guard`'s and
+    /// collection on; the polling send checks neither, as it never has. A `Recovery` claim
+    /// reads the authenticated review head, every other the workflow snapshot.
+    pub async fn verify_source(
+        &self,
+        sources: &settings::State,
+        claim: &DeliveryClaim,
+        guard: &MessageReadiness,
+        check_settings: bool,
+    ) -> Result<GitSha, Error> {
+        let checked = if check_settings {
+            let views = sources.current().await?;
+            if views.revision != guard.settings || !views.collection_enabled {
+                return Err(Error::StaleRevision);
+            }
+            Some(views.reader.ok_or(Error::Unavailable)?.reviews)
+        } else {
+            None
+        };
+        let requirements = self.workflow_requirements(claim).await?;
+        let reader = match checked {
+            Some(reader) => reader,
+            None => sources.reader().await?,
+        };
+        if matches!(requirements.requirement, Requirement::Recovery) {
+            let live = reader
+                .authenticated_review_head(requirements.identity.clone())
+                .await?;
+            requirements.check_review(
+                &live.identity,
+                &live.head_sha,
+                live.state,
+                live.authenticated_actor,
+                &guard.head,
+            )?;
+            return Ok(live.head_sha);
+        }
+        let snapshot = reader
+            .workflow_snapshot(requirements.identity.clone())
+            .await?;
+        requirements.check(&snapshot, &guard.head)?;
+        Ok(snapshot.review.head_sha)
+    }
 }
 
 pub(crate) fn admit_automatic_message(

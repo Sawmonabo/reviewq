@@ -9,7 +9,6 @@ use reviewq_utils::clock::unix_millis;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use crate::providers::agents::identity::SessionTarget;
-use crate::queue;
 use crate::rows::{parse, text};
 use crate::sessions::identity::{HostProvider, LeadTarget};
 use crate::sessions::questions::agent_questions;
@@ -21,9 +20,7 @@ pub(super) use admission::{admit, find_receipt, insert_intent, read_receipt, rep
 pub(super) use admission::{request_hasher, validate_target};
 pub(super) use claims::{authorize_dispatch, claim};
 pub(super) use outcome::{finish, finish_claude_drop};
-pub use send_loop::{
-    DELIVERY_LIMIT, DispatchGuard, FollowupResume, deliver_one, receipt, send_message,
-};
+pub use send_loop::{DELIVERY_LIMIT, DispatchGuard, FollowupResume, deliver_one};
 
 mod admission;
 mod claims;
@@ -334,7 +331,7 @@ fn registered_lead(connection: &Connection, delivery: &Delivery) -> Result<LeadT
         let session = agent_questions::binding(connection, &delivery.receipt.target)?;
         return Ok(LeadTarget::new(session.target, session.binding));
     }
-    let target = queue::lead_for_run(connection, delivery.receipt.target.run_id())?
+    let target = crate::sessions::lead_for_run(connection, delivery.receipt.target.run_id())?
         .ok_or(Error::Internal)?;
     if target.target() != &delivery.receipt.target {
         return Err(Error::Internal);

@@ -8,10 +8,11 @@ use std::path::PathBuf;
 use reviewq_core::Error;
 use reviewq_core::providers::agents::identity::AgentBinding;
 use reviewq_core::sessions::identity::HostProvider;
-use reviewq_core::sessions::{QuestionAnchor, QuestionKey, QuestionStatus, answer_digest};
+use reviewq_core::sessions::{QuestionAnchor, QuestionKey, answer_digest};
 use reviewq_core::transcripts::file::json::{ID_BYTES, invalid, string};
 use reviewq_core::transcripts::file::{Cancel, locate, position, reader};
 use reviewq_core::transcripts::{TranscriptParent, TranscriptSession};
+use reviewq_protocol::api::sessions::QuestionState;
 use reviewq_protocol::ids::TurnId;
 use serde::Deserialize;
 use struson::reader::{JsonReader, JsonStreamReader, ValueType};
@@ -74,7 +75,7 @@ pub async fn codex_question_answered(
     path: PathBuf,
     key: QuestionKey,
     digest: Option<[u8; 32]>,
-) -> Result<Option<QuestionStatus>, Error> {
+) -> Result<Option<QuestionState>, Error> {
     if session.binding.identity().provider() != HostProvider::Codex {
         return Err(Error::Forbidden);
     }
@@ -126,13 +127,13 @@ pub async fn codex_question_answered(
                 break;
             }
             match answer(lines.input(start, end), &key, digest, !ended) {
-                Ok(Some(QuestionStatus::Answered)) => return Ok(Some(QuestionStatus::Answered)),
-                Ok(Some(QuestionStatus::Closed)) => ended = true,
+                Ok(Some(QuestionState::Answered)) => return Ok(Some(QuestionState::Answered)),
+                Ok(Some(QuestionState::Closed)) => ended = true,
                 _ => {}
             }
             start = end;
         }
-        Ok(ended.then_some(QuestionStatus::Closed))
+        Ok(ended.then_some(QuestionState::Closed))
     })
     .await
     .map_err(|_| Error::Unavailable)?
@@ -252,7 +253,7 @@ fn answer(
     key: &QuestionKey,
     expected_digest: Option<[u8; 32]>,
     allow_implicit_turn: bool,
-) -> Result<Option<QuestionStatus>, Error> {
+) -> Result<Option<QuestionState>, Error> {
     let (mut kind, mut call, mut turn, mut output) = (None, None, None, None);
     let record_type = envelope::read(input, |level, name, reader| match (level, name) {
         (Level::Payload, "type") => string(reader, ID_BYTES).map(|value| kind = value),
@@ -279,7 +280,7 @@ fn answer(
             _ => false,
         }
     {
-        return Ok(Some(QuestionStatus::Closed));
+        return Ok(Some(QuestionState::Closed));
     }
     if record_type != RecordType::ResponseItem
         || ResponseType::of(kind.as_deref()) != ResponseType::FunctionCallOutput
@@ -295,7 +296,7 @@ fn answer(
         .as_deref()
         .and_then(|value| serde_json::from_slice::<ResultPayload>(value).ok())
     else {
-        return Ok(Some(QuestionStatus::Closed));
+        return Ok(Some(QuestionState::Closed));
     };
     let normalized = result
         .answers
@@ -304,9 +305,9 @@ fn answer(
         .collect::<BTreeMap<_, _>>();
     Ok(Some(
         if answer_digest(&normalized).ok() == expected_digest && expected_digest.is_some() {
-            QuestionStatus::Answered
+            QuestionState::Answered
         } else {
-            QuestionStatus::Closed
+            QuestionState::Closed
         },
     ))
 }

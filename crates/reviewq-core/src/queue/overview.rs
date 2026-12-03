@@ -5,14 +5,14 @@ use reviewq_protocol::ids::{AgentSessionId, ReviewId, RunId, SessionKey};
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::item::{ITEM_COLUMNS, ITEM_FROM, QueueItem, queue_item};
-use super::reviews::{allow_review, scope};
+use super::reviews::allow_review;
 use super::{PageContext, focus, page_context};
 use crate::Error;
 use crate::actor::Actor;
 use crate::decisions::{self, Frontier};
-use crate::providers::agents::identity::{AgentBinding, AgentIdentity, SessionTarget};
 use crate::rows::{parse, parsed, path, text};
 use crate::sessions::identity::{HostProvider, LeadTarget};
+use crate::sessions::{lead_for_run, scope};
 use crate::settings;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -73,25 +73,6 @@ pub struct RunDetail {
     pub next_session: Option<SessionPosition>,
     pub launch: Option<crate::launch::LaunchDetails>,
     pub request_evidence: Option<crate::launch::RequestEvidence>,
-}
-
-/// The registered lead of `run_id`, or `None` for a run with none.
-pub fn lead_for_run(connection: &Connection, run_id: &RunId) -> Result<Option<LeadTarget>, Error> {
-    let mut statement = connection.prepare_cached(
-        "SELECT r.review_id, r.lead_session_key, s.provider, s.agent_home, s.agent_id, s.cwd
-         FROM runs r JOIN sessions s ON s.run_id=r.run_id AND s.session_key=r.lead_session_key
-         WHERE r.run_id=?1 AND s.parent_session_key IS NULL",
-    )?;
-    let mut rows = statement.query([run_id.as_str()])?;
-    let Some(row) = rows.next()? else {
-        return Ok(None);
-    };
-    let target = SessionTarget::new(parse(text(row, 0)?)?, run_id.clone(), parse(text(row, 1)?)?);
-    let identity = AgentIdentity::new(parsed(row, 2)?, path(row.get(3)?)?, parse(text(row, 4)?)?);
-    Ok(Some(LeadTarget::new(
-        target,
-        AgentBinding::new(identity, path(row.get(5)?)?),
-    )))
 }
 
 pub(super) fn overview(

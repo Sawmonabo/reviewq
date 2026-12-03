@@ -46,14 +46,15 @@ async fn resolve(
         HostProvider::Codex => HostProviderDto::Codex,
         HostProvider::Claude => HostProviderDto::Claude,
     };
-    let native_id = ResourceId::new(identity.native_id().as_str()).map_err(|_| Error::Internal)?;
+    let agent_session_id =
+        ResourceId::new(identity.native_id().as_str()).map_err(|_| Error::Internal)?;
     let handoff = entry.terminal.terminal(found.value, open).await?;
     Ok(Json(success(
         TerminalResult {
             run_id: RunId::new(&run).map_err(|_| Error::Internal)?,
             session_key: SessionKey::new(&session).map_err(|_| Error::Internal)?,
             provider,
-            native_id,
+            agent_session_id,
             handoff,
         },
         found.cursor,

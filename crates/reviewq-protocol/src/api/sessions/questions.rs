@@ -1,4 +1,4 @@
-//! Live native question forms and explicit human responses.
+//! Live agent question forms and explicit human responses.
 
 use std::collections::BTreeMap;
 

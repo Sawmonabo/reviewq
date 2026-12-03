@@ -27,7 +27,7 @@ impl Actions<'_> {
     pub async fn run_lead(&self, session: SessionKey) -> Result<LeadTarget, Error> {
         self.core
             .store()
-            .read(move |db| crate::sqlite::report_drafts::caller::run_lead(db, &session))
+            .read(move |db| crate::sessions::run_lead(db, &session))
             .await
     }
 

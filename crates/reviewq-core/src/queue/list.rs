@@ -13,12 +13,12 @@ use super::item::{
     CompactTicket, Context, ITEM_COLUMNS, QueueItem, SCOPE_PREDICATE, project_review, queue_item,
 };
 use super::refresh::{SourceSync, queue_sync, read_sync};
-use super::reviews::scope;
 use super::runs::{MR_SEARCH, read_scope, signature};
 use super::{PageContext, Queue, make_context, projection};
 use crate::Error;
 use crate::actor::Actor;
 use crate::rows::{parse, text};
+use crate::sessions::scope;
 use crate::settings;
 use crate::settings::workspace::{MAX_CONFIGURED_BOARDS, MAX_CONFIGURED_REPOSITORIES};
 

@@ -135,7 +135,7 @@ async fn prove(
         return Ok(receipt);
     };
     let selected = core
-        .queue()
+        .sessions()
         .resolve_selection(actor.clone(), value.review.clone(), value.run.clone())
         .await?
         .value;

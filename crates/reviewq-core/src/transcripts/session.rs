@@ -36,7 +36,7 @@ pub(crate) fn load(
     run: RunId,
     session: SessionKey,
 ) -> Result<TranscriptSession, Error> {
-    let access = queue::scope(connection, actor)?;
+    let access = crate::sessions::scope(connection, actor)?;
     let mut query = connection.prepare_cached(
         "SELECT r.review_id,s.provider,s.agent_home,s.agent_id,s.cwd,s.source_path,
                 p.session_key,p.agent_id,p.source_path,

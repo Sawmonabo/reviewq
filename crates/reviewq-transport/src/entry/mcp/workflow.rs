@@ -291,7 +291,7 @@ pub(super) async fn answer(
     let (run, session) = if let Some(session) = session {
         let run = entry
             .core
-            .queue()
+            .sessions()
             .run_for_session(actor.clone(), review.clone(), session.clone())
             .await?;
         (run, session)
@@ -341,7 +341,7 @@ async fn exact_lead(
     if let Some(session) = session {
         let found = entry
             .core
-            .queue()
+            .sessions()
             .run_for_session(actor.clone(), review.clone(), session.clone())
             .await?;
         if run.as_ref().is_some_and(|run| run != &found) {
@@ -352,7 +352,7 @@ async fn exact_lead(
     if let Some(run) = &run {
         let found = entry
             .core
-            .queue()
+            .sessions()
             .resolve_selection(actor.clone(), review.clone(), Some(run.clone()))
             .await?
             .value;

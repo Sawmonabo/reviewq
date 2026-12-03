@@ -5,7 +5,8 @@ use axum::extract::State;
 use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Response};
 use reviewq_core::Error;
-use reviewq_core::reports::{GateRequest, HookSession};
+use reviewq_core::reports::GateRequest;
+use reviewq_core::sessions::HookSession;
 use reviewq_core::sessions::{
     ClaudeChild, DeliveryWork, LeaseAck, LeaseOutcome, ObservedInput, PresenceEvent, TurnResult,
 };
@@ -100,12 +101,11 @@ pub(super) async fn check(
         if current != guard.ready {
             return Err(Error::StaleRevision.into());
         }
-        let requirements = entry.store.workflow_requirements(&pending.claim).await?;
-        let source = entry.source.reader().await?;
-        let observed = source
-            .workflow_snapshot(requirements.identity.clone())
+        entry
+            .core
+            .sessions()
+            .verify_source(&entry.source, &pending.claim, guard, false)
             .await?;
-        requirements.check(&observed, &guard.head)?;
         Some(current)
     } else {
         None

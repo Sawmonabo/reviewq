@@ -4,22 +4,16 @@ use std::sync::Arc;
 use axum::Json;
 use axum::extract::State;
 use axum::http::HeaderMap;
-use reviewq_core::Core;
 use reviewq_core::Error;
 use reviewq_core::actor::{Actor, ActorScope};
 use reviewq_core::providers::agents::identity::AgentIdentity;
 use reviewq_core::providers::agents::provider::AgentQuestions;
 use reviewq_core::sessions::identity::HostProvider;
-use reviewq_core::sessions::{
-    ObservedAsyncQuestion, QuestionAccess, QuestionAnswer, QuestionForm, QuestionMode,
-    QuestionStatus,
-};
-use reviewq_core::transcripts::Bookmark;
-use reviewq_core::transcripts::navigation::item_reference;
-use reviewq_protocol::api::sessions::{QuestionState, questions as dto};
-use reviewq_protocol::ids::{
-    InputId, ResourceId, RunId, SessionKey, SubmissionId, TranscriptItemId, TurnId,
-};
+use reviewq_core::sessions::questions::{project, validate_request};
+use reviewq_core::sessions::{ObservedAgentQuestion, QuestionAccess, QuestionAnswer, QuestionForm};
+use reviewq_protocol::api::sessions::QuestionState;
+use reviewq_protocol::api::sessions::questions as dto;
+use reviewq_protocol::ids::{InputId, RunId, SessionKey, SubmissionId, TurnId};
 use serde::Deserialize;
 
 use super::error::{ApiBytes, ApiPath as Path, ApiQuery as Query};
@@ -68,13 +62,14 @@ pub(super) async fn read(
     let mut forms = match host {
         Some(host) => {
             host.questions(
-                QuestionAccess::new(actor.clone(), stored.value.clone(), entry.store.clone()),
+                QuestionAccess::new(actor.clone(), stored.value.clone(), entry.core.clone()),
                 request.clone(),
             )
             .await?
         }
         None if stored.value.binding.identity().provider() == HostProvider::Codex => entry
-            .store
+            .core
+            .sessions()
             .question_attempts(actor.clone(), stored.value.clone(), request.clone())
             .await?
             .into_iter()
@@ -84,8 +79,9 @@ pub(super) async fn read(
     };
     if stored.value.binding.identity().provider() == HostProvider::Codex {
         let known = entry
-            .store
-            .observed_async_questions(actor.clone(), stored.value.clone(), request.clone())
+            .core
+            .sessions()
+            .observed_agent_questions(actor.clone(), stored.value.clone(), request.clone())
             .await?;
         let observed = match entry
             .async_questions
@@ -106,7 +102,7 @@ pub(super) async fn read(
         forms.sort_by_key(|form| {
             !matches!(
                 form.state,
-                QuestionStatus::Pending | QuestionStatus::Submitting
+                QuestionState::Pending | QuestionState::Submitting
             )
         });
         forms.truncate(8);
@@ -207,8 +203,9 @@ pub(super) async fn respond(
     let identity = stored.value.binding.identity();
     let known = if identity.provider() == HostProvider::Codex {
         entry
-            .store
-            .observed_async_questions(
+            .core
+            .sessions()
+            .observed_agent_questions(
                 actor.clone(),
                 stored.value.clone(),
                 Some(input.request.clone()),
@@ -232,7 +229,7 @@ pub(super) async fn respond(
         input.request,
         input.id,
         answers,
-        QuestionAccess::new(actor.clone(), stored.value, entry.store.clone()),
+        QuestionAccess::new(actor.clone(), stored.value, entry.core.clone()),
         input.address,
     );
     let form = match known {
@@ -249,7 +246,7 @@ async fn respond_async(
     entry: &Entry,
     actor: Actor,
     answer: QuestionAnswer,
-    evidence: ObservedAsyncQuestion,
+    evidence: ObservedAgentQuestion,
 ) -> Result<QuestionForm, Error> {
     answer.check_address(
         &evidence.key.request,
@@ -259,8 +256,9 @@ async fn respond_async(
     let digest = answer.digest()?;
     let session = answer.session().clone();
     if let Some(state) = entry
-        .store
-        .replay_async_answer(
+        .core
+        .sessions()
+        .replay_agent_answer(
             actor.clone(),
             session.clone(),
             answer.submission.clone(),
@@ -284,67 +282,16 @@ async fn respond_async(
         .prove_async_question(session.clone(), evidence.clone())
         .await?
         .ok_or(Error::Unavailable)?;
-    if form.state != QuestionStatus::Pending {
+    if form.state != QuestionState::Pending {
         return Err(Error::PreconditionFailed);
     }
     let body = answer.async_body(&form)?;
     form.state = entry
-        .store
-        .admit_async_answer(actor, session, answer.submission, evidence, body, digest)
+        .core
+        .sessions()
+        .admit_agent_answer(actor, session, answer.submission, evidence, body, digest)
         .await?;
     Ok(form)
-}
-
-fn project(
-    core: &Core,
-    run: &RunId,
-    session: &SessionKey,
-    value: QuestionForm,
-    can_answer: bool,
-    local_operator: bool,
-) -> Result<dto::Form, Error> {
-    let locator = value
-        .locator
-        .map(|locator| {
-            item_reference(
-                core,
-                run,
-                session,
-                &locator.generation,
-                &value.item,
-                &Bookmark::File(locator.file),
-                Some(&value.turn),
-            )
-        })
-        .transpose()?;
-    Ok(dto::Form {
-        run_id: run.clone(),
-        session_key: session.clone(),
-        request_id: ResourceId::new(&value.request).map_err(|_| Error::Internal)?,
-        turn_id: value.turn.clone(),
-        item_id: TranscriptItemId::new(value.item.as_str()).map_err(|_| Error::Internal)?,
-        blocking: value.blocking,
-        mode: match value.mode {
-            QuestionMode::Native => reviewq_protocol::api::sessions::QuestionMode::Native,
-            QuestionMode::Async => reviewq_protocol::api::sessions::QuestionMode::Async,
-        },
-        answerable: can_answer
-            && value.state == QuestionStatus::Pending
-            && !value.questions.is_empty()
-            && (!value.questions.iter().any(|question| question.secret)
-                || (value.mode == QuestionMode::Native && value.blocking && local_operator)),
-        answered_elsewhere: value.answered_elsewhere,
-        status: match value.state {
-            QuestionStatus::Pending => QuestionState::Pending,
-            QuestionStatus::Submitting => QuestionState::Submitting,
-            QuestionStatus::Answered => QuestionState::Answered,
-            QuestionStatus::Closed => QuestionState::Closed,
-            QuestionStatus::Unavailable => QuestionState::Unavailable,
-            QuestionStatus::Uncertain => QuestionState::Uncertain,
-        },
-        questions: value.questions.iter().map(dto::Question::from).collect(),
-        locator,
-    })
 }
 
 fn question_port<'a>(entry: &'a Entry, identity: &AgentIdentity) -> Option<&'a dyn AgentQuestions> {
@@ -353,11 +300,4 @@ fn question_port<'a>(entry: &'a Entry, identity: &AgentIdentity) -> Option<&'a d
         HostProvider::Claude => entry.claude.as_deref()?,
     };
     port.supports_questions(identity).then_some(port)
-}
-
-fn validate_request(request: Option<&str>) -> Result<(), Error> {
-    if request.is_some_and(|value| ResourceId::new(value).is_err()) {
-        return Err(Error::InvalidRequest);
-    }
-    Ok(())
 }
