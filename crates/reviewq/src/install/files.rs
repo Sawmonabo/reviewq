@@ -241,7 +241,7 @@ pub(super) fn set(
 ) -> Result<(), Failure> {
     preflight(paths, old, Some(next))?;
     ensure_link(&paths.launcher, &launcher_target(paths))?;
-    let config = crate::runtime_settings::config_path(&paths.profile, false);
+    let config = reviewq_daemon::runtime_settings::config_path(&paths.profile, false);
     if !exists(&config)? {
         let body = wsl::distribution()
             .filter(|value| !value.is_empty())

@@ -3,6 +3,8 @@ use std::time::Duration;
 
 use reviewq_core::providers::agents::installer::UnitSetting;
 use reviewq_core::providers::agents::installer::files::refused;
+use reviewq_daemon::endpoint::read_endpoint_with_build;
+use reviewq_daemon::runtime_settings;
 use reviewq_platform::desktop::{DesktopOutcome, notify_send_arguments};
 use reviewq_platform::folders::find_executable;
 use reviewq_platform::{process::run_command, systemd};
@@ -10,7 +12,7 @@ use reviewq_transport::ServiceIdentity;
 use tokio::process::Command;
 
 use crate::install::{self, Failure, paths::Paths};
-use crate::{cli::Open, native_client, runtime, runtime_settings};
+use crate::{cli::Open, native_client, runtime};
 
 pub(crate) const UNIT: &str = "reviewq.service";
 /// The start door's socket unit. Each connection to it starts one `reviewq start-door`.
@@ -169,7 +171,7 @@ pub(crate) async fn ready(
             && pid != 0
             && std::fs::read_link(format!("/proc/{pid}/exe"))
                 .is_ok_and(|running| running == executable)
-            && let Ok(endpoint) = runtime::read_endpoint_with_build(&paths.profile, digest)
+            && let Ok(endpoint) = read_endpoint_with_build(&paths.profile, digest)
         {
             let status = native_client::signed(&client, &endpoint, "GET", "/api/v1/status", b"");
             if let Ok(Ok(bytes)) = tokio::time::timeout_at(deadline, status).await {
@@ -278,7 +280,7 @@ pub(crate) async fn notify() -> Result<(), Failure> {
             StartupCheck::Operational,
         )
         .await?;
-        let endpoint = runtime::read_endpoint_with_build(&paths.profile, &identity.build_digest)?;
+        let endpoint = read_endpoint_with_build(&paths.profile, &identity.build_digest)?;
         match windows.test(endpoint.browser()).await {
             DesktopOutcome::Delivered => {
                 println!("The Windows desktop notification service accepted the test.");

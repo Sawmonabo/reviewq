@@ -14,9 +14,10 @@ use axum::response::Response;
 use hyper::server::conn::http1;
 use hyper_util::rt::{TokioIo, TokioTimer};
 use hyper_util::service::TowerToHyperService;
+use reviewq_daemon::runtime_settings;
 use reviewq_platform::systemd;
 
-use crate::{runtime_settings, service};
+use crate::service;
 
 type Failure = Box<dyn std::error::Error + Send + Sync>;
 

@@ -28,7 +28,7 @@ const ACCEPT_BACKLOG: i32 = 4096;
 /// Without IPv6 loopback the service runs on IPv4 alone; a port in use there still fails,
 /// unless the system chose it for IPv4 alone: then it chooses again, a few times.
 /// `choose` is the step a port-in-use message names.
-pub(super) fn listeners(
+pub(crate) fn listeners(
     port: u16,
     choose: &str,
 ) -> std::io::Result<(TcpListener, Option<TcpListener>)> {
@@ -93,7 +93,7 @@ fn listen(address: SocketAddr) -> std::io::Result<TcpListener> {
 /// Raises the soft open-file limit to the hard one, at most `OPEN_FILES`. A service starts
 /// with a soft limit of 1024, which a burst of connections reaches. Child processes inherit
 /// the raised limit. Says nothing unless raising it fails.
-pub(super) fn raise_open_files() {
+pub fn raise_open_files() {
     let limit = getrlimit(Resource::Nofile);
     let wanted = limit
         .maximum
@@ -110,9 +110,9 @@ pub(super) fn raise_open_files() {
     }
 }
 
-pub(super) async fn serve(listener: TcpListener, router: Router, shutdown: watch::Receiver<bool>) {
+pub(crate) async fn serve(listener: TcpListener, router: Router, shutdown: watch::Receiver<bool>) {
     let mut tasks = JoinSet::new();
-    let stop = super::wait_for_stop(shutdown.clone());
+    let stop = crate::startup::wait_for_stop(shutdown.clone());
     tokio::pin!(stop);
     // Kept across iterations: each one starts a new `accept`.
     let mut failed = None;
@@ -160,7 +160,7 @@ async fn serve_connection(socket: TcpStream, router: Router, shutdown: watch::Re
     tokio::pin!(connection);
     tokio::select! {
         _ = &mut connection => (),
-        () = super::wait_for_stop(shutdown) => {
+        () = crate::startup::wait_for_stop(shutdown) => {
             connection.as_mut().graceful_shutdown();
             let _ = connection.await;
         }

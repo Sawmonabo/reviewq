@@ -6,6 +6,8 @@ use reqwest::Client;
 use reviewq_core::providers::agents::commands::{
     DaemonClient, DaemonReply, DaemonRequest, RequestLimit,
 };
+use reviewq_daemon::endpoint::{has_descriptor, read_endpoint};
+use reviewq_daemon::runtime_settings;
 use reviewq_platform::browser;
 use reviewq_protocol::ids::numbers::EventCursor;
 use reviewq_transport::{ServiceEndpoint, ServiceIdentity};
@@ -75,15 +77,15 @@ pub(crate) async fn bridge_as(
 }
 
 pub(crate) async fn status(profile: &Path) -> Result<(), Failure> {
-    let path = crate::runtime_settings::config_path(profile, false);
-    if !runtime::has_descriptor(profile)? {
+    let path = runtime_settings::config_path(profile, false);
+    if !has_descriptor(profile)? {
         println!(
             "{}",
             serde_json::json!({"data": {"ready": false, "runtimeConfig": path}})
         );
         return Ok(());
     }
-    let endpoint = runtime::read_endpoint(profile)?;
+    let endpoint = read_endpoint(profile)?;
     let body = signed(&client()?, &endpoint, "GET", "/api/v1/status", b"").await?;
     verify_service(&endpoint, &body)?;
     let mut status: serde_json::Value = serde_json::from_slice(&body)?;
@@ -108,7 +110,7 @@ pub(crate) async fn refresh(profile: &Path) -> Result<(), Failure> {
         Superseded,
     }
 
-    let endpoint = runtime::read_endpoint(profile)?;
+    let endpoint = read_endpoint(profile)?;
     let client = client()?;
     let body = signed(&client, &endpoint, "GET", "/api/v1/status", b"").await?;
     verify_ready(&endpoint, &body)?;
@@ -140,7 +142,7 @@ pub(crate) async fn refresh(profile: &Path) -> Result<(), Failure> {
 }
 
 pub(crate) async fn open(profile: &Path, options: Open) -> Result<(), Failure> {
-    let endpoint = runtime::read_endpoint(profile)?;
+    let endpoint = read_endpoint(profile)?;
     let client = client()?;
     let status = signed(&client, &endpoint, "GET", "/api/v1/status", b"").await?;
     verify_ready(&endpoint, &status)?;

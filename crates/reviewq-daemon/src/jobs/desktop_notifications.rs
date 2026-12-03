@@ -55,11 +55,11 @@ impl Desktop {
     }
 }
 
-pub(super) fn start(
+pub(crate) fn start(
     store: Arc<Core>,
     address: SocketAddr,
     browser: BrowserDesktop,
-    windows: Result<Option<WindowsDesktop>, super::Failure>,
+    windows: Result<Option<WindowsDesktop>, crate::Error>,
 ) -> JoinHandle<()> {
     let native = match windows {
         Ok(Some(windows)) => DesktopFallback::windows(address, windows),
@@ -103,7 +103,7 @@ pub(super) fn start(
             };
             tokio::select! {
                 result = commits.changed() => if result.is_err() { break; },
-                () = super::wait_until_due(due) => {},
+                () = super::deliver_messages::wait_until_due(due) => {},
             }
         }
     })

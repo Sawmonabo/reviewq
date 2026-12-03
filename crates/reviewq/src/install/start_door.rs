@@ -10,11 +10,12 @@ use std::time::Duration;
 use reviewq_core::providers::agents::installer::files::{
     conflict, ensure_dir, exists, parent, sync,
 };
+use reviewq_daemon::runtime_settings;
 use reviewq_platform::systemd;
 use reviewq_utils::fs::write_atomic;
 
 use super::{Failure, files, paths::Paths};
-use crate::{runtime_settings, service};
+use crate::service;
 
 /// The first line of both door files, which marks them as ReviewQ's. Its text must never
 /// change: every earlier install's files would then look like someone else's. A rollback writes

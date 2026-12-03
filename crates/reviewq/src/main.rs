@@ -4,7 +4,6 @@ mod cli;
 mod install;
 mod native_client;
 mod runtime;
-mod runtime_settings;
 mod service;
 mod start_door;
 

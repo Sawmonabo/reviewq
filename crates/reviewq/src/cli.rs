@@ -239,7 +239,7 @@ async fn execute(options: CommandLine) -> Result<(), Failure> {
             crate::install::verify_bundle(&directory)
         }
         Some(Command::Internal(Internal::McpHeaders)) => {
-            let headers = runtime::agent_key::headers(&runtime::profile(options.profile)?)?;
+            let headers = reviewq_daemon::agent_key::headers(&runtime::profile(options.profile)?)?;
             println!("{headers}");
             Ok(())
         }

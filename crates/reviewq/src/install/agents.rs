@@ -11,8 +11,8 @@ use reviewq_core::providers::agents::installer::{
 use reviewq_core::providers::agents::registry::AgentRegistration;
 
 use super::{Failure, Release, native_command, paths::Paths};
-use crate::runtime_settings::Settings;
 use crate::service;
+use reviewq_daemon::runtime_settings::Settings;
 
 /// Every agent with the context of its phases, in the list's order.
 pub(super) type Agents = Vec<(&'static AgentRegistration, InstallContext)>;

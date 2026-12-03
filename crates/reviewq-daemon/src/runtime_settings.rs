@@ -10,14 +10,20 @@ use reviewq_platform::folders;
 use serde::de::{Error as _, IgnoredAny, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 
+use crate::Error;
+use crate::endpoint::default_data_dir;
+
+/// The port both listeners use when `runtime.json` names none.
+const DEFAULT_PORT: u16 = 8766;
+/// The port a validation run uses when its `runtime.json` names none.
+const VALIDATION_PORT: u16 = 8768;
 const MAX_BYTES: u64 = 8192;
 /// The start door listens this far above the browser port.
 const START_PORT_OFFSET: u16 = 4;
-type Failure = Box<dyn std::error::Error + Send + Sync>;
 
 #[derive(Deserialize)]
 #[serde(default, rename_all = "camelCase")]
-pub(crate) struct Settings {
+pub struct Settings {
     pub port: u16,
     pub poll_seconds: u64,
     pub desktop_notifications: bool,
@@ -28,13 +34,10 @@ pub(crate) struct Settings {
     agent_commands: BTreeMap<&'static str, String>,
 }
 
-/// An object that names each property once; reading it into a map would let the last win.
-struct OnceEach;
-
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            port: 8766,
+            port: DEFAULT_PORT,
             poll_seconds: 300,
             desktop_notifications: true,
             chromium_command: None,
@@ -44,20 +47,11 @@ impl Default for Settings {
     }
 }
 
-pub(crate) fn config_path(profile: &Path, validation: bool) -> PathBuf {
-    if validation || crate::runtime::profile(None).as_deref().ok() != Some(profile) {
-        return profile.join("runtime.json");
-    }
-    folders::config_home()
-        .map(|root| root.join("reviewq/runtime.json"))
-        .unwrap_or_else(|| profile.join("runtime.json"))
-}
-
 impl Settings {
     /// Loads one private, non-secret startup snapshot before binding or opening SQLite.
-    pub(crate) fn load(profile: &Path, validation: bool) -> Result<Self, Failure> {
+    pub fn load(profile: &Path, validation: bool) -> Result<Self, Error> {
         let path = config_path(profile, validation);
-        let invalid = |detail: &str| -> Failure {
+        let invalid = |detail: &str| -> Error {
             format!("Invalid runtime settings at {} ({detail})", path.display()).into()
         };
         let mut file = match OpenOptions::new()
@@ -70,7 +64,11 @@ impl Settings {
             Ok(file) => file,
             Err(error) if error.kind() == ErrorKind::NotFound => {
                 return Ok(Self {
-                    port: if validation { 8768 } else { 8766 },
+                    port: if validation {
+                        VALIDATION_PORT
+                    } else {
+                        DEFAULT_PORT
+                    },
                     ..Self::default()
                 });
             }
@@ -132,14 +130,14 @@ impl Settings {
             .filter_map(|(key, value)| Some((agent_command_key(key)?, value.as_str()?.to_owned())))
             .collect();
         if validation && !fields.contains_key("port") {
-            settings.port = 8768;
+            settings.port = VALIDATION_PORT;
         }
         Ok(settings)
     }
 
     /// The port both loopback listeners use: `explicit`, a `serve --port` override, or the
     /// saved one. 0 lets the system choose.
-    pub(crate) fn port(&self, explicit: Option<u16>) -> Result<u16, Failure> {
+    pub fn port(&self, explicit: Option<u16>) -> Result<u16, Error> {
         let port = explicit.unwrap_or(self.port);
         if port != 0 && port < 1024 {
             return Err("the port must be 1024 or higher".into());
@@ -148,10 +146,13 @@ impl Settings {
     }
 
     /// The program an agent's command setting names, by the setting's key in `runtime.json`.
-    pub(crate) fn command(&self, key: &str) -> Option<&str> {
+    pub fn command(&self, key: &str) -> Option<&str> {
         self.agent_commands.get(key).map(String::as_str)
     }
 }
+
+/// An object that names each property once; reading it into a map would let the last win.
+struct OnceEach;
 
 impl<'de> Deserialize<'de> for OnceEach {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
@@ -178,15 +179,24 @@ impl<'de> Visitor<'de> for OnceEach {
     }
 }
 
+pub fn config_path(profile: &Path, validation: bool) -> PathBuf {
+    if validation || default_data_dir().as_deref() != Some(profile) {
+        return profile.join("runtime.json");
+    }
+    folders::config_home()
+        .map(|root| root.join("reviewq/runtime.json"))
+        .unwrap_or_else(|| profile.join("runtime.json"))
+}
+
 /// The installed service's start door: the loopback port a Start click connects to while
 /// ReviewQ is stopped. It is always the browser port plus four, so the stopped page works it
 /// out from its own address. `None` when the browser port leaves no room for it.
-pub(crate) fn start_port(browser: u16) -> Option<u16> {
+pub fn start_port(browser: u16) -> Option<u16> {
     browser.checked_add(START_PORT_OFFSET)
 }
 
 /// The browser port whose start door is `start`, the inverse of [`start_port`].
-pub(crate) fn browser_port(start: u16) -> Option<u16> {
+pub fn browser_port(start: u16) -> Option<u16> {
     start.checked_sub(START_PORT_OFFSET)
 }
 

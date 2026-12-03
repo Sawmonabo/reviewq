@@ -24,13 +24,14 @@ mod retention;
 pub(crate) mod start_door;
 pub(crate) mod uninstall;
 mod windows;
-use crate::{native_client, runtime_settings, service};
+use crate::{native_client, service};
 use bundle::Bundle;
 use data_encoding::HEXLOWER;
-pub(crate) use managed::{Managed, StartupPermission};
+pub(crate) use managed::{Managed, Unmanaged};
 use paths::Paths;
 pub(crate) use retention::PREVIOUS_ASSETS;
 use reviewq_core::providers::agents::installer::files::{conflict, exists, read_json, write_json};
+use reviewq_daemon::runtime_settings;
 use reviewq_utils::fs::AbsolutePath;
 use reviewq_utils::text::with_full_stop;
 use service::StartupCheck;
@@ -401,7 +402,7 @@ pub(crate) async fn install(bundle_path: &Path) -> Result<(), Failure> {
         return Err("A different store started after installation was committed.".into());
     }
     let endpoint =
-        crate::runtime::read_endpoint_with_build(&paths.profile, &identity.build_digest)?;
+        reviewq_daemon::endpoint::read_endpoint_with_build(&paths.profile, &identity.build_digest)?;
     let preserved = retention
         .finish(&paths, &next, &mut inventory.known)
         .map_err(|error| {

@@ -5,7 +5,7 @@ use reviewq_protocol::api::decisions as dto;
 use reviewq_protocol::ids::{GitSha, NotificationId, SubmissionId};
 
 use super::Failure;
-use crate::{native_client, runtime};
+use crate::native_client;
 
 #[derive(Clone, Copy, ValueEnum)]
 #[value(rename_all = "snake_case")]
@@ -55,7 +55,7 @@ pub(super) async fn ack(profile: &Path, ids: Vec<NotificationId>) -> Result<(), 
 }
 
 async fn request(profile: &Path, path: &str, body: &[u8], limit: usize) -> Result<(), Failure> {
-    let endpoint = runtime::read_endpoint(profile)?;
+    let endpoint = reviewq_daemon::endpoint::read_endpoint(profile)?;
     let client = native_client::client()?;
     let status = native_client::signed(&client, &endpoint, "GET", "/api/v1/status", b"").await?;
     native_client::verify_ready(&endpoint, &status)?;

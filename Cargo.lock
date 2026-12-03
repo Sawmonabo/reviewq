@@ -1942,7 +1942,6 @@ name = "reviewq"
 version = "0.1.0"
 dependencies = [
  "axum",
- "base64 0.22.1",
  "clap",
  "data-encoding",
  "futures-util",
@@ -1952,22 +1951,18 @@ dependencies = [
  "reqwest",
  "reviewq-agents",
  "reviewq-core",
- "reviewq-git-hosting",
- "reviewq-issue-trackers",
+ "reviewq-daemon",
  "reviewq-platform",
  "reviewq-protocol",
  "reviewq-store",
  "reviewq-transport",
  "reviewq-utils",
- "roxmltree",
  "rustix",
  "serde",
  "serde_json",
  "sha2",
- "socket2",
  "tempfile",
  "tokio",
- "tower-http",
  "uuid",
 ]
 
@@ -2035,6 +2030,37 @@ dependencies = [
  "unicode-segmentation",
  "url",
  "uuid",
+]
+
+[[package]]
+name = "reviewq-daemon"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "base64 0.22.1",
+ "data-encoding",
+ "futures-util",
+ "getrandom 0.4.3",
+ "hyper",
+ "hyper-util",
+ "reviewq-agents",
+ "reviewq-core",
+ "reviewq-git-hosting",
+ "reviewq-issue-trackers",
+ "reviewq-platform",
+ "reviewq-protocol",
+ "reviewq-store",
+ "reviewq-transport",
+ "reviewq-utils",
+ "roxmltree",
+ "rustix",
+ "serde",
+ "serde_json",
+ "sha2",
+ "socket2",
+ "tempfile",
+ "tokio",
+ "tower-http",
 ]
 
 [[package]]

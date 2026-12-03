@@ -17,7 +17,7 @@ use tokio::time::MissedTickBehavior;
 /// tick only settles, which reads stored state alone and asks no provider. A step's error
 /// skips that step for the tick, as a settle error does. Every step that reads whether a
 /// Claude session is live or gone asks the store's one companion watch.
-pub(super) async fn run(store: Arc<Core>, settle_only: bool, shutdown: watch::Receiver<bool>) {
+pub(crate) async fn run(store: Arc<Core>, settle_only: bool, shutdown: watch::Receiver<bool>) {
     let _ = store.sessions().end_presences().await;
     // Dropping the set aborts the watch, so it ends with this task.
     let mut watch = tokio::task::JoinSet::new();

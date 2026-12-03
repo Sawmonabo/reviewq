@@ -1,28 +1,30 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use futures_util::future::BoxFuture;
+use reviewq_core::providers::agents::descriptor::AgentDescriptor;
+use reviewq_core::providers::agents::installer::InstallContext;
+use reviewq_daemon::installation::{Installation, InstallationLock, StartupPermission};
 use reviewq_platform::desktop::windows::WindowsDesktop;
+use reviewq_protocol::api::system::SystemMode;
+use reviewq_transport::ServiceEndpoint;
 use tokio::sync::watch;
 
-use super::{Failure, Release, files, load, paths::Paths, probe};
+use super::data::Folders;
+use super::{
+    Failure, Release, agents, bridge, files, load, paths::Paths, probe, start_door, uninstall,
+};
+use crate::service;
 
+/// The installed service: `serve --managed`, started by its user unit.
 pub(crate) struct Managed {
     paths: Paths,
     release: Release,
     expected_store: Option<String>,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum StartupPermission {
-    Recover,
-    Dispatch,
+    folders: Folders,
 }
 
 impl Managed {
-    pub(crate) fn windows_sender(&self) -> Result<Option<WindowsDesktop>, Failure> {
-        self.release.windows_sender()
-    }
-
     pub(crate) async fn verify(profile: &Path, digest: &str) -> Result<Self, Failure> {
         let paths = Paths::resolve()?;
         if paths.profile != profile {
@@ -56,13 +58,20 @@ impl Managed {
             return Err("The retained store does not match the installed ReviewQ profile.".into());
         }
         Ok(Self {
+            folders: Folders::installed(&paths),
             paths,
             release,
             expected_store,
         })
     }
+}
 
-    pub(crate) fn check_store(&self, id: &str, format: i64) -> Result<(), Failure> {
+impl Installation for Managed {
+    fn mode(&self) -> SystemMode {
+        SystemMode::Installed
+    }
+
+    fn check_store(&self, id: &str, format: i64) -> Result<(), Failure> {
         if self.release.store != format
             || self.expected_store.as_deref().is_some_and(|old| old != id)
         {
@@ -71,40 +80,198 @@ impl Managed {
         Ok(())
     }
 
-    pub(crate) async fn wait(
+    fn wait(
         &self,
         id: &str,
         permission: StartupPermission,
         mut shutdown: watch::Receiver<bool>,
-    ) -> Result<bool, Failure> {
-        loop {
-            if *shutdown.borrow_and_update() {
-                return Ok(false);
-            }
-            let state = load(&self.paths)?;
-            if state.removing {
-                return Ok(false);
-            }
-            if let Some(pending) = state.pending {
-                if permission == StartupPermission::Recover
-                    && pending.recovery.as_ref().is_some_and(|approval| {
-                        approval.release_id == self.release.id && approval.store_id == id
-                    })
-                {
+    ) -> BoxFuture<'_, Result<bool, Failure>> {
+        let id = id.to_owned();
+        Box::pin(async move {
+            loop {
+                if *shutdown.borrow_and_update() {
+                    return Ok(false);
+                }
+                let state = load(&self.paths)?;
+                if state.removing {
+                    return Ok(false);
+                }
+                if let Some(pending) = state.pending {
+                    if permission == StartupPermission::Recover
+                        && pending.recovery.as_ref().is_some_and(|approval| {
+                            approval.release_id == self.release.id && approval.store_id == id
+                        })
+                    {
+                        return Ok(true);
+                    }
+                } else {
+                    if state.active.as_ref() != Some(&self.release)
+                        || state.store_id.as_deref() != Some(id.as_str())
+                    {
+                        return Err("The accepted activation does not match this service.".into());
+                    }
                     return Ok(true);
                 }
-            } else {
-                if state.active.as_ref() != Some(&self.release)
-                    || state.store_id.as_deref() != Some(id)
-                {
-                    return Err("The accepted activation does not match this service.".into());
+                tokio::select! {
+                    _ = shutdown.changed() => {},
+                    () = tokio::time::sleep(Duration::from_millis(100)) => {},
                 }
-                return Ok(true);
             }
-            tokio::select! {
-                _ = shutdown.changed() => {},
-                () = tokio::time::sleep(Duration::from_millis(100)) => {},
-            }
+        })
+    }
+
+    fn windows_sender(&self) -> Result<Option<WindowsDesktop>, Failure> {
+        self.release.windows_sender()
+    }
+
+    fn agent_context(
+        &self,
+        descriptor: &AgentDescriptor,
+        command: Option<PathBuf>,
+    ) -> Option<InstallContext> {
+        Some(agents::context(
+            &self.paths,
+            descriptor,
+            None,
+            command,
+            None,
+        ))
+    }
+
+    fn data_size(&self) -> Option<u64> {
+        self.folders.size()
+    }
+
+    fn unit(&self) -> Option<&'static str> {
+        Some(service::UNIT)
+    }
+
+    fn try_lock(&self) -> Result<Option<InstallationLock>, Failure> {
+        Ok(self.paths.try_lock()?.map(InstallationLock::new))
+    }
+
+    fn lock_after_start(&self) -> BoxFuture<'_, Result<Option<InstallationLock>, Failure>> {
+        Box::pin(async move {
+            Ok(self
+                .paths
+                .lock_after_start()
+                .await?
+                .map(InstallationLock::new))
+        })
+    }
+
+    fn wait_unlocked(&self) -> BoxFuture<'_, ()> {
+        Box::pin(self.paths.wait_unlocked())
+    }
+
+    fn start_uninstall(&self, delete_data: bool) -> BoxFuture<'_, Result<(), Failure>> {
+        Box::pin(uninstall::start_job(&self.paths, delete_data))
+    }
+
+    fn repair_start_socket(&self) -> BoxFuture<'static, ()> {
+        Box::pin(start_door::repair_after_start(self.paths.clone()))
+    }
+
+    fn publish_bridge(&self, endpoint: &ServiceEndpoint) -> Result<(), Failure> {
+        bridge::publish(endpoint)
+    }
+
+    fn clear_bridge(&self, endpoint: &ServiceEndpoint) -> Result<(), Failure> {
+        bridge::clear(endpoint)
+    }
+}
+
+/// A foreground or validation run, which no installation started.
+pub(crate) struct Unmanaged {
+    validation: bool,
+    folders: Folders,
+}
+
+impl Unmanaged {
+    /// A run on `profile`. Its data is the installation's when it runs on the installed
+    /// profile outside validation.
+    pub(crate) fn new(profile: &Path, validation: bool) -> Self {
+        let folders = match Paths::resolve()
+            .ok()
+            .filter(|paths| !validation && paths.profile == profile)
+        {
+            Some(paths) => Folders::installed(&paths),
+            None => Folders::profile(profile),
+        };
+        Self {
+            validation,
+            folders,
         }
+    }
+}
+
+impl Installation for Unmanaged {
+    fn mode(&self) -> SystemMode {
+        if self.validation {
+            SystemMode::Validation
+        } else {
+            SystemMode::Foreground
+        }
+    }
+
+    fn check_store(&self, _id: &str, _format: i64) -> Result<(), Failure> {
+        Ok(())
+    }
+
+    fn wait(
+        &self,
+        _id: &str,
+        _permission: StartupPermission,
+        _shutdown: watch::Receiver<bool>,
+    ) -> BoxFuture<'_, Result<bool, Failure>> {
+        Box::pin(async { Ok(true) })
+    }
+
+    fn windows_sender(&self) -> Result<Option<WindowsDesktop>, Failure> {
+        Ok(None)
+    }
+
+    fn agent_context(
+        &self,
+        _descriptor: &AgentDescriptor,
+        _command: Option<PathBuf>,
+    ) -> Option<InstallContext> {
+        None
+    }
+
+    fn data_size(&self) -> Option<u64> {
+        self.folders.size()
+    }
+
+    fn unit(&self) -> Option<&'static str> {
+        None
+    }
+
+    fn try_lock(&self) -> Result<Option<InstallationLock>, Failure> {
+        Ok(None)
+    }
+
+    fn lock_after_start(&self) -> BoxFuture<'_, Result<Option<InstallationLock>, Failure>> {
+        Box::pin(async { Ok(None) })
+    }
+
+    fn wait_unlocked(&self) -> BoxFuture<'_, ()> {
+        Box::pin(async {})
+    }
+
+    fn start_uninstall(&self, _delete_data: bool) -> BoxFuture<'_, Result<(), Failure>> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn repair_start_socket(&self) -> BoxFuture<'static, ()> {
+        Box::pin(async {})
+    }
+
+    fn publish_bridge(&self, _endpoint: &ServiceEndpoint) -> Result<(), Failure> {
+        Ok(())
+    }
+
+    fn clear_bridge(&self, _endpoint: &ServiceEndpoint) -> Result<(), Failure> {
+        Ok(())
     }
 }

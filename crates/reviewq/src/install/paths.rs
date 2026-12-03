@@ -5,10 +5,8 @@ use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use futures_util::future::BoxFuture;
 use reviewq_agents::AGENT_PROVIDERS;
 use reviewq_core::providers::agents::descriptor::AgentDescriptor;
-use reviewq_core::providers::agents::installer::InstallLock;
 use reviewq_core::providers::agents::installer::files::{
     absolute, ensure_dir, parent, private, sync,
 };
@@ -202,15 +200,6 @@ impl Paths {
             }
             tokio::time::sleep(Duration::from_secs(1)).await;
         }
-    }
-}
-
-impl InstallLock for Paths {
-    fn lock_after_start(&self) -> BoxFuture<'_, Result<Option<Box<dyn Send>>, Failure>> {
-        Box::pin(async move {
-            let held = Self::lock_after_start(self).await?;
-            Ok(held.map(|file| Box::new(file) as Box<dyn Send>))
-        })
     }
 }
 

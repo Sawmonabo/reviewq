@@ -39,7 +39,7 @@ const DATA: &[Name] = &[
     Name::Prefix(".reviewq-stage-"),
     Name::Exact("diagram-cache"),
     Name::Exact("diagram-jobs"),
-    Name::Exact(crate::runtime::agent_key::FILE),
+    Name::Exact(reviewq_daemon::agent_key::FILE),
     Name::EmptyFolder("releases"),
 ];
 /// `$XDG_CONFIG_HOME/reviewq`.

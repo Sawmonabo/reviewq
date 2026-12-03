@@ -1,78 +1,32 @@
-use std::collections::HashMap;
-use std::fs::{self, DirBuilder, File, OpenOptions};
-use std::io::{Read, Write};
-use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
+use std::fs::DirBuilder;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::path::{Component, Path, PathBuf};
-use std::sync::{Arc, Weak};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::sync::Arc;
 
 use data_encoding::HEXLOWER;
-use reviewq_agents::{AGENT_PROVIDERS, Dispatcher, chosen_home, default_executable};
-use reviewq_core::actor::Actor;
-use reviewq_core::providers::Registries;
-use reviewq_core::providers::agents::installer::InstallLock;
-use reviewq_core::providers::agents::provider::AgentProvider;
-use reviewq_core::providers::agents::registry::AgentRegistry;
-use reviewq_core::providers::agents::services::{
-    AgentRuntime, AgentServices, AgentStore, ToolDispatch,
-};
-use reviewq_core::providers::git_hosting::registry::GitHostingRegistry;
-use reviewq_core::providers::git_hosting::services::GitHostingServices;
-use reviewq_core::providers::http::HttpClient;
-use reviewq_core::providers::issue_trackers::registry::IssueTrackerRegistry;
-use reviewq_core::providers::issue_trackers::services::IssueTrackerServices;
-use reviewq_core::sessions::identity::HostProvider;
-use reviewq_core::sessions::{DELIVERY, deliver_one};
-use reviewq_core::{Core, Options};
-use reviewq_git_hosting::GIT_HOSTING_PROVIDERS;
-use reviewq_issue_trackers::ISSUE_TRACKER_PROVIDERS;
-use reviewq_platform::{folders, process, wsl};
-use reviewq_store::events::Subscription;
-use reviewq_transport::{
-    BrowserDesktop, DrawingRenderer, ServiceEndpoint, ServiceIdentity, StartupState,
-};
-use reviewq_utils::fs::AbsolutePath;
-use reviewq_utils::hash::sha256;
-use tokio::net::TcpListener;
-use tokio::sync::watch;
+use reviewq_daemon::endpoint::{default_data_dir, read_endpoint, validate_data_dir};
+use reviewq_daemon::http::listener::raise_open_files;
+use reviewq_daemon::installation::Installation;
+use reviewq_daemon::runtime_settings::{self, Settings};
+use reviewq_daemon::{Options, agent_key};
+use reviewq_platform::process;
+use reviewq_transport::ServiceEndpoint;
 
 use crate::cli::Serve;
-use crate::{install, runtime_settings};
+use crate::install;
 
-pub(crate) mod agent_key;
-mod desktop;
-mod diagram;
-mod http;
-mod system;
-mod workflow;
-
-const RUNTIME: &str = "service.json";
-const MAX_DESCRIPTOR: u64 = 8192;
-/// The store format number that the release record and `reviewq status` carry.
-const STORE_FORMAT: i64 = 2;
 type Failure = Box<dyn std::error::Error + Send + Sync>;
-
-pub(crate) fn has_descriptor(profile: &Path) -> Result<bool, std::io::Error> {
-    match fs::symlink_metadata(profile.join(RUNTIME)) {
-        Ok(_) => Ok(true),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
-        Err(error) => Err(error),
-    }
-}
 
 pub(crate) fn profile(override_path: Option<PathBuf>) -> Result<PathBuf, Failure> {
     if let Some(path) = override_path {
         return Ok(path);
     }
-    Ok(folders::data_home()
-        .ok_or("cannot resolve a private profile")?
-        .join("reviewq"))
+    Ok(default_data_dir().ok_or("cannot resolve a private profile")?)
 }
 
 pub(crate) async fn serve(profile: PathBuf, options: Serve) -> Result<(), Failure> {
-    http::raise_open_files();
-    let settings = runtime_settings::Settings::load(&profile, options.validation)?;
+    raise_open_files();
+    let settings = Settings::load(&profile, options.validation)?;
     let port = settings.port(options.port)?;
     let web = match options.web.as_ref() {
         Some(path) => path.clone(),
@@ -97,8 +51,8 @@ pub(crate) async fn serve(profile: PathBuf, options: Serve) -> Result<(), Failur
     create_profile(&profile)?;
     let agent_verifier = agent_key::verifier(&profile)?;
     let build_digest = HEXLOWER.encode(&process::executable_digest()?);
-    let managed = if options.managed {
-        Some(install::Managed::verify(&profile, &build_digest).await?)
+    let installation: Arc<dyn Installation> = if options.managed {
+        Arc::new(install::Managed::verify(&profile, &build_digest).await?)
     } else {
         if self::profile(None)
             .as_ref()
@@ -107,7 +61,7 @@ pub(crate) async fn serve(profile: PathBuf, options: Serve) -> Result<(), Failur
         {
             return Err("Use reviewq start for the installed profile.".into());
         }
-        None
+        Arc::new(install::Unmanaged::new(&profile, options.validation))
     };
     let choose = match options.port {
         Some(_) => "choose another with `--port`".to_owned(),
@@ -116,408 +70,20 @@ pub(crate) async fn serve(profile: PathBuf, options: Serve) -> Result<(), Failur
             runtime_settings::config_path(&profile, options.validation).display()
         ),
     };
-    let (v4, v6) = http::listeners(port, &choose)?;
-    let browser = v4.local_addr()?;
-    let native = v6
-        .as_ref()
-        .map(TcpListener::local_addr)
-        .transpose()?
-        .unwrap_or(browser);
-    let mut cursor_key = [0_u8; 32];
-    getrandom::fill(&mut cursor_key).map_err(|_| reviewq_core::Error::Internal)?;
-    let distribution = if options.validation {
-        None
-    } else {
-        options
-            .wsl_distribution
-            .or(settings.wsl_distribution.clone())
-            .filter(|value| !value.is_empty())
-            .or_else(wsl::distribution)
-    };
-    // Only the installed service has the context of the agents' install steps.
-    let installed = options
-        .managed
-        .then(install::paths::Paths::resolve)
-        .and_then(Result::ok)
-        .filter(|paths| paths.profile == profile);
-    let (shutdown, wait) = watch::channel(false);
-    // What each agent finds here, in the list's order: its program and home folder, neither in
-    // a validation run.
-    let found = AGENT_PROVIDERS
-        .iter()
-        .map(|agent| {
-            let descriptor = agent.descriptor;
-            AgentRuntime {
-                command: default_executable(
-                    descriptor.id,
-                    settings.command(descriptor.command_config_key),
-                    options.validation,
-                ),
-                home: (!options.validation)
-                    .then(|| chosen_home(&descriptor.home))
-                    .flatten()
-                    .filter(|home| home.is_dir()),
-                wsl_distribution: distribution.clone(),
-                installed: installed
-                    .as_ref()
-                    .map(|paths| install::agents::context(paths, descriptor, None, None, None)),
-                shutdown: wait.clone(),
-            }
-        })
-        .collect::<Vec<_>>();
-    // Sends need an agent set up here.
-    let sends_allowed = !options.validation
-        && AGENT_PROVIDERS
-            .iter()
-            .zip(&found)
-            .any(|(agent, runtime)| (agent.present)(runtime));
-    // Each agent's program for its repair after the start, when its home folder is there too.
-    let repair_commands = found
-        .iter()
-        .map(|runtime| runtime.command.clone().filter(|_| runtime.home.is_some()))
-        .collect::<Vec<_>>();
-    let store = Arc::new(
-        Core::open(Options {
-            database: AbsolutePath::from_canonical(profile.join("reviewq.sqlite3"))?,
-            cursor_key,
-            sends_allowed,
-            validation: options.validation,
-            stopping: wait.clone(),
-        })
-        .await?,
-    );
-    let identity = store.store().identity();
-    let store_id = identity.store_id.to_string();
-    if let Some(managed) = &managed {
-        managed.check_store(&store_id, STORE_FORMAT)?;
-    }
-    let endpoint = ServiceEndpoint::new(
-        browser,
-        native,
-        ServiceIdentity {
-            build_digest,
-            executable_file: executable_file()?,
-            profile_id: profile_id(&profile),
-            store_id: store_id.clone(),
-            store_application_id: identity.application_id,
-            store_schema: STORE_FORMAT,
-        },
-    )?;
-    let network = Arc::new(HttpClient::new()?);
-    let issue_trackers = IssueTrackerRegistry::new(
-        ISSUE_TRACKER_PROVIDERS,
-        &IssueTrackerServices {
-            http: network.clone(),
-            validation: options.validation,
-        },
-    )?;
-    let is_key: Arc<dyn Fn(&str) -> bool + Send + Sync> = match issue_trackers.iter().next() {
-        Some(tracker) => {
-            let tracker = tracker.clone();
-            Arc::new(move |text| tracker.is_key(text))
-        }
-        None => Arc::new(|_| false),
-    };
-    let git_hosting = GitHostingRegistry::new(
-        GIT_HOSTING_PROVIDERS,
-        &GitHostingServices {
-            http: network,
-            scratch_dir: profile.clone(),
-            validation: options.validation,
-            is_key,
-        },
-    )?;
-    // One dispatcher for every agent tool call: `/mcp` and an agent's managing route share its
-    // places.
-    let dispatcher = Arc::new(Dispatcher::new(Core::clone(&store), endpoint.browser()));
-    let tools: Weak<dyn ToolDispatch> = Arc::<Dispatcher>::downgrade(&dispatcher);
-    // The registry holds every listed agent, in the list's order, each built from what it
-    // found here; an agent this installation lacks is registered absent. No agent keeps core
-    // or the dispatcher alive.
-    let agents = AgentRegistry::new(
-        AGENT_PROVIDERS
-            .iter()
-            .zip(found)
-            .map(|(agent, runtime)| {
-                (agent.build)(AgentServices {
-                    core: store.downgrade(),
-                    tools: tools.clone(),
-                    store: AgentStore::new(&store),
-                    runtime,
-                })
-            })
-            .collect::<Result<_, _>>()?,
-    )?;
-    store.install_providers(Registries::new(agents, git_hosting, issue_trackers)?)?;
-    // The provider names every text an agent reads from a tool gives, built once and held by
-    // core; the dispatcher makes the validators and the MCP tool list from them.
-    store.install_tool_names(store.providers()?.tool_names()?)?;
-    dispatcher.prepare(store.tool_names()?)?;
-    // One send loop for each agent ReviewQ sends to itself, while sends are allowed and the
-    // agent has its program.
-    let senders = store
-        .providers()?
-        .agents()
-        .iter()
-        .filter(|agent| {
-            sends_allowed && agent.provider.has_program() && agent.provider.direct_send().is_some()
-        })
-        .map(|agent| agent.provider.descriptor().id.parse::<HostProvider>())
-        .collect::<Result<Vec<_>, _>>()?;
-    // Each agent ReviewQ trusts the hooks of, when it has its program.
-    let hook_trusts = store
-        .providers()?
-        .agents()
-        .iter()
-        .filter(|agent| agent.provider.has_program() && agent.provider.hook_trust().is_some())
-        .map(|agent| Arc::clone(&agent.provider))
-        .collect::<Vec<_>>();
-    let (activate, startup) = watch::channel(StartupState::Verifying);
-    let browser_desktop =
-        (!options.validation && settings.desktop_notifications).then(BrowserDesktop::default);
-    let windows = managed
-        .as_ref()
-        .map(install::Managed::windows_sender)
-        .transpose()
-        .map(Option::flatten);
-    let chromium = settings
-        .chromium_command
-        .as_deref()
-        .and_then(folders::find_executable);
-    let drawing_renderer = {
-        let (web, profile) = (web.clone(), profile.clone());
-        tokio::task::spawn_blocking(move || diagram::Chromium::open(chromium, web, profile))
-            .await
-            .ok()
-            .flatten()
-            .map(|browser| Arc::new(browser) as Arc<dyn DrawingRenderer>)
-    };
-    let router = reviewq_transport::router(
-        store.clone(),
-        reviewq_transport::ServiceRuntime {
-            source_poll_interval: (!options.validation)
-                .then_some(Duration::from_secs(settings.poll_seconds)),
-            dispatcher,
-            browser_desktop: browser_desktop.clone(),
-            system: Some(Arc::new(system::System::new(
-                &profile,
-                options.validation,
-                installed.clone(),
-                shutdown.clone(),
-            ))),
-            endpoint: endpoint.clone(),
-            core: Core::clone(&store),
-            agent_verifier,
-            web: &web,
-            retained_assets: retained_assets.as_deref(),
-            drawing_renderer,
-            commits: store.store().watch_events(),
-            shutdown: wait.clone(),
-            startup,
-        },
-    )?;
-    let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
-    if options.managed {
-        install::bridge::publish(&endpoint)?;
-    }
-    publish(&profile, &endpoint)?;
-    let stop_signal = shutdown.clone();
-    let stop = tokio::spawn(async move {
-        tokio::select! {
-            _ = tokio::signal::ctrl_c() => {},
-            _ = terminate.recv() => {},
-        }
-        stop_signal.send_replace(true);
-    });
-    let mut listeners = tokio::task::JoinSet::new();
-    listeners.spawn(http::serve(v4, router.clone(), wait.clone()));
-    if let Some(v6) = v6 {
-        listeners.spawn(http::serve(v6, router, wait.clone()));
-    }
-    let start = async {
-        if let Some(managed) = &managed
-            && !managed
-                .wait(&store_id, install::StartupPermission::Recover, wait.clone())
-                .await?
-        {
-            return Ok(false);
-        }
-        store
-            .queue()
-            .recover_refresh(Actor::local_operator())
-            .await?;
-        store.recover_on_start().await?;
-        store.launch().recover_on_start().await?;
-        if browser_desktop.is_some() {
-            store.notifications().recover_desktop().await?;
-        }
-        activate.send_replace(StartupState::Recovered);
-        if let Some(managed) = &managed
-            && !managed
-                .wait(
-                    &store_id,
-                    install::StartupPermission::Dispatch,
-                    wait.clone(),
-                )
-                .await?
-        {
-            return Ok(false);
-        }
-        Ok::<_, Failure>(!*wait.borrow())
-    }
-    .await;
-    let mut workers = Vec::new();
-    if matches!(&start, Ok(true)) {
-        for agent in senders {
-            workers.push(tokio::spawn(dispatch_deliveries(
-                (*store).clone(),
-                agent,
-                store.subscribe(&[DELIVERY]),
-            )));
-        }
-        workers.push(tokio::spawn(workflow::run(
-            store.clone(),
-            options.validation,
-            wait.clone(),
-        )));
-        if let Some(desktop) = browser_desktop {
-            workers.push(desktop::start(store.clone(), browser, desktop, windows));
-        }
-        if let Some(paths) = installed.clone() {
-            workers.push(tokio::spawn(install::start_door::repair_after_start(paths)));
-        }
-        if let Some(paths) = installed.clone() {
-            let lock: Arc<dyn InstallLock> = Arc::new(paths.clone());
-            for (agent, command) in AGENT_PROVIDERS.iter().zip(repair_commands) {
-                let mut cx =
-                    install::agents::context(&paths, agent.descriptor, None, command, None);
-                cx.mcp_url = Some(endpoint.mcp_url());
-                workers.push(tokio::spawn(
-                    agent.installer.repair_after_start(cx, lock.clone()),
-                ));
-            }
-        }
-        if let Some(paths) = installed {
-            for agent in hook_trusts {
-                workers.push(tokio::spawn(check_hooks(agent, paths.clone())));
-            }
-        }
-        activate.send_replace(StartupState::Operational);
-        println!("ReviewQ http://{browser}/");
-    } else {
-        shutdown.send_replace(true);
-    }
-    while listeners.join_next().await.is_some() {}
-    stop.abort();
-    for worker in workers {
-        worker.abort();
-        let _ = worker.await;
-    }
-    fs::remove_file(profile.join(RUNTIME))?;
-    store.close().await?;
-    if options.managed {
-        install::bridge::clear(&endpoint)?;
-    }
-    start.map(|_| ())
-}
-
-/// Trusts ReviewQ's hooks in `agent` again when an update of the agent or a moved entry left
-/// them untrusted. A running install trusts them itself and says so, so this waits for it.
-async fn check_hooks(agent: Arc<dyn AgentProvider>, paths: install::paths::Paths) {
-    paths.wait_unlocked().await;
-    if let Some(trust) = agent.hook_trust() {
-        let _ = trust.approve_hooks().await;
-    }
-}
-
-/// Sends the messages waiting for sessions of `agent`, at most `CONCURRENCY` at a time.
-async fn dispatch_deliveries(core: Core, agent: HostProvider, mut commits: Subscription) {
-    const CONCURRENCY: usize = 4;
-    let mut running = tokio::task::JoinSet::new();
-    let mut active = HashMap::new();
-    loop {
-        commits.mark_seen();
-        let mut retry = false;
-        if running.len() < CONCURRENCY {
-            match core
-                .sessions()
-                .recoverable_deliveries(agent, None, CONCURRENCY as u16)
-                .await
-            {
-                Ok(batch) => {
-                    for candidate in batch {
-                        if running.len() == CONCURRENCY {
-                            break;
-                        }
-                        let id = candidate.cursor.delivery_id.clone();
-                        if active.values().any(|running| running == &id) {
-                            continue;
-                        }
-                        let core = core.clone();
-                        let task = running.spawn(async move {
-                            if !matches!(
-                                tokio::time::timeout(
-                                    reviewq_core::sessions::DELIVERY_LIMIT,
-                                    deliver_one(core, agent, candidate)
-                                )
-                                .await,
-                                Ok(Ok(()))
-                            ) {
-                                tokio::time::sleep(Duration::from_secs(1)).await;
-                            }
-                        });
-                        active.insert(task.id(), id);
-                    }
-                }
-                Err(_) => retry = true,
-            }
-        }
-        let due = if running.len() < CONCURRENCY && !retry {
-            match core.sessions().next_delivery_due(agent).await {
-                Ok(due) => due,
-                Err(_) => {
-                    retry = true;
-                    None
-                }
-            }
-        } else {
-            None
-        };
-        let deadline = async {
-            if retry {
-                tokio::time::sleep(Duration::from_secs(1)).await;
-            } else {
-                wait_until_due(due).await;
-            }
-        };
-        tokio::select! {
-            result = commits.changed() => if result.is_err() { break; },
-            result = running.join_next_with_id(), if !running.is_empty() => {
-                if let Some(result) = result {
-                    let id = result.map_or_else(|error| error.id(), |(id, ())| id);
-                    active.remove(&id);
-                }
-            },
-            () = deadline => {}
-        }
-    }
-}
-
-async fn wait_until_due(due: Option<i64>) {
-    let Some(due) = due else {
-        return std::future::pending::<()>().await;
-    };
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .ok()
-        .and_then(|value| i64::try_from(value.as_millis()).ok())
-        .unwrap_or(due);
-    let delay = due.saturating_sub(now).max(20) as u64;
-    tokio::time::sleep(Duration::from_millis(delay)).await;
-}
-
-async fn wait_for_stop(mut watch: watch::Receiver<bool>) {
-    let _ = watch.wait_for(|value| *value).await;
+    reviewq_daemon::run(Options {
+        data_dir: profile,
+        web,
+        retained_assets,
+        port,
+        port_hint: choose,
+        validation: options.validation,
+        settings,
+        wsl_distribution: options.wsl_distribution,
+        agent_verifier,
+        build_digest,
+        installation,
+    })
+    .await
 }
 
 fn create_profile(path: &Path) -> Result<(), Failure> {
@@ -549,136 +115,11 @@ fn create_profile(path: &Path) -> Result<(), Failure> {
             Err(error) => return Err(error.into()),
         }
     }
-    validate_profile(path)
-}
-
-fn validate_profile(path: &Path) -> Result<(), Failure> {
-    let meta = fs::symlink_metadata(path)?;
-    if !meta.is_dir()
-        || meta.uid() != rustix::process::getuid().as_raw()
-        || meta.mode() & 0o777 != 0o700
-        || path.canonicalize()? != path
-    {
-        return Err("expected an owner-only canonical profile directory".into());
-    }
-    Ok(())
-}
-
-/// The running service's endpoint, when the service runs this same build. A helper that runs
-/// the service's own executable file proves that without reading it: while the service runs
-/// the file, the kernel refuses to open it for writing (`ETXTBSY`), an upgrade replaces it by
-/// rename, which gives a new inode, and any change to the file moves its change time. Any
-/// other helper hashes itself as the service did at startup.
-pub(crate) fn read_endpoint(profile: &Path) -> Result<ServiceEndpoint, Failure> {
-    let endpoint = read_descriptor(profile)?;
-    let identity = endpoint.identity();
-    if executable_file().ok().as_ref() != Some(&identity.executable_file)
-        && HEXLOWER.encode(&process::executable_digest()?) != identity.build_digest
-    {
-        return Err(MISMATCH.into());
-    }
-    Ok(endpoint)
+    validate_data_dir(path)
 }
 
 pub(crate) fn read_native_endpoint(profile: &Path) -> Result<ServiceEndpoint, Failure> {
     let endpoint = read_endpoint(profile)?;
     install::bridge::verify(profile, &endpoint)?;
     Ok(endpoint)
-}
-
-/// The running service's endpoint, when the service runs the build whose digest is `digest`.
-pub(crate) fn read_endpoint_with_build(
-    profile: &Path,
-    digest: &str,
-) -> Result<ServiceEndpoint, Failure> {
-    let endpoint = read_descriptor(profile)?;
-    if endpoint.identity().build_digest != digest {
-        return Err(MISMATCH.into());
-    }
-    Ok(endpoint)
-}
-
-const MISMATCH: &str = "service endpoint does not match this build and profile";
-
-/// The service descriptor in `profile`, when it is valid and names this profile.
-fn read_descriptor(profile: &Path) -> Result<ServiceEndpoint, Failure> {
-    validate_profile(profile)?;
-    let file = private_file(&profile.join(RUNTIME))?;
-    let mut data = Vec::new();
-    file.take(MAX_DESCRIPTOR + 1).read_to_end(&mut data)?;
-    if data.len() as u64 > MAX_DESCRIPTOR {
-        return Err("service descriptor exceeds limit".into());
-    }
-    // A descriptor with other fields is another build's.
-    let endpoint: ServiceEndpoint = serde_json::from_slice(&data).map_err(|_| MISMATCH)?;
-    if !endpoint.is_valid() || endpoint.identity().profile_id != profile_id(profile) {
-        return Err(MISMATCH.into());
-    }
-    Ok(endpoint)
-}
-
-pub(crate) fn profile_id(path: &Path) -> String {
-    HEXLOWER.encode(&sha256(path.as_os_str().as_bytes()))
-}
-
-/// The running executable's file: device, inode, size, and modification and change times.
-fn executable_file() -> Result<String, Failure> {
-    let file = fs::metadata("/proc/self/exe")?;
-    Ok(format!(
-        "{}:{}:{}:{}.{:09}:{}.{:09}",
-        file.dev(),
-        file.ino(),
-        file.size(),
-        file.mtime(),
-        file.mtime_nsec(),
-        file.ctime(),
-        file.ctime_nsec()
-    ))
-}
-
-/// The owner-only regular file at `path`, opened for reading without following a symlink.
-/// Every failure names the path; one to open it keeps the I/O error's kind, so a caller can
-/// tell a missing file.
-fn private_file(path: &Path) -> Result<File, Failure> {
-    let named = |error: std::io::Error| {
-        std::io::Error::new(error.kind(), format!("{}: {error}", path.display()))
-    };
-    let flags = (rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK).bits() as i32;
-    let file = OpenOptions::new()
-        .read(true)
-        .custom_flags(flags)
-        .open(path)
-        .map_err(named)?;
-    let meta = file.metadata().map_err(named)?;
-    if !meta.is_file()
-        || meta.uid() != rustix::process::getuid().as_raw()
-        || meta.nlink() != 1
-        || meta.mode() & 0o777 != 0o600
-    {
-        return Err(format!("{} is not an owner-only regular file", path.display()).into());
-    }
-    Ok(file)
-}
-
-/// Writes the service descriptor. The service is its only writer, so the rename replaces
-/// whatever entry is there, a symlink itself and never its target.
-fn publish(profile: &Path, endpoint: &ServiceEndpoint) -> Result<(), Failure> {
-    let descriptor = profile.join(RUNTIME);
-    let stage = profile.join(format!(".service.{}", endpoint.instance()));
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&stage)?;
-    let result = (|| -> Result<(), Failure> {
-        serde_json::to_writer(&mut file, endpoint)?;
-        writeln!(file)?;
-        file.sync_all()?;
-        fs::rename(&stage, descriptor)?;
-        Ok(())
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(stage);
-    }
-    result
 }

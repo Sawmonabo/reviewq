@@ -7,7 +7,7 @@ deny = [
     # Only the crate that serves MCP may use the MCP library.
     { crate = "rmcp", wrappers = ["reviewq-agents"] },
     # The HTTP server, the HTTP client and the file watcher stay in the crates that own them.
-    { crate = "axum", wrappers = ["reviewq", "reviewq-transport"] },
+    { crate = "axum", wrappers = ["reviewq", "reviewq-daemon", "reviewq-transport"] },
     { crate = "reqwest", wrappers = ["reviewq", "reviewq-core"] },
     { crate = "notify", wrappers = ["reviewq-core"] },
 ]

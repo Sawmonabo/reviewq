@@ -2,8 +2,8 @@
 //! only in the installed service, and each is refused while an install, update, uninstall,
 //! start or stop holds the installation lock.
 
-use std::fs::File;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::future::BoxFuture;
@@ -14,62 +14,42 @@ use reviewq_platform::systemd;
 use reviewq_protocol::api::system::SystemMode;
 use tokio::sync::watch;
 
-use crate::install::{self, data::Folders, paths::Paths};
-use crate::service;
+use crate::installation::{Installation, InstallationLock};
 
 /// How long Quit waits for ReviewQ's own stop signal once systemd has been asked.
 const STOP_SIGNAL: Duration = Duration::from_secs(2);
 
-pub(super) struct System {
+pub(crate) struct System {
     mode: SystemMode,
-    /// The installation's paths, in the installed service only.
-    installed: Option<Paths>,
-    folders: Folders,
+    installation: Arc<dyn Installation>,
     data_folder: String,
     /// The service's own shutdown, which SIGTERM also trips.
     shutdown: watch::Sender<bool>,
 }
 
 impl System {
-    /// The controls for a server on `profile`. `installed` holds the installation's paths
-    /// when this is the installed service; `shutdown` stops the server.
-    pub(super) fn new(
+    /// The controls for a server on `profile` in `installation`; `shutdown` stops the server.
+    pub(crate) fn new(
         profile: &Path,
-        validation: bool,
-        installed: Option<Paths>,
+        installation: Arc<dyn Installation>,
         shutdown: watch::Sender<bool>,
     ) -> Self {
-        let mode = if installed.is_some() {
-            SystemMode::Installed
-        } else if validation {
-            SystemMode::Validation
-        } else {
-            SystemMode::Foreground
-        };
-        let folders = match installed.clone().or_else(|| {
-            Paths::resolve()
-                .ok()
-                .filter(|paths| !validation && paths.profile == profile)
-        }) {
-            Some(paths) => Folders::installed(&paths),
-            None => Folders::profile(profile),
-        };
         Self {
-            mode,
-            installed,
-            folders,
+            mode: installation.mode(),
+            installation,
             data_folder: display(profile),
             shutdown,
         }
     }
 
-    /// The installation's paths under the installation lock, or why the change is refused.
-    fn hold(&self) -> Result<Result<(&Paths, File), SystemRefusal>, Error> {
-        let Some(paths) = &self.installed else {
+    /// The installed service's unit under the installation lock, or why the change is
+    /// refused.
+    fn hold(&self) -> Result<Result<(&'static str, InstallationLock), SystemRefusal>, Error> {
+        let Some(unit) = self.installation.unit() else {
             return Ok(Err(SystemRefusal::NotInstalled));
         };
-        match paths.try_lock().map_err(failed)? {
-            Some(lock) => Ok(Ok((paths, lock))),
+        match self.installation.try_lock().map_err(failed)? {
+            Some(lock) => Ok(Ok((unit, lock))),
             None => Ok(Err(SystemRefusal::InstallRunning)),
         }
     }
@@ -82,15 +62,17 @@ impl SystemControl for System {
 
     fn facts(&self) -> BoxFuture<'_, Result<SystemFacts, Error>> {
         Box::pin(async move {
-            let folders = self.folders.clone();
-            let data_bytes = tokio::task::spawn_blocking(move || folders.size())
+            let installation = self.installation.clone();
+            let data_bytes = tokio::task::spawn_blocking(move || installation.data_size())
                 .await
                 .ok()
                 .flatten();
-            let start_at_login = if self.installed.is_some() {
-                service::state().await.ok().map(|(enabled, _)| enabled)
-            } else {
-                None
+            let start_at_login = match self.installation.unit() {
+                Some(unit) => systemd::unit_state(unit)
+                    .await
+                    .ok()
+                    .map(|(enabled, _)| enabled),
+                None => None,
             };
             Ok(SystemFacts {
                 data_folder: self.data_folder.clone(),
@@ -105,26 +87,29 @@ impl SystemControl for System {
         enabled: bool,
     ) -> BoxFuture<'_, Result<Result<bool, SystemRefusal>, Error>> {
         Box::pin(async move {
-            let _lock = match self.hold()? {
-                Ok((_, lock)) => lock,
+            let (unit, _lock) = match self.hold()? {
+                Ok(held) => held,
                 Err(refusal) => return Ok(Err(refusal)),
             };
-            service::switch(if enabled { "enable" } else { "disable" })
+            systemd::control(if enabled { "enable" } else { "disable" }, unit)
                 .await
-                .map_err(failed)?;
-            Ok(Ok(service::state().await.map_err(failed)?.0))
+                .map_err(|error| failed(error.into()))?;
+            Ok(Ok(systemd::unit_state(unit)
+                .await
+                .map_err(|error| failed(error.into()))?
+                .0))
         })
     }
 
     fn quit(&self) -> BoxFuture<'_, Result<Result<(), SystemRefusal>, Error>> {
         Box::pin(async move {
-            let lock = match self.hold()? {
-                Ok((_, lock)) => lock,
+            let (unit, lock) = match self.hold()? {
+                Ok(held) => held,
                 Err(refusal) => return Ok(Err(refusal)),
             };
             // Its own task: a browser that closes the connection drops this reply, and must
             // not drop the stop with it.
-            tokio::spawn(stop(self.shutdown.clone(), lock));
+            tokio::spawn(stop(self.shutdown.clone(), unit, lock));
             Ok(Ok(()))
         })
     }
@@ -134,11 +119,11 @@ impl SystemControl for System {
         delete_data: bool,
     ) -> BoxFuture<'_, Result<Result<(), SystemRefusal>, Error>> {
         Box::pin(async move {
-            let (paths, lock) = match self.hold()? {
-                Ok(held) => held,
+            let lock = match self.hold()? {
+                Ok((_, lock)) => lock,
                 Err(refusal) => return Ok(Err(refusal)),
             };
-            let started = install::uninstall::start_job(paths, delete_data).await;
+            let started = self.installation.start_uninstall(delete_data).await;
             drop(lock);
             match started {
                 Ok(()) => Ok(Ok(())),
@@ -158,10 +143,10 @@ impl SystemControl for System {
 /// signal is what shows the stop is under way. Without that signal, because systemd could
 /// not be asked or does not run this process, ReviewQ exits by itself with status 0, which
 /// `Restart=on-failure` leaves stopped.
-async fn stop(shutdown: watch::Sender<bool>, lock: File) {
+async fn stop(shutdown: watch::Sender<bool>, unit: &str, lock: InstallationLock) {
     let mut stopping = shutdown.subscribe();
     let asked = tokio::select! {
-        asked = systemd::stop_without_waiting(service::UNIT) => asked,
+        asked = systemd::stop_without_waiting(unit) => asked,
         () = signalled(&mut stopping) => Ok(()),
     };
     if tokio::time::timeout(STOP_SIGNAL, signalled(&mut stopping))
@@ -185,7 +170,7 @@ async fn signalled(shutdown: &mut watch::Receiver<bool>) {
 }
 
 /// Logs a lifecycle failure and reports it as the internal error it is.
-fn failed(error: install::Failure) -> Error {
+fn failed(error: crate::Error) -> Error {
     eprintln!("ReviewQ could not complete a System page change: {error}");
     Error::Internal
 }

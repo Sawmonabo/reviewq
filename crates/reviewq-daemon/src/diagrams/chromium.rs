@@ -36,7 +36,7 @@ const REQUEST_BYTES: usize = 256 * 1024;
 const DEADLINE: Duration = Duration::from_secs(12);
 const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'";
 
-pub(in crate::runtime) struct Chromium {
+pub(crate) struct Chromium {
     executable: Option<PathBuf>,
     web: PathBuf,
     profile: PathBuf,
@@ -45,7 +45,7 @@ pub(in crate::runtime) struct Chromium {
 }
 
 impl Chromium {
-    pub(in crate::runtime) fn open(
+    pub(crate) fn open(
         executable: Option<PathBuf>,
         web: PathBuf,
         profile: PathBuf,

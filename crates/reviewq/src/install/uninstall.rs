@@ -13,6 +13,7 @@ use reviewq_core::Core;
 use reviewq_core::providers::agents::installer::files::{
     conflict, exists, parent, refused, sync, write_json,
 };
+use reviewq_daemon::{agent_key, runtime_settings};
 use reviewq_platform::desktop::{DesktopOutcome, notify_send_arguments};
 use reviewq_platform::folders::find_executable;
 use reviewq_platform::systemd;
@@ -24,8 +25,7 @@ use super::{
     Failure, Inventory, Release, agents, data, files, journal, load, paths::Paths, probe,
     retention, start_door,
 };
-use crate::runtime::agent_key;
-use crate::{runtime_settings, service};
+use crate::service;
 
 /// What `reviewq uninstall` was asked to do.
 pub(crate) struct Options {

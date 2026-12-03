@@ -10,19 +10,28 @@ use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use reviewq_utils::fs::write_atomic;
 use sha2::{Digest, Sha256};
 
-use super::{Failure, private_file};
+use crate::Error;
+use crate::endpoint::private_file;
 
 /// The key's file in the profile.
-pub(crate) const FILE: &str = "agent-key";
+pub const FILE: &str = "agent-key";
 /// The key's length as text: 32 random bytes in unpadded base64url.
 const ENCODED_LEN: usize = 43;
+
+/// What the key's path holds.
+enum Held {
+    Key([u8; 32]),
+    Missing,
+    /// Anything else, with the reason, which names the path.
+    Unsound(String),
+}
 
 /// The SHA-256 verifier of the agent key in `profile`, which the service keeps in place of the
 /// key. It creates the key when there is none, with an exclusive create. Since a host reads
 /// the file again for each connection, an entry that is not a sound key is replaced the same
 /// way, with no step for the user: the entry itself goes, never a symlink's target. Only an
 /// entry that cannot be removed, such as a folder that holds files, fails, naming the path.
-pub(super) fn verifier(profile: &Path) -> Result<[u8; 32], Failure> {
+pub fn verifier(profile: &Path) -> Result<[u8; 32], Error> {
     let path = profile.join(FILE);
     match read(&path) {
         Held::Key(key) => return Ok(Sha256::digest(key).into()),
@@ -39,7 +48,7 @@ pub(super) fn verifier(profile: &Path) -> Result<[u8; 32], Failure> {
     }
     let mut key = [0; 32];
     let created = getrandom::fill(&mut key)
-        .map_err(|error| Failure::from(error.to_string()))
+        .map_err(|error| Error::from(error.to_string()))
         .and_then(|()| {
             Ok(write_atomic(
                 &path,
@@ -59,7 +68,7 @@ pub(super) fn verifier(profile: &Path) -> Result<[u8; 32], Failure> {
 /// The headers an MCP client sends to `/mcp`, as `reviewq internal mcp-headers` prints them: a
 /// JSON object with the agent key as its bearer. It only reads the key: the service replaces
 /// one that is not sound when it starts.
-pub(crate) fn headers(profile: &Path) -> Result<String, Failure> {
+pub fn headers(profile: &Path) -> Result<String, Error> {
     let path = profile.join(FILE);
     let key = match read(&path) {
         Held::Key(key) => key,
@@ -81,12 +90,16 @@ pub(crate) fn headers(profile: &Path) -> Result<String, Failure> {
     Ok(serde_json::json!({ "Authorization": bearer }).to_string())
 }
 
-/// What the key's path holds.
-enum Held {
-    Key([u8; 32]),
-    Missing,
-    /// Anything else, with the reason, which names the path.
-    Unsound(String),
+/// Removes the entry at `path` itself: an empty folder, or anything else that is not a folder,
+/// a symlink included, and returns whether there was one. A folder that holds files stays, and
+/// fails.
+pub fn remove(path: &Path) -> std::io::Result<bool> {
+    match path.symlink_metadata() {
+        Ok(entry) if entry.is_dir() => fs::remove_dir(path).map(|()| true),
+        Ok(_) => fs::remove_file(path).map(|()| true),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+    }
 }
 
 /// What the owner-only file at `path` holds.
@@ -113,33 +126,22 @@ fn read(path: &Path) -> Held {
     }
 }
 
-/// Removes the entry at `path` itself: an empty folder, or anything else that is not a folder,
-/// a symlink included, and returns whether there was one. A folder that holds files stays, and
-/// fails.
-pub(crate) fn remove(path: &Path) -> std::io::Result<bool> {
-    match path.symlink_metadata() {
-        Ok(entry) if entry.is_dir() => fs::remove_dir(path).map(|()| true),
-        Ok(_) => fs::remove_file(path).map(|()| true),
-        Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
-        Err(error) => Err(error),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::os::unix::fs::{PermissionsExt, symlink};
 
-    use super::{FILE, Failure, headers, verifier};
+    use super::{FILE, headers, verifier};
+    use crate::Error;
 
     /// Every entry at the key's path that is not a sound key is replaced at start, and none is
     /// followed or repaired by the header helper; a folder that holds files is the one failure.
     #[test]
-    fn the_service_replaces_any_unsound_key_entry() -> Result<(), Failure> {
+    fn the_service_replaces_any_unsound_key_entry() -> Result<(), Error> {
         let root = tempfile::tempdir()?;
         let profile = root.path().join("profile");
         let path = profile.join(FILE);
         let outside = root.path().join("outside");
-        let sound = |profile: &std::path::Path| -> Result<(), Failure> {
+        let sound = |profile: &std::path::Path| -> Result<(), Error> {
             let entry = std::fs::symlink_metadata(profile.join(FILE))?;
             assert!(entry.is_file() && entry.permissions().mode() & 0o777 == 0o600);
             Ok(())

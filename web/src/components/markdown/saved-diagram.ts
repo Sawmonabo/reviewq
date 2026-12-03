@@ -3,7 +3,7 @@ import { rememberDrawingFont } from "../../api/drawing-font";
 import { MAX_SAVED_SVG_BYTES } from "../../api/drawings";
 import { DIAGRAM_FONT } from "./mermaid";
 
-// `ID` in crates/reviewq/src/runtime/diagram/svg.rs is the service's twin.
+// `ID` in crates/reviewq-daemon/src/diagrams/svg.rs is the service's twin.
 export const SAVED_DIAGRAM_ID = "reviewq-saved-drawing";
 // `DRAWING_RECIPE` in crates/reviewq-core/src/markdown/mermaid.rs is the service's twin.
 export const DRAWING_RECIPE = "mermaid-12.2.0-classic-dark-1";
@@ -106,7 +106,7 @@ export function normalizeDrawing(original: SVGSVGElement) {
   }
 }
 
-// The checks of a saved drawing; `valid` in crates/reviewq/src/runtime/diagram/svg.rs is the
+// The checks of a saved drawing; `valid` in crates/reviewq-daemon/src/diagrams/svg.rs is the
 // service's twin for the drawings it stores, with its own rules.
 export function savedDiagram(svg: string, id: string) {
   if (

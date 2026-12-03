@@ -14,7 +14,7 @@ pub(super) fn check(paths: &Paths, owned_installation: bool) -> Result<(), Failu
     let path = paths.config.join(LOCATOR);
     if let Some(saved) = read_json::<BridgeDescriptor>(&path)?
         && (!owned_installation
-            || saved.installation_id != crate::runtime::profile_id(&paths.profile))
+            || saved.installation_id != reviewq_daemon::endpoint::data_dir_id(&paths.profile))
     {
         return Err(conflict(&path));
     }
