@@ -43,6 +43,9 @@ pub(crate) mod workflow;
 const PARENT_STEPS: usize = 128;
 /// The bytes the walks back of one read share.
 const PARENT_BYTES: u64 = 4 * 1024 * 1024;
+/// The bytes one read may spend reading parent rows again for calls past their part window.
+/// They are not taken from the walks' bytes, so every walk reaches as far as before.
+const LATE_BYTES: u64 = 4 * 1024 * 1024;
 
 /// The transcript format of Claude Code.
 pub(crate) static CLAUDE: ClaudeFormat = ClaudeFormat;
@@ -144,6 +147,7 @@ impl TranscriptFormat for ClaudeFormat {
         Box::new(ClaudeProof {
             parents: HashMap::new(),
             budget: PARENT_BYTES,
+            late_budget: LATE_BYTES,
             question_budget: QUESTION_LOOKAHEAD_BYTES,
             lines: Lines::new(file, cancel),
         })
@@ -169,6 +173,7 @@ impl TranscriptFormat for ClaudeFormat {
 struct ClaudeProof<'a> {
     parents: HashMap<InputId, Parent>,
     budget: u64,
+    late_budget: u64,
     question_budget: u64,
     lines: Lines<'a>,
 }
@@ -236,7 +241,7 @@ impl ToolProof for ClaudeProof<'_> {
                 },
             ),
         };
-        parent.ask(source, &wanted, &mut self.budget, &mut self.lines);
+        parent.ask(source, &wanted, &mut self.late_budget, &mut self.lines);
         for part in std::mem::take(&mut record.parts) {
             let VisiblePartKind::ToolResult { call, .. } = &part.kind else {
                 record.parts.push(part);
@@ -334,7 +339,8 @@ impl Parent {
     }
 
     /// Reads the calls past the part window for the IDs in `wanted` that the read has not asked
-    /// for yet, within the walks' shared budget.
+    /// for yet, within `budget`, the read's own bytes for these reads. Once they are spent, the
+    /// results stay held, for step 2 to show.
     fn ask(
         &mut self,
         source: &FileSource,

@@ -3,12 +3,13 @@
 //! test them.
 
 use std::collections::HashSet;
+use std::io::{self, Read};
 use std::sync::atomic::AtomicBool;
 
 use reviewq_protocol::ids::InputId;
 
 use super::position::{boundary, file_position, generation};
-use super::reader::{Lines, READ_BUDGET, next_line};
+use super::reader::{Lines, READ_BUDGET, io_error, next_line};
 use super::records::{ProvenCall, Record};
 use super::{Cancel, FileSource, read};
 use crate::Error;
@@ -154,6 +155,24 @@ impl Covered {
     }
 }
 
+/// The bytes of one row as a format reads them for its marks, keeping the first error the
+/// file gave. A format reads a row that is not JSON as a row with no mark, so only this tells a
+/// row cut short by a failed read or a stop from one that marks nothing.
+struct Checked<R> {
+    inner: R,
+    failed: Option<io::Error>,
+}
+
+impl<R: Read> Read for Checked<R> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        self.inner.read(buffer).inspect_err(|error| {
+            if self.failed.is_none() {
+                self.failed = Some(io::Error::from(error.kind()));
+            }
+        })
+    }
+}
+
 /// Reads one piece back from `from`, never below `floor`: whole rows, at most 4 MiB of them
 /// or 1,024 marks, and less once every target is passed. A longer row is a piece by itself;
 /// it is scanned in 32 KiB blocks and its fields are streamed, so memory stays fixed.
@@ -171,8 +190,14 @@ pub fn scan(
     while low > floor && from - low < PIECE_BYTES && marks.len() < PIECE_MARKS {
         Cancel::check(cancel)?;
         let start = lines.previous(low - 1, &mut unlimited)?.max(floor);
-        let mut input = lines.input(start, low);
+        let mut input = Checked {
+            inner: lines.input(start, low),
+            failed: None,
+        };
         let row = source.format.marks(&mut input);
+        if let Some(error) = input.failed {
+            return Err(io_error(error));
+        }
         if let Some(key) = row.call_holder {
             targets.parents.remove(&key);
             marks.push((Mark::CallHolder, key, start));

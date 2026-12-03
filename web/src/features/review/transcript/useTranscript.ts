@@ -23,6 +23,10 @@ type Refill = {
   running: boolean;
   again: boolean;
   held: boolean;
+  /** The history invalidations seen, so a page read before one can be refilled once placed. */
+  invalidations: number;
+  /** A placed page holds waiting items that an invalidation may already have filled. */
+  due: boolean;
   controller: AbortController | undefined;
 };
 
@@ -65,6 +69,8 @@ export function useTranscript(
     running: false,
     again: false,
     held: false,
+    invalidations: 0,
+    due: false,
     controller: undefined,
   });
   const pending = useRef(false);
@@ -98,6 +104,8 @@ export function useTranscript(
     currentView.current.beforeUpdate("around", wanted, false);
     observeSnapshot(response.cursor);
     dispatch({ type: "pageOpened", page: response.data, updated: Date.now() });
+    // The page was read before this hook saw it, so an invalidation may have come first.
+    if (response.data.items.some((item) => item.pendingLocator)) refill.current.due = true;
     return true;
   }
 
@@ -154,6 +162,7 @@ export function useTranscript(
     active.current = { controller, position, mode };
     if (!adjacent || mode === "refresh") pending.current = false;
     dispatch({ type: "readStarted" });
+    const invalidations = refill.current.invalidations;
     try {
       const response = await transcriptPage(
         target,
@@ -218,6 +227,11 @@ export function useTranscript(
         waiting: pending.current,
         placement,
       });
+      if (
+        refill.current.invalidations !== invalidations &&
+        data.items.some((item) => item.pendingLocator)
+      )
+        refill.current.due = true;
     } catch (failure) {
       if (!controller.signal.aborted && mode !== "prefill") {
         dispatch({
@@ -359,7 +373,10 @@ export function useTranscript(
         resumed: () => resumeAfterInterruption(),
         notice: (kind, value) => notice(kind, value),
         delta: (value) => delta(value),
-        invalidated: () => void refillWaiting(),
+        invalidated: () => {
+          refill.current.invalidations += 1;
+          void refillWaiting();
+        },
       },
     );
     reopen.current = stream.reopen;
@@ -373,6 +390,12 @@ export function useTranscript(
       reopen.current = undefined;
     };
   }, [runId, sessionKey, bookmark]);
+
+  useEffect(() => {
+    if (!refill.current.due) return;
+    refill.current.due = false;
+    void refillWaiting();
+  }, [pages]);
 
   useEffect(() => {
     if (pinned.size || !refill.current.held) return;

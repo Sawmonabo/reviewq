@@ -15,6 +15,8 @@ export type ToolCall = {
   readonly kind: ToolKind;
   readonly toolName?: string;
   readonly detail?: string;
+  /** Set when the description came from a result whose call is outside the window. */
+  readonly fromResult?: true;
 };
 
 export type ToolCatalog = ReadonlyMap<string, ToolCall>;
@@ -218,7 +220,9 @@ function expandedRows(
       for (const entry of reads) {
         for (const item of entry.parts) {
           if (!isTool(item)) continue;
-          const label = known.get(callKey(entry, item.callId))?.detail;
+          const call = known.get(callKey(entry, item.callId));
+          if (item.kind === "tool_result" && !call?.fromResult) continue;
+          const label = call?.detail;
           if (label && !files.has(label))
             files.set(label, { entryId: entry.entryId, callId: item.callId, label });
         }
@@ -303,7 +307,10 @@ function callKey(entry: TranscriptItem, callId: string) {
 function resultCall(part: ResultPart): ToolCall | undefined {
   const { name, label, toolKind, detail } = part;
   if (name === undefined || label === undefined || toolKind === undefined) return undefined;
-  return describeCall({ name, label, toolKind, ...(detail === undefined ? {} : { detail }) });
+  return {
+    ...describeCall({ name, label, toolKind, ...(detail === undefined ? {} : { detail }) }),
+    fromResult: true,
+  };
 }
 
 function describeCall(part: Pick<CallPart, "name" | "label" | "toolKind" | "detail">): ToolCall {

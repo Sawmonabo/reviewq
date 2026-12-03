@@ -14,6 +14,9 @@ use crate::transcripts::file::{Cancel, FileSource, locate, position};
 use crate::transcripts::session::TranscriptSession;
 use crate::{Core, Error, WeakCore};
 
+#[cfg(test)]
+mod tests;
+
 /// Takes the session out of the queued set when its build ends.
 struct Queued {
     core: WeakCore,
@@ -146,26 +149,42 @@ pub(super) fn request(
     });
 }
 
-/// Runs one build to its end. A build that stored a piece ends with a `history` event for the
-/// session; one that stored nothing sends none, so a failure cannot start a loop.
+/// Runs one build for the session's file to its end.
 async fn run(
     weak: &WeakCore,
     session: TranscriptSession,
     generation: String,
     from: u64,
-    mut targets: Targets,
+    targets: Targets,
 ) -> Result<(), Error> {
     let format = weak
         .upgrade()?
         .transcripts()
         .files()
         .format(session.binding.identity().provider())?;
+    let key = session.target.session_key().clone();
+    build(weak, &key, &generation, (from, targets), move |cancel| {
+        locate::open(format, &session, cancel)?.ok_or(Error::NotFound)
+    })
+    .await
+}
+
+/// Builds from `from` in the file `open` gives, until a row of every target is passed. A build
+/// that stored a piece ends with a `history` event for the session; one that stored nothing
+/// sends none, so a failure cannot start a loop.
+async fn build(
+    weak: &WeakCore,
+    key: &SessionKey,
+    generation: &str,
+    (from, mut targets): (u64, Targets),
+    open: impl FnOnce(&AtomicBool) -> Result<FileSource, Error> + Send + 'static,
+) -> Result<(), Error> {
     let stop = Cancel::new();
     let cancel = stop.flag();
     let (source, witness) = {
-        let (session, cancel, generation) = (session.clone(), cancel.clone(), generation.clone());
+        let (cancel, generation) = (cancel.clone(), generation.to_owned());
         tokio::task::spawn_blocking(move || {
-            let source = locate::open(format, &session, &cancel)?.ok_or(Error::NotFound)?;
+            let source = open(&cancel)?;
             if position::generation(&source)? != generation {
                 return Err(Error::CursorExpired);
             }
@@ -175,8 +194,15 @@ async fn run(
         .await
         .map_err(|_| Error::Unavailable)??
     };
-    let key = session.target.session_key().clone();
-    let mut reach = prepare(weak, &key, &generation, &source, (from, witness)).await?;
+    let mut reach = prepare(
+        weak,
+        key,
+        generation,
+        &source,
+        (from, witness),
+        &mut targets,
+    )
+    .await?;
     let mut unannounced = false;
     let result = loop {
         if reach.low == 0 || targets.passed() {
@@ -184,8 +210,8 @@ async fn run(
         }
         let step = Step {
             source: &source,
-            generation: &generation,
-            key: &key,
+            generation,
+            key,
             cancel: &cancel,
         };
         match step.piece(weak, &mut reach, &mut targets).await {
@@ -194,6 +220,7 @@ async fn run(
         }
     };
     if unannounced && let Ok(core) = weak.upgrade() {
+        let key = key.clone();
         core.store()
             .write(move |tx| {
                 crate::events::record(tx, &[ResourceKey::History(Some(key))]).map(|_| ())
@@ -204,27 +231,44 @@ async fn run(
 }
 
 /// Drops the session's rows of other generations, and this generation's rows when a range's
-/// witness no longer holds, then finds where the build starts.
+/// witness no longer holds, then finds where the build starts: the start of the range that
+/// holds `from`, or `from`. The targets that range already holds below `from` are dropped, so a
+/// repeated request reads nothing. Nothing is written when nothing changes.
 async fn prepare(
     weak: &WeakCore,
     key: &SessionKey,
     generation: &str,
     source: &Arc<FileSource>,
     (from, witness): (u64, [u8; 32]),
+    targets: &mut Targets,
 ) -> Result<Reach, Error> {
     let store = || weak.upgrade();
     let (session, stored) = (key.as_str().to_owned(), generation.to_owned());
-    loop {
+    let (other, known) = {
         let (session, stored) = (session.clone(), stored.clone());
-        let done = store()?
+        store()?
             .store()
-            .write(move |tx| match rows::other_file(tx, &session, &stored)? {
-                Some(file) => rows::drop_step(tx, file).map(|_| false),
-                None => Ok::<_, Error>(true),
+            .read(move |db| {
+                Ok::<_, Error>((
+                    rows::other_file(db, &session, &stored)?.is_some(),
+                    rows::file(db, &session, &stored)?,
+                ))
             })
-            .await?;
-        if done {
-            break;
+            .await?
+    };
+    if other {
+        loop {
+            let (session, stored) = (session.clone(), stored.clone());
+            let done = store()?
+                .store()
+                .write(move |tx| match rows::other_file(tx, &session, &stored)? {
+                    Some(file) => rows::drop_step(tx, file).map(|_| false),
+                    None => Ok::<_, Error>(true),
+                })
+                .await?;
+            if done {
+                break;
+            }
         }
     }
     let ensure = || {
@@ -236,7 +280,10 @@ async fn prepare(
                 .await
         }
     };
-    let mut file = ensure().await?;
+    let mut file = match known {
+        Some(file) => file,
+        None => ensure().await?,
+    };
     let ranges = store()?
         .store()
         .read(move |db| rows::ranges(db, file))
@@ -254,15 +301,21 @@ async fn prepare(
         {}
         file = ensure().await?;
     }
-    let (reaching, floor) = store()?
+    let seeking = targets.clone();
+    let (holding, floor, seeking) = store()?
         .store()
         .read(move |db| {
-            let reaching = rows::reaching(db, file, from)?;
-            let low = reaching.as_ref().map_or(from, |range| range.start);
-            Ok::<_, Error>((reaching, rows::below(db, file, low)?))
+            let mut seeking = seeking;
+            let holding = rows::holding(db, file, from)?;
+            if let Some(range) = &holding {
+                rows::settle(db, file, (range.start, from), &mut seeking)?;
+            }
+            let low = holding.as_ref().map_or(from, |range| range.start);
+            Ok::<_, Error>((holding, rows::below(db, file, low)?, seeking))
         })
         .await?;
-    Ok(match reaching {
+    *targets = seeking;
+    Ok(match holding {
         Some(range) => Reach {
             file,
             stored: Some(range.start),

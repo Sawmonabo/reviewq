@@ -116,14 +116,42 @@ pub(super) fn ranges(db: &Connection, file: i64) -> Result<Vec<Covered>, Error> 
         .collect()
 }
 
-/// The range with `start < at <= end`.
-pub(super) fn reaching(db: &Connection, file: i64, at: u64) -> Result<Option<Covered>, Error> {
-    Ok(highest_below(db, file, at)?.filter(|range| range.end >= at))
+/// The range with `start <= at <= end`: the one a build that starts at `at` extends.
+pub(super) fn holding(db: &Connection, file: i64, at: u64) -> Result<Option<Covered>, Error> {
+    Ok(highest_below(db, file, at.saturating_add(1))?.filter(|range| range.end >= at))
 }
 
-/// The range a build reading down from `at` meets next: the highest that ends at or below it.
+/// The range a build reading down from `at` meets next: the highest that starts below `at`,
+/// when it ends at or below it.
 pub(super) fn below(db: &Connection, file: i64, at: u64) -> Result<Option<Covered>, Error> {
-    Ok(highest_below(db, file, at.saturating_add(1))?.filter(|range| range.end <= at))
+    Ok(highest_below(db, file, at)?.filter(|range| range.end <= at))
+}
+
+/// Drops the targets that have a row in `start..end`, which a build need not read back for.
+pub(super) fn settle(
+    db: &Connection,
+    file: i64,
+    (start, end): (u64, u64),
+    targets: &mut Targets,
+) -> Result<(), Error> {
+    let mut held = db.prepare_cached(
+        "SELECT 1 FROM transcript_positions
+         WHERE file=?1 AND mark=?2 AND key=?3 AND offset>=?4 AND offset<?5 LIMIT 1",
+    )?;
+    let span = (sql(start)?, sql(end)?);
+    let mut found = Vec::new();
+    for key in &targets.parents {
+        if held.exists(params![file, Mark::CallHolder as i64, key, span.0, span.1])? {
+            found.push(key.clone());
+        }
+    }
+    for key in found {
+        targets.parents.remove(&key);
+    }
+    if targets.plan && held.exists(params![file, Mark::Plan as i64, "", span.0, span.1])? {
+        targets.plan = false;
+    }
+    Ok(())
 }
 
 /// Stores one piece: its marks, and its range from `low` to the build's range end, made,
@@ -149,23 +177,7 @@ pub(super) fn piece(
             "DELETE FROM transcript_position_ranges WHERE file=?1 AND start_offset=?2",
             params![file, sql(floor.start)?],
         )?;
-        let mut held = db.prepare_cached(
-            "SELECT 1 FROM transcript_positions
-             WHERE file=?1 AND mark=?2 AND key=?3 AND offset>=?4 AND offset<?5 LIMIT 1",
-        )?;
-        let span = (sql(floor.start)?, sql(floor.end)?);
-        let mut found = Vec::new();
-        for key in &targets.parents {
-            if held.exists(params![file, Mark::CallHolder as i64, key, span.0, span.1])? {
-                found.push(key.clone());
-            }
-        }
-        for key in found {
-            targets.parents.remove(&key);
-        }
-        if targets.plan && held.exists(params![file, Mark::Plan as i64, "", span.0, span.1])? {
-            targets.plan = false;
-        }
+        settle(db, file, (floor.start, floor.end), targets)?;
         low = floor.start;
     }
     match stored {
@@ -179,6 +191,11 @@ pub(super) fn piece(
         )?,
     };
     Ok(low)
+}
+
+/// The range with `start < at <= end`: the one whose rows a lookup before `at` reads.
+fn reaching(db: &Connection, file: i64, at: u64) -> Result<Option<Covered>, Error> {
+    Ok(highest_below(db, file, at)?.filter(|range| range.end >= at))
 }
 
 /// The range with the highest start below `at`.
