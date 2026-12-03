@@ -6,7 +6,7 @@ import type {
   TranscriptPart,
   TranscriptSearchDestination,
   TranscriptSearchHit,
-} from "../../../../api/generated";
+} from "../../../../api/generated/transcripts";
 import {
   canonicalTranscriptMarkdown,
   transcriptContent,

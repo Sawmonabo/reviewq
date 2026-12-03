@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
-import type { Form, QuestionState } from "../../../../api/generated";
+import type { Form, QuestionState } from "../../../../api/generated/sessions";
 import { answerQuestion, readQuestions } from "../../../../api/transcripts";
 import type { SessionAddress } from "../../../../api/transcripts";
 import { useResource } from "../../../../hooks/useResource";

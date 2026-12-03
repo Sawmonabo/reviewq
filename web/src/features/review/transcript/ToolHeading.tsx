@@ -1,4 +1,4 @@
-import type { TranscriptToolState } from "../../../api/generated";
+import type { TranscriptToolState } from "../../../api/generated/transcripts";
 import { ItemTime } from "./ItemTime";
 import type { ToolCall } from "./tool-activity";
 import { ToolGlyph } from "./ToolGlyph";

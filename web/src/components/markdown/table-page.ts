@@ -1,5 +1,5 @@
 import type { Element, Root, RootContent } from "hast";
-import type { TablePage } from "../../api/generated";
+import type { TablePage } from "../../api/generated/reports/table";
 import { shiftNodes } from "./live/positions";
 import { parseMarkdown } from "./parse-markdown";
 import type { MarkdownOptions } from "./parse-markdown";

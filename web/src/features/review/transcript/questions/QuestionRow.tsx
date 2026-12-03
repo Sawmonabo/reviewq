@@ -7,7 +7,8 @@ import {
   useSyncExternalStore,
 } from "react";
 import { ApiResponseError } from "../../../../api/client";
-import type { Form, Question, RecordedAnswer } from "../../../../api/generated";
+import type { Form, Question } from "../../../../api/generated/sessions";
+import type { RecordedAnswer } from "../../../../api/generated/transcripts";
 import { readQuestion } from "../../../../api/transcripts";
 import type { QuestionAddress } from "../../../../api/transcripts";
 import { Notice } from "../../../../components/Notice";

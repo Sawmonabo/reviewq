@@ -1,4 +1,4 @@
-import type { DrawingHint } from "../../../api/generated";
+import type { DrawingHint } from "../../../api/generated/reports";
 import type { Element, Root, RootContent } from "hast";
 import { breakLongNames, reportStructure, reportText as text } from "./report-structure";
 import type { AcceptedFindingChange } from "./report-structure";

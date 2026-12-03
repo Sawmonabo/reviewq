@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import type { ReactNode } from "react";
-import type { DiscussionDestination } from "../../../api/generated";
+import type { DiscussionDestination } from "../../../api/generated/changes";
 import { threadExpansion } from "./useExpandedChangesThread";
 
 export function ChangesThreadExpansion({

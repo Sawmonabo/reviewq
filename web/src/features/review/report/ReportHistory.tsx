@@ -1,10 +1,7 @@
 import { useEffect, useRef } from "react";
-import type {
-  ReportDelivery,
-  ReportSummary,
-  ResultSummary,
-  RunDetail,
-} from "../../../api/generated";
+import type { ResultSummary } from "../../../api/generated/followups";
+import type { ReportDelivery, ReportSummary } from "../../../api/generated/reports";
+import type { RunDetail } from "../../../api/generated/sessions";
 import { reportHistory, reportView } from "../../../api/reports";
 import { Modal } from "../../../components/Modal";
 import { Loading } from "../../../components/Loading";

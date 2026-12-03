@@ -4,7 +4,7 @@ import type {
   SaveSettingsBoardScope,
   SaveSettingsRepositoryBinding,
   SettingsDraft,
-} from "../../api/generated";
+} from "../../api/generated/settings";
 
 export type CatalogConnection = Omit<
   CatalogRequest,

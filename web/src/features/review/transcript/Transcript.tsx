@@ -9,7 +9,7 @@ import {
   useRef,
   useState,
 } from "react";
-import type { HostProviderDto, MessageHistoryItem } from "../../../api/generated";
+import type { HostProviderDto, MessageHistoryItem } from "../../../api/generated/sessions";
 import type { SessionAddress } from "../../../api/transcripts";
 import { Empty } from "../../../components/Empty";
 import { Loading } from "../../../components/Loading";

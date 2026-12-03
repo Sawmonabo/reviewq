@@ -13,7 +13,7 @@ import type {
   PatchPathsResponse,
   PatchSourcePage,
   PatchSourceResponse,
-} from "./generated";
+} from "./generated/changes";
 
 export const PATCH_WINDOW_BYTES = 64 * 1024;
 export const PATCH_SOURCE_WINDOW_BYTES = 128 * 1024;

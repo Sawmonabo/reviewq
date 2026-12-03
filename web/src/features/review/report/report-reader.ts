@@ -5,7 +5,7 @@ import type {
   DocumentDisplay,
   DrawingHint,
   ReportSummary,
-} from "../../../api/generated";
+} from "../../../api/generated/reports";
 import { reportWindow } from "../../../api/reports";
 import { parseMarkdown } from "../../../components/markdown/parse-markdown";
 import { parseSettledMarkdown, tableCost } from "../../../components/markdown/settled";

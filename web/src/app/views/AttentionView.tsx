@@ -8,7 +8,7 @@ import type {
   NotificationKind,
   NotificationSource,
   ReviewContext,
-} from "../../api/generated";
+} from "../../api/generated/notifications";
 import { assignNotifications, readNotification, readNotifications } from "../../api/workspace";
 import { Icon } from "../../components/Icon";
 import { Empty } from "../../components/Empty";

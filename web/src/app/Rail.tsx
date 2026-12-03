@@ -1,4 +1,4 @@
-import type { NotificationPage } from "../api/generated";
+import type { NotificationPage } from "../api/generated/notifications";
 import { Icon } from "../components/Icon";
 import { Wordmark } from "../components/Wordmark";
 import { views } from "./selection";

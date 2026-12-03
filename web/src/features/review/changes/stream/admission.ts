@@ -3,7 +3,7 @@ import {
   PATCH_SOURCE_WINDOW_BYTES,
   PATCH_WINDOW_BYTES,
 } from "../../../../api/changes";
-import type { PatchFile } from "../../../../api/generated";
+import type { PatchFile } from "../../../../api/generated/changes";
 
 const MAX_ACTIVE_PATCHES = 8;
 const MAX_ACTIVE_BYTES = 4 * 1024 * 1024;

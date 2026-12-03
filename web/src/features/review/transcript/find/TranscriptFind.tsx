@@ -1,7 +1,10 @@
 import { useEffect, useEffectEvent, useReducer, useRef } from "react";
 import type { RefObject } from "react";
 import { ApiResponseError } from "../../../../api/client";
-import type { TranscriptSearchHit, TranscriptSearchPage } from "../../../../api/generated";
+import type {
+  TranscriptSearchHit,
+  TranscriptSearchPage,
+} from "../../../../api/generated/transcripts";
 import { transcriptSearch } from "../../../../api/transcripts";
 import type { SessionAddress } from "../../../../api/transcripts";
 import { Icon } from "../../../../components/Icon";

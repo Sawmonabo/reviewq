@@ -1,4 +1,4 @@
-import type { DiscussionDestination } from "../../../api/generated";
+import type { DiscussionDestination } from "../../../api/generated/changes";
 import { domRange, revealAcross, revealDetails } from "../../../components/markdown/reading-range";
 import { setHighlight } from "../highlight";
 

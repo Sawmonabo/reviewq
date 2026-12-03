@@ -1,4 +1,4 @@
-import type { HostProviderDto } from "../../../api/generated";
+import type { HostProviderDto } from "../../../api/generated/sessions";
 import { readable } from "../../../lib/presentation";
 import { deliveryLabels, pendingDelivery } from "../delivery-labels";
 import { AgentMark } from "./AgentMark";

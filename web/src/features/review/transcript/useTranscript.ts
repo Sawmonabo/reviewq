@@ -1,6 +1,6 @@
 import { useEffect, useEffectEvent, useLayoutEffect, useReducer, useRef } from "react";
 import { observeSnapshot } from "../../../api/events";
-import type { TranscriptPage, TranscriptPageResponse } from "../../../api/generated";
+import type { TranscriptPage, TranscriptPageResponse } from "../../../api/generated/transcripts";
 import { openTranscriptStream } from "../../../api/transcript-stream";
 import type { TranscriptDelta } from "../../../api/transcript-stream";
 import { transcriptPage } from "../../../api/transcripts";

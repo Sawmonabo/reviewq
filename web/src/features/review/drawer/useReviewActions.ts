@@ -1,14 +1,10 @@
 import { useRef } from "react";
 import type { Dispatch, SetStateAction } from "react";
 import { cancelRecovery, changeFollowup, saveDecision, terminal } from "../../../api/review";
-import type {
-  Disposition,
-  Enrollment,
-  Episode,
-  ReviewOverview,
-  RunDetail,
-  SessionSummary,
-} from "../../../api/generated";
+import type { Disposition } from "../../../api/generated/decisions";
+import type { Enrollment } from "../../../api/generated/followups";
+import type { ReviewOverview } from "../../../api/generated/queue";
+import type { Episode, RunDetail, SessionSummary } from "../../../api/generated/sessions";
 import { providerLabel } from "../../../api/providers";
 import { describeError, readable } from "../../../lib/presentation";
 import { useBusyAction } from "../useBusyAction";

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import type { TranscriptPart } from "../../../api/generated";
+import type { TranscriptPart } from "../../../api/generated/transcripts";
 import { transcriptParts } from "../../../api/transcripts";
 import type { SessionAddress } from "../../../api/transcripts";
 import { describeError } from "../../../lib/presentation";

@@ -1,4 +1,5 @@
-import type { ReviewOverview, RunDetail } from "../../../api/generated";
+import type { ReviewOverview } from "../../../api/generated/queue";
+import type { RunDetail } from "../../../api/generated/sessions";
 import { providerLabel } from "../../../api/providers";
 import { FilterSelect } from "../../../components/FilterSelect";
 import { formatActivityTime } from "../../../lib/presentation";

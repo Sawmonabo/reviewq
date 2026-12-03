@@ -1,5 +1,6 @@
 import { defaultRangeExtractor } from "@tanstack/react-virtual";
-import type { MessageHistoryItem, TranscriptItem } from "../../../api/generated";
+import type { MessageHistoryItem } from "../../../api/generated/sessions";
+import type { TranscriptItem } from "../../../api/generated/transcripts";
 import { deliveryRowKey, type ReadingAnchor } from "./timeline-window";
 import { activityRows } from "./tool-activity";
 import type { ReadPack, ToolCatalog, ToolRun } from "./tool-activity";

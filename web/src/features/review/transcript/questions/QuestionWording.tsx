@@ -1,4 +1,4 @@
-import type { Question } from "../../../../api/generated";
+import type { Question } from "../../../../api/generated/sessions";
 
 export function QuestionWording({ question }: { readonly question: Question }) {
   return (

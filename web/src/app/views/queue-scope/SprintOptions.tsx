@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { browseCatalog } from "../../../api/settings";
-import type { BoardScope, SettingsView, SprintFacet } from "../../../api/generated";
+import type { SprintFacet } from "../../../api/generated/queue";
+import type { BoardScope, SettingsView } from "../../../api/generated/settings";
 import { describeError } from "../../../lib/presentation";
 import { sprintModes, sprintPairKey } from "./filters";
 import type { SprintMode } from "./filters";

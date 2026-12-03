@@ -1,4 +1,4 @@
-import type { TicketCommentsResponse, TicketDetailResponse } from "./generated";
+import type { TicketCommentsResponse, TicketDetailResponse } from "./generated/tickets";
 import { ApiResponseError, queryString, read } from "./client";
 
 export type TicketCommentOrder = "newest" | "oldest";

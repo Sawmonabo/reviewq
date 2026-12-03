@@ -1,19 +1,23 @@
 import { read, write } from "./client";
 import type {
+  FollowupPreferencesRequest,
+  FollowupPreferencesResponse,
+} from "./generated/followups";
+import type {
+  RecoveryPreferencesResponse,
+  SaveRecoveryPreferencesRequest,
+} from "./generated/sessions";
+import type {
   CatalogRequest,
   CatalogResponse,
   CheckoutSkillsRequest,
   CheckoutSkillsResponse,
   DisconnectSettings,
-  FollowupPreferencesRequest,
-  FollowupPreferencesResponse,
-  RecoveryPreferencesResponse,
-  SaveRecoveryPreferencesRequest,
   SaveSettings,
   SettingsResponse,
   TestConnection,
   VerifiedConnectionResponse,
-} from "./generated";
+} from "./generated/settings";
 
 export function readSettings(signal: AbortSignal) {
   return read<SettingsResponse>("/settings", signal);

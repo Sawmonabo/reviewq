@@ -1,11 +1,6 @@
 import { ApiResponseError } from "../../api/client";
-import type {
-  LaunchWaitMs,
-  LongDeadlineMs,
-  Preview,
-  Receipt,
-  RunStartRequest,
-} from "../../api/generated";
+import type { LaunchWaitMs, Preview, Receipt, RunStartRequest } from "../../api/generated/launch";
+import type { LongDeadlineMs } from "../../api/generated/tools";
 import { cancelRun, prepareRun, startRun } from "../../api/launch";
 import { savedValue, saveValue } from "../../lib/view-preferences";
 

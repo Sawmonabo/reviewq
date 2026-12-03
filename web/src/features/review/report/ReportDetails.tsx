@@ -1,5 +1,6 @@
 import { useReducer, useState } from "react";
-import type { Descriptor, ReportSummary, RunDetail, SourceRange } from "../../../api/generated";
+import type { Descriptor, ReportSummary, SourceRange } from "../../../api/generated/reports";
+import type { RunDetail } from "../../../api/generated/sessions";
 import { reportContext, saveDisposition } from "../../../api/reports";
 import { Pagination } from "../../../components/Pagination";
 import { Empty } from "../../../components/Empty";

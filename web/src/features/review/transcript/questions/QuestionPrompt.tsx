@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import type { Form } from "../../../../api/generated";
+import type { Form } from "../../../../api/generated/sessions";
 import { Notice } from "../../../../components/Notice";
 import { submits } from "../../../../lib/submit-key";
 import { QuestionField } from "./QuestionField";

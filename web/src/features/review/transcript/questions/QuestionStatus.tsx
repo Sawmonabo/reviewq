@@ -1,4 +1,4 @@
-import type { Form } from "../../../../api/generated";
+import type { Form } from "../../../../api/generated/sessions";
 import type { Questions } from "./useQuestions";
 
 export function QuestionStatus({

@@ -1,5 +1,5 @@
 import { useState } from "react";
-import type { HostProviderDto } from "../../api/generated";
+import type { HostProviderDto } from "../../api/generated/sessions";
 import { submits } from "../../lib/submit-key";
 
 export function RegistrationGuide({

@@ -1,5 +1,5 @@
 import type { Element, ElementContent, RootContent, Text } from "hast";
-import type { Descriptor, FindingConclusion, Verdict } from "../../../api/generated";
+import type { Descriptor, FindingConclusion, Verdict } from "../../../api/generated/reports";
 import { FOLD_CELL, FOLD_CONTROL, FOLD_SETTLED } from "./thread-folds";
 import type { ThreadFoldPart } from "./thread-folds";
 

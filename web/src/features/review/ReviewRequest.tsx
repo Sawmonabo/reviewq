@@ -1,4 +1,4 @@
-import type { RunDetail } from "../../api/generated";
+import type { RunDetail } from "../../api/generated/sessions";
 import { transcriptContent, transcriptPage } from "../../api/transcripts";
 import type { SessionAddress } from "../../api/transcripts";
 import { MarkdownContent } from "../../components/markdown/MarkdownContent";

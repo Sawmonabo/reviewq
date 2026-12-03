@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { readDiscussionSearch } from "../../../api/discussion-search";
 import { observeSnapshot } from "../../../api/events";
-import type { DiscussionSearch } from "../../../api/generated";
+import type { DiscussionSearch } from "../../../api/generated/changes";
 import { useCursorTrail } from "../../../hooks/useCursorTrail";
 import { describeError } from "../../../lib/presentation";
 import { readUntilHits } from "../skip-empty-pages";

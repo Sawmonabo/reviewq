@@ -1,6 +1,6 @@
 import { decodeUtf8, readBoundedBytes } from "./bounded-bytes";
 import { UNAVAILABLE_TEXT } from "../lib/presentation";
-import type { Failure } from "./generated";
+import type { Failure } from "./generated/reply";
 
 let browserProof: Promise<string> | undefined;
 

@@ -1,4 +1,5 @@
-import type { ResultSummary, RunDetail } from "../../../api/generated";
+import type { ResultSummary } from "../../../api/generated/followups";
+import type { RunDetail } from "../../../api/generated/sessions";
 import { readFollowupResults } from "../../../api/review";
 import { useCursorTrail } from "../../../hooks/useCursorTrail";
 import { useResource } from "../../../hooks/useResource";

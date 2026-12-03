@@ -1,4 +1,4 @@
-import type { SprintPair } from "../../../api/generated";
+import type { SprintPair } from "../../../api/generated/queue";
 
 export type SprintMode = "active" | "any" | "none" | "selected";
 /** null: all; []: none; a list: some. */

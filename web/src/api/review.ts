@@ -1,28 +1,31 @@
 import { queryString, read, write } from "./client";
 import type {
-  CancelRecoveryRequest,
-  CancelRecoveryResponse,
+  ReviewCheckpointRequest,
+  ReviewDecisionRequest,
+  ReviewDecisionResponse,
+} from "./generated/decisions";
+import type {
   FollowupAssessmentsResponse,
   FollowupConfigureRequest,
   FollowupEnrollmentResponse,
   FollowupMonitorRequest,
   FollowupMonitorResponse,
   FollowupResultsResponse,
+} from "./generated/followups";
+import type { ReviewOverviewResponse, ReviewSelectionResponse } from "./generated/queue";
+import type {
+  CancelRecoveryRequest,
+  CancelRecoveryResponse,
   InterruptRequest,
   InterruptResponse,
   InterruptTargetResponse,
   RecoveryStateResponse,
-  ReviewCheckpointRequest,
-  ReviewDecisionRequest,
-  ReviewDecisionResponse,
-  ReviewOverviewResponse,
-  ReviewSelectionResponse,
   RunDetail,
   RunDetailResponse,
   SessionSummary,
   TerminalResponse,
-  TranscriptPlanResponse,
-} from "./generated";
+} from "./generated/sessions";
+import type { TranscriptPlanResponse } from "./generated/transcripts";
 
 export async function readOverview(
   reviewId: string,

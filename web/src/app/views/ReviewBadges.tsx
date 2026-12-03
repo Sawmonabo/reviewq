@@ -1,4 +1,4 @@
-import type { MergeRequestRow } from "../../api/generated";
+import type { MergeRequestRow } from "../../api/generated/queue";
 
 export function ReviewBadges({
   review,

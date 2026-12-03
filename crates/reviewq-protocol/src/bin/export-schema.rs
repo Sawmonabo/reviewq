@@ -1,11 +1,13 @@
 //! Writes one schema of every registered API, event and fixed number type to the path it is
 //! given. The Makefile writes it to `target/schema/api.schema.json`, and the browser types are
-//! generated from it. A `--claude-…` mode instead writes one of the Claude plugin's tool modules
-//! to standard output.
+//! generated from it: json-schema-to-typescript writes them as one text, and the
+//! `--browser-modules` mode splits that text into one module per area. A `--claude-…` mode
+//! instead writes one of the Claude plugin's tool modules to standard output.
 
 use std::collections::BTreeMap;
 use std::error::Error;
 use std::fs;
+use std::path::Path;
 
 use reviewq_protocol::api::launch::LAUNCH_WAIT;
 use reviewq_protocol::api::notifications::desktop::{BrowserFrame, DesktopFrame};
@@ -22,6 +24,8 @@ use serde_json::{Value, json};
 
 #[path = "export-schema/ledger.rs"]
 mod ledger;
+#[path = "export-schema/modules.rs"]
+mod modules;
 #[cfg(test)]
 #[path = "export-schema/tests.rs"]
 mod tests;
@@ -30,8 +34,11 @@ const DRAFT_2020_12: &str = "https://json-schema.org/draft/2020-12/schema";
 /// Where draft 2020-12 keeps shared definitions, as a key and as a reference prefix.
 const DEFINITIONS: &str = "$defs";
 const DEFINITION_PREFIX: &str = "#/$defs/";
+/// The title of the schema itself, which json-schema-to-typescript also declares as a type.
+const SCHEMA_TITLE: &str = "ApiSchema";
 
-/// The definitions written so far, and the feature each root was registered for.
+/// The definitions written so far, and the area each root was registered for: the protocol
+/// module its type comes from, which names the browser module that declares it.
 #[derive(Default)]
 struct Registry {
     definitions: BTreeMap<String, Value>,
@@ -41,25 +48,20 @@ struct Registry {
 impl Registry {
     fn response<T: JsonSchema>(
         &mut self,
-        feature: &'static str,
+        area: &'static str,
         name: &'static str,
     ) -> Result<(), Box<dyn Error>> {
-        self.register::<T>(
-            "responses",
-            feature,
-            name,
-            contract_settings().for_serialize(),
-        )
+        self.register::<T>("responses", area, name, contract_settings().for_serialize())
     }
 
     fn request<T: JsonSchema>(
         &mut self,
-        feature: &'static str,
+        area: &'static str,
         name: &'static str,
     ) -> Result<(), Box<dyn Error>> {
         self.register::<T>(
             "requests",
-            feature,
+            area,
             name,
             contract_settings().for_deserialize(),
         )
@@ -67,20 +69,20 @@ impl Registry {
 
     fn event<T: JsonSchema>(
         &mut self,
-        feature: &'static str,
+        area: &'static str,
         name: &'static str,
     ) -> Result<(), Box<dyn Error>> {
-        self.register::<T>("events", feature, name, contract_settings().for_serialize())
+        self.register::<T>("events", area, name, contract_settings().for_serialize())
     }
 
     fn register<T: JsonSchema>(
         &mut self,
         group: &'static str,
-        feature: &'static str,
+        area: &'static str,
         name: &'static str,
         settings: SchemaSettings,
     ) -> Result<(), Box<dyn Error>> {
-        if self.roots.insert(name, feature).is_some() {
+        if self.roots.insert(name, area).is_some() {
             return Err(format!("duplicate {group} root {name}").into());
         }
 
@@ -132,8 +134,13 @@ impl Registry {
 
     /// A schema-only entry: an integer the browser keeps as a constant, so a drift fails its
     /// build. No request or reply carries it.
-    fn fixed_number(&mut self, name: &'static str, value: u128) -> Result<(), Box<dyn Error>> {
-        if self.roots.insert(name, "common").is_some() {
+    fn fixed_number(
+        &mut self,
+        area: &'static str,
+        name: &'static str,
+        value: u128,
+    ) -> Result<(), Box<dyn Error>> {
+        if self.roots.insert(name, area).is_some() {
             return Err(format!("duplicate root {name}").into());
         }
         self.insert_definition(
@@ -162,24 +169,38 @@ fn main() -> Result<(), Box<dyn Error>> {
     if path.starts_with("--claude-") {
         return ledger::export(&path);
     }
-    let mut text = serde_json::to_string_pretty(&schema()?)?;
+    let registry = registry()?;
+    if path == "--browser-modules" {
+        let mut paths = std::env::args().skip(2);
+        let (Some(types), Some(folder)) = (paths.next(), paths.next()) else {
+            return Err("give the types json-schema-to-typescript wrote and the folder".into());
+        };
+        let text = fs::read_to_string(types)?;
+        return modules::write(&text, &registry.roots, SCHEMA_TITLE, Path::new(&folder));
+    }
+    let schema = json!({
+        "$schema": DRAFT_2020_12,
+        "title": SCHEMA_TITLE,
+        DEFINITIONS: registry.definitions,
+    });
+    let mut text = serde_json::to_string_pretty(&schema)?;
     text.push('\n');
     fs::write(path, text)?;
     Ok(())
 }
 
-/// One draft 2020-12 schema whose definitions are every registered API, event and fixed
-/// number type, each under its registered name.
-fn schema() -> Result<Value, Box<dyn Error>> {
+/// Every registered API, event and fixed number type, each under its registered name; the
+/// schema holds them as draft 2020-12 definitions.
+fn registry() -> Result<Registry, Box<dyn Error>> {
     let mut registry = Registry::default();
-    registry.request::<EventCursor>("common", "EventReplayCursor")?;
-    registry.response::<Failure>("common", "Failure")?;
-    registry.event::<Invalidation>("common", "InvalidateEvent")?;
-    registry.event::<ResetEvent>("common", "ResetEvent")?;
+    registry.request::<EventCursor>("ids", "EventReplayCursor")?;
+    registry.response::<Failure>("reply", "Failure")?;
+    registry.event::<Invalidation>("events", "InvalidateEvent")?;
+    registry.event::<ResetEvent>("events", "ResetEvent")?;
     registry.request::<BrowserFrame>("notifications", "BrowserFrame")?;
     registry.response::<DesktopFrame<'static>>("notifications", "DesktopFrame")?;
-    registry.fixed_number("LongDeadlineMs", LONG.as_millis())?;
-    registry.fixed_number("LaunchWaitMs", LAUNCH_WAIT.as_millis())?;
+    registry.fixed_number("tools", "LongDeadlineMs", LONG.as_millis())?;
+    registry.fixed_number("launch", "LaunchWaitMs", LAUNCH_WAIT.as_millis())?;
     registry.request::<settings::TestConnection>("settings", "TestConnection")?;
     registry.request::<settings::CatalogRequest>("settings", "CatalogRequest")?;
     registry.request::<settings::Disconnect>("settings", "DisconnectSettings")?;
@@ -202,7 +223,7 @@ fn schema() -> Result<Value, Box<dyn Error>> {
     registry.request::<queue::sprints::LoadSprintsRequest>("queue", "LoadSprintsRequest")?;
     registry.response::<queue::sprints::LoadSprintsResponse>("queue", "LoadSprintsResponse")?;
     registry.response::<queue::runs::RunCardsResponse>("queue", "RunCardsResponse")?;
-    registry.response::<queue::archive::ArchivePageResponse>("archive", "ArchivePageResponse")?;
+    registry.response::<queue::archive::ArchivePageResponse>("queue", "ArchivePageResponse")?;
     registry.response::<queue::ReviewOverviewResponse>("queue", "ReviewOverviewResponse")?;
     registry.response::<queue::ReviewSelectionResponse>("queue", "ReviewSelectionResponse")?;
     registry.response::<queue::RefreshResponse>("queue", "RefreshResponse")?;
@@ -212,11 +233,11 @@ fn schema() -> Result<Value, Box<dyn Error>> {
     registry.response::<tickets::TicketDetailResponse>("tickets", "TicketDetailResponse")?;
     registry.response::<tickets::TicketCommentsResponse>("tickets", "TicketCommentsResponse")?;
 
-    registry.response::<sessions::RunDetailResponse>("hosts", "RunDetailResponse")?;
-    registry.response::<sessions::TerminalResponse>("hosts", "TerminalResponse")?;
-    registry.request::<sessions::RegisterSessionRequest>("hosts", "RegisterSessionRequest")?;
+    registry.response::<sessions::RunDetailResponse>("sessions", "RunDetailResponse")?;
+    registry.response::<sessions::TerminalResponse>("sessions", "TerminalResponse")?;
+    registry.request::<sessions::RegisterSessionRequest>("sessions", "RegisterSessionRequest")?;
     registry
-        .response::<sessions::RegisteredSessionResponse>("hosts", "RegisteredSessionResponse")?;
+        .response::<sessions::RegisteredSessionResponse>("sessions", "RegisteredSessionResponse")?;
 
     registry.response::<changes::SelectedPatchResponse>("changes", "SelectedPatchResponse")?;
     registry.response::<changes::PatchFileIndexResponse>("changes", "PatchFileIndexResponse")?;
@@ -241,43 +262,45 @@ fn schema() -> Result<Value, Box<dyn Error>> {
         .response::<changes::approvals::ApprovalViewResponse>("changes", "ApprovalViewResponse")?;
 
     registry
-        .response::<transcripts::TranscriptPageResponse>("history", "TranscriptPageResponse")?;
+        .response::<transcripts::TranscriptPageResponse>("transcripts", "TranscriptPageResponse")?;
     registry.response::<transcripts::navigation::TranscriptNavigationResponse>(
-        "history",
+        "transcripts",
         "TranscriptNavigationResponse",
     )?;
     registry.response::<transcripts::navigation::TranscriptPlanResponse>(
-        "history",
+        "transcripts",
         "TranscriptPlanResponse",
     )?;
-    registry
-        .response::<transcripts::TranscriptResultResponse>("history", "TranscriptResultResponse")?;
+    registry.response::<transcripts::TranscriptResultResponse>(
+        "transcripts",
+        "TranscriptResultResponse",
+    )?;
     registry.response::<transcripts::TranscriptPartPageResponse>(
-        "history",
+        "transcripts",
         "TranscriptPartPageResponse",
     )?;
     registry.response::<transcripts::TranscriptContentResponse>(
-        "history",
+        "transcripts",
         "TranscriptContentResponse",
     )?;
     registry.response::<transcripts::TranscriptDocumentResponse>(
-        "history",
+        "transcripts",
         "TranscriptDocumentResponse",
     )?;
     registry.response::<transcripts::search::TranscriptSearchResponse>(
-        "history",
+        "transcripts",
         "TranscriptSearchResponse",
     )?;
     registry.response::<transcripts::search::TranscriptSearchDestinationResponse>(
-        "history",
+        "transcripts",
         "TranscriptSearchDestinationResponse",
     )?;
 
-    registry.request::<sessions::SendMessageRequest>("delivery", "SendMessageRequest")?;
+    registry.request::<sessions::SendMessageRequest>("sessions", "SendMessageRequest")?;
     registry
-        .response::<sessions::DeliveryReceiptResponse>("delivery", "DeliveryReceiptResponse")?;
+        .response::<sessions::DeliveryReceiptResponse>("sessions", "DeliveryReceiptResponse")?;
     registry.response::<Success<sessions::messages::MessageHistoryPage>>(
-        "delivery",
+        "sessions",
         "MessageHistoryPageResponse",
     )?;
 
@@ -289,35 +312,34 @@ fn schema() -> Result<Value, Box<dyn Error>> {
     registry.request::<launch::PrepareRequest>("launch", "RunPrepareRequest")?;
     registry.request::<launch::StartRequest>("launch", "RunStartRequest")?;
 
+    registry.response::<sessions::questions::FormsResponse>("sessions", "QuestionFormsResponse")?;
     registry
-        .response::<sessions::questions::FormsResponse>("questions", "QuestionFormsResponse")?;
-    registry
-        .response::<sessions::questions::AnswerResponse>("questions", "QuestionAnswerResponse")?;
-    registry.request::<sessions::questions::Answer>("questions", "QuestionAnswerRequest")?;
+        .response::<sessions::questions::AnswerResponse>("sessions", "QuestionAnswerResponse")?;
+    registry.request::<sessions::questions::Answer>("sessions", "QuestionAnswerRequest")?;
 
     registry.response::<sessions::recovery::RecoveryPreferencesResponse>(
-        "recovery",
+        "sessions",
         "RecoveryPreferencesResponse",
     )?;
     registry.request::<sessions::recovery::SavePreferences>(
-        "recovery",
+        "sessions",
         "SaveRecoveryPreferencesRequest",
     )?;
     registry.response::<sessions::recovery::RecoveryStateResponse>(
-        "recovery",
+        "sessions",
         "RecoveryStateResponse",
     )?;
-    registry.request::<sessions::recovery::CancelRecovery>("recovery", "CancelRecoveryRequest")?;
+    registry.request::<sessions::recovery::CancelRecovery>("sessions", "CancelRecoveryRequest")?;
     registry.response::<sessions::recovery::CancelRecoveryResponse>(
-        "recovery",
+        "sessions",
         "CancelRecoveryResponse",
     )?;
-    registry.request::<sessions::recovery::InterruptRequest>("recovery", "InterruptRequest")?;
+    registry.request::<sessions::recovery::InterruptRequest>("sessions", "InterruptRequest")?;
     registry.response::<sessions::recovery::InterruptTargetResponse>(
-        "recovery",
+        "sessions",
         "InterruptTargetResponse",
     )?;
-    registry.response::<sessions::recovery::InterruptResponse>("recovery", "InterruptResponse")?;
+    registry.response::<sessions::recovery::InterruptResponse>("sessions", "InterruptResponse")?;
 
     registry
         .response::<Success<decisions::DecisionResult>>("decisions", "ReviewDecisionResponse")?;
@@ -362,7 +384,8 @@ fn schema() -> Result<Value, Box<dyn Error>> {
     registry.response::<Success<reports::ReportHistory>>("reports", "ReportHistoryResponse")?;
     registry.response::<Success<reports::ReportSection>>("reports", "ReportSectionResponse")?;
     registry.response::<Success<reports::ReportWindow>>("reports", "ReportWindowResponse")?;
-    registry.response::<reports::table::ReportTableResponse>("reports", "ReportTableResponse")?;
+    registry
+        .response::<reports::table::ReportTableResponse>("reports::table", "ReportTableResponse")?;
     registry.response::<Success<reports::ReportContext>>("reports", "ReportContextResponse")?;
     registry.request::<reports::FeedbackRequest>("reports", "ReportFeedbackRequest")?;
     registry.request::<reports::DispositionRequest>("reports", "ReportDispositionRequest")?;
@@ -374,10 +397,7 @@ fn schema() -> Result<Value, Box<dyn Error>> {
     registry
         .response::<Success<reports::ResolvedQuote>>("reports", "ReportQuoteResolveResponse")?;
 
-    Ok(json!({
-        "$schema": DRAFT_2020_12,
-        DEFINITIONS: registry.definitions,
-    }))
+    Ok(registry)
 }
 
 /// Draft 2020-12, with each `$ref` that has sibling keywords moved into `allOf`. Both forms mean

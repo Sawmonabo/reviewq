@@ -1,4 +1,5 @@
-import type { QueueFacets, SettingsView } from "../../../api/generated";
+import type { QueueFacets } from "../../../api/generated/queue";
+import type { SettingsView } from "../../../api/generated/settings";
 import { FilterPopover } from "../FilterPopover";
 import { sprintModes } from "./filters";
 import type { Selection, SprintMode } from "./filters";

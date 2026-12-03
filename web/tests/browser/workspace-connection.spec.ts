@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import type { QueuePage } from "../../src/api/generated";
+import type { QueuePage } from "../../src/api/generated/queue";
 
 const emptyQueue: QueuePage = {
   items: [],

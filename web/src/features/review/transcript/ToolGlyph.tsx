@@ -1,4 +1,4 @@
-import type { ToolKind } from "../../../api/generated";
+import type { ToolKind } from "../../../api/generated/transcripts";
 
 const glyphs: Readonly<Record<ToolKind, string>> = {
   command: "M4 5h16v14H4z M7 9l3 3-3 3m6 0h4",

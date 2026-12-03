@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Icon } from "../../components/Icon";
 import { MarkdownContent } from "../../components/markdown/MarkdownContent";
-import type { PatchDiscussion, PatchDiscussionNote } from "../../api/generated";
+import type { PatchDiscussion, PatchDiscussionNote } from "../../api/generated/changes";
 import { initials } from "../../lib/initials";
 import { formatActivityTime, safeUrl } from "../../lib/presentation";
 import { NOTE_KIND_LABELS, RESOLUTION_LABELS, openByDefault } from "./note-kinds";

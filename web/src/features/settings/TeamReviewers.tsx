@@ -1,6 +1,6 @@
 import { useRef, useState } from "react";
 import { browseCatalog } from "../../api/settings";
-import type { CatalogItem } from "../../api/generated";
+import type { CatalogItem } from "../../api/generated/settings";
 import { Notice } from "../../components/Notice";
 import { useResource } from "../../hooks/useResource";
 import { CatalogDialog } from "./catalog/CatalogDialog";

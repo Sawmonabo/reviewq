@@ -5,7 +5,7 @@ import globals from "globals";
 import tseslint from "typescript-eslint";
 
 export default defineConfig(
-  globalIgnores(["dist/**", "src/api/generated.ts", "test-results/**", "playwright-report/**"]),
+  globalIgnores(["dist/**", "test-results/**", "playwright-report/**"]),
   {
     files: ["*.mjs", "tests/**/*.mjs"],
     extends: [js.configs.recommended],
@@ -21,6 +21,7 @@ export default defineConfig(
   },
   {
     files: ["src/**/*.{ts,tsx}"],
+    ignores: ["src/api/generated/**"],
     extends: [
       js.configs.recommended,
       tseslint.configs.recommendedTypeChecked,
@@ -37,5 +38,15 @@ export default defineConfig(
         { selector: "typeLike", format: ["PascalCase"] },
       ],
     },
+  },
+  {
+    // Every TypeScript file is parsed, so the line limit below reaches the generated modules too.
+    files: ["**/*.{ts,tsx}"],
+    languageOptions: { parser: tseslint.parser },
+  },
+  {
+    // Every file stays at or below 900 lines, comments and blank lines included.
+    files: ["**/*.{js,mjs,ts,tsx}"],
+    rules: { "max-lines": ["error", { max: 900, skipBlankLines: false, skipComments: false }] },
   },
 );

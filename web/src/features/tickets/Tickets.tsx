@@ -1,6 +1,6 @@
 import { memo, useState } from "react";
 import { MarkdownContent } from "../../components/markdown/MarkdownContent";
-import type { TicketComment } from "../../api/generated";
+import type { TicketComment } from "../../api/generated/tickets";
 import { Loading } from "../../components/Loading";
 import { Notice } from "../../components/Notice";
 import { initials } from "../../lib/initials";

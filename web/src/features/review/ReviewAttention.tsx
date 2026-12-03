@@ -1,4 +1,4 @@
-import type { ReviewOverview } from "../../api/generated";
+import type { ReviewOverview } from "../../api/generated/queue";
 import { Modal } from "../../components/Modal";
 import { Notice } from "../../components/Notice";
 import { formatTime, readable } from "../../lib/presentation";

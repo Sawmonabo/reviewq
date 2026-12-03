@@ -1,4 +1,4 @@
-import type { Question } from "../../../../api/generated";
+import type { Question } from "../../../../api/generated/sessions";
 
 export function secretAnswer(form: HTMLFormElement, question: Question) {
   const choice = form.elements.namedItem(secretName(question.id, "choice"));

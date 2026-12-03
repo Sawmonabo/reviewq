@@ -5,7 +5,8 @@ import {
   saveFollowupPreference,
   saveRecoveryPreference,
 } from "../../api/settings";
-import type { FollowupPreferences, RecoveryPreferences } from "../../api/generated";
+import type { FollowupPreferences } from "../../api/generated/followups";
+import type { RecoveryPreferences } from "../../api/generated/sessions";
 import { useResource } from "../../hooks/useResource";
 
 type AutomationDraft = {

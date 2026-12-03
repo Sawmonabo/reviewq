@@ -1,4 +1,4 @@
-import type { UnmatchedTicket } from "../../api/generated";
+import type { UnmatchedTicket } from "../../api/generated/queue";
 import { Icon } from "../../components/Icon";
 import { ReviewPerson } from "./ReviewPerson";
 

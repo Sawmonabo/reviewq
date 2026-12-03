@@ -11,6 +11,8 @@ import type {
   QuestionAnswerResponse,
   QuestionFormsResponse,
   SendMessageRequest,
+} from "./generated/sessions";
+import type {
   TranscriptContent,
   TranscriptContentResponse,
   TranscriptDocumentResponse,
@@ -22,7 +24,7 @@ import type {
   TranscriptResultResponse,
   TranscriptSearchDestinationResponse,
   TranscriptSearchResponse,
-} from "./generated";
+} from "./generated/transcripts";
 import { sessionPath } from "./review";
 
 export type SessionAddress = { readonly runId: string; readonly sessionKey: string };

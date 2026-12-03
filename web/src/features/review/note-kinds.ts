@@ -1,4 +1,4 @@
-import type { DiscussionResolution, NoteKind, PatchDiscussion } from "../../api/generated";
+import type { DiscussionResolution, NoteKind, PatchDiscussion } from "../../api/generated/changes";
 
 /** The words for a thread's resolution. */
 export const RESOLUTION_LABELS = {

@@ -11,7 +11,7 @@ import type {
   SettingsDraft,
   SettingsView,
   TokenInput,
-} from "../../api/generated";
+} from "../../api/generated/settings";
 import { describeError } from "../../lib/presentation";
 import {
   boardIncludesRepository,

@@ -1,6 +1,6 @@
 import { useId, useRef, useState, useSyncExternalStore } from "react";
 import { ApiResponseError } from "../../../api/client";
-import type { DeliveryReceipt } from "../../../api/generated";
+import type { DeliveryReceipt } from "../../../api/generated/sessions";
 import { readReceipt, sendMessage } from "../../../api/transcripts";
 import type { SessionAddress } from "../../../api/transcripts";
 import { Icon } from "../../../components/Icon";

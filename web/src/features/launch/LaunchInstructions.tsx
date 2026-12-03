@@ -1,4 +1,4 @@
-import type { Catalog } from "../../api/generated";
+import type { Catalog } from "../../api/generated/launch";
 import type { KeyboardEvent } from "react";
 import { Empty } from "../../components/Empty";
 import type { launchSkills } from "./launch-skills";

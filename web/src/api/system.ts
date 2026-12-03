@@ -4,7 +4,7 @@ import type {
   LoginStartResponse,
   SystemFactsResponse,
   UninstallRequest,
-} from "./generated";
+} from "./generated/system";
 
 export function readSystem(signal: AbortSignal) {
   return read<SystemFactsResponse>("/system", signal);

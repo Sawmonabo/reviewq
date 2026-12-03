@@ -1,4 +1,4 @@
-import type { TranscriptPage } from "../../../api/generated";
+import type { TranscriptPage } from "../../../api/generated/transcripts";
 import type { TranscriptDelta } from "../../../api/transcript-stream";
 import { PAGE_LIMIT } from "./timeline-window";
 

@@ -1,5 +1,5 @@
 import { useId } from "react";
-import type { Enrollment } from "../../../api/generated";
+import type { Enrollment } from "../../../api/generated/followups";
 import { readable, reasonLabel } from "../../../lib/presentation";
 
 export function ChangesMonitor({

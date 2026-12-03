@@ -3,7 +3,6 @@ import { queryString, read, write } from "./client";
 import { drawingFontHeaders } from "./drawing-font";
 import { validateTablePage } from "./table-page";
 import type {
-  DeliveryReceiptResponse,
   ReportContextResponse,
   ReportDispositionRequest,
   ReportDispositionResponse,
@@ -13,12 +12,13 @@ import type {
   ReportQuoteResolveResponse,
   ReportSectionResponse,
   ReportSummary,
-  ReportTableResponse,
   ReportViewResponse,
   ReportViewedRequest,
   ReportViewedResponse,
   ReportWindowResponse,
-} from "./generated";
+} from "./generated/reports";
+import type { ReportTableResponse } from "./generated/reports/table";
+import type { DeliveryReceiptResponse } from "./generated/sessions";
 import { verifyReceipt } from "./transcripts";
 import type { SessionAddress } from "./transcripts";
 

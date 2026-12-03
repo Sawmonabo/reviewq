@@ -2,11 +2,11 @@ import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type {
   AvailableSkill,
   Catalog,
-  HostProviderDto,
   Preview,
   Receipt,
   RunPrepareRequest,
-} from "../../api/generated";
+} from "../../api/generated/launch";
+import type { HostProviderDto } from "../../api/generated/sessions";
 import { prepareRun, registerRun } from "../../api/launch";
 import { readOverview } from "../../api/review";
 import { trackReview } from "../../api/workspace";

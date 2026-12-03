@@ -17,7 +17,7 @@
     "test:report-layout": "node --test tests/report-layout.test.mjs",
     "imports": "depcruise --config dependency-cruiser.mjs src",
     "unused": "knip --production --include files,exports,types",
-    "types": "json2ts --unreachableDefinitions"
+    "types": "json2ts --unreachableDefinitions --bannerComment ''"
   },
   "dependencies": {
     "@daypicker/react": "10.0.2",

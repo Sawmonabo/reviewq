@@ -1,6 +1,6 @@
 import { useRef } from "react";
 import { readSettings } from "../../api/settings";
-import type { SettingsView } from "../../api/generated";
+import type { SettingsView } from "../../api/generated/settings";
 import { ModalFrame } from "../../components/ModalFrame";
 import { Loading } from "../../components/Loading";
 import { Notice } from "../../components/Notice";

@@ -1,7 +1,7 @@
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { readDiscussionDestination } from "../../../api/discussion-search";
 import { watchResources } from "../../../api/events";
-import type { DiscussionDestination, DiscussionSearchMatch } from "../../../api/generated";
+import type { DiscussionDestination, DiscussionSearchMatch } from "../../../api/generated/changes";
 import { describeError } from "../../../lib/presentation";
 import { READING_KEYS } from "../reading-keys";
 import { highlightNote } from "./note-highlight";

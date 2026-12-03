@@ -1,4 +1,4 @@
-import type { Question } from "../../../../api/generated";
+import type { Question } from "../../../../api/generated/sessions";
 import { QuestionOptions } from "./QuestionOptions";
 import { QuestionWording } from "./QuestionWording";
 

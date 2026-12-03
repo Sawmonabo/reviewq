@@ -1,4 +1,4 @@
-import type { CatalogItem } from "../../../api/generated";
+import type { CatalogItem } from "../../../api/generated/settings";
 import { readable } from "../../../lib/presentation";
 
 // `known` is false for a reviewer the provider has not described, drawn as "source #ID".

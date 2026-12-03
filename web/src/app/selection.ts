@@ -1,4 +1,4 @@
-import type { Tab } from "../api/generated";
+import type { Tab } from "../api/generated/notifications";
 import { savedValue, saveValue } from "../lib/view-preferences";
 
 export type OpenReview = (reviewId: string, runId?: string) => void;

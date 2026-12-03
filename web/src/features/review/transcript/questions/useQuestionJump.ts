@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { RefObject } from "react";
-import type { Form, TranscriptPageResponse } from "../../../../api/generated";
+import type { Form } from "../../../../api/generated/sessions";
+import type { TranscriptPageResponse } from "../../../../api/generated/transcripts";
 import { transcriptPage } from "../../../../api/transcripts";
 import type { SessionAddress } from "../../../../api/transcripts";
 import { describeError } from "../../../../lib/presentation";

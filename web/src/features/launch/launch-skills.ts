@@ -1,4 +1,4 @@
-import type { AvailableSkill, Catalog } from "../../api/generated";
+import type { AvailableSkill, Catalog } from "../../api/generated/launch";
 
 type Choice = {
   readonly id: string;

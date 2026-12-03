@@ -1,5 +1,5 @@
 import { useEffect, useEffectEvent, useMemo, useState } from "react";
-import type { CatalogItem, CatalogKind, ProjectView } from "../../../api/generated";
+import type { CatalogItem, CatalogKind, ProjectView } from "../../../api/generated/settings";
 import { browseCatalog } from "../../../api/settings";
 import { describeError } from "../../../lib/presentation";
 import type { CatalogConnection } from "../scope-draft";

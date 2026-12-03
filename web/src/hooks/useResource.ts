@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useEffectEvent, useRef, useState } from "react";
 import { observeSnapshot, watchResources } from "../api/events";
-import type { ResourceKey } from "../api/generated";
+import type { ResourceKey } from "../api/generated/events";
 import { describeError } from "../lib/presentation";
 
 type Envelope<T> = { readonly data: T; readonly cursor: string };

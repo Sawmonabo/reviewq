@@ -1,4 +1,4 @@
-import type { HostProviderDto } from "./generated";
+import type { HostProviderDto } from "./generated/sessions";
 
 /**
  * The report column name of each Git hosting service, lowercased as the report reader compares

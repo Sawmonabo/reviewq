@@ -1,5 +1,5 @@
 import { useState } from "react";
-import type { Question } from "../../../../api/generated";
+import type { Question } from "../../../../api/generated/sessions";
 import { QuestionWording } from "./QuestionWording";
 import { secretName } from "./secret-answers";
 

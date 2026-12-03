@@ -1,4 +1,5 @@
-import type { MergeRequestRow, RunDetail, SessionSummary } from "../../../api/generated";
+import type { MergeRequestRow } from "../../../api/generated/queue";
+import type { RunDetail, SessionSummary } from "../../../api/generated/sessions";
 import { reviewReasonLabel } from "../../../lib/presentation";
 import { sessionStatus } from "../session-status";
 

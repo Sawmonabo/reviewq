@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import type { RunCard } from "../../api/generated";
+import type { RunCard } from "../../api/generated/queue";
 import { providerLabel } from "../../api/providers";
 import { Icon } from "../../components/Icon";
 import { formatActivityTime, reviewReasonLabel } from "../../lib/presentation";

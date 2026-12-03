@@ -1,5 +1,5 @@
 import { readDrawing } from "../../api/drawings";
-import type { DrawingHint } from "../../api/generated";
+import type { DrawingHint } from "../../api/generated/reports";
 import type { DiagramCache } from "./diagram-cache";
 import { parseDiagram, renderDiagram } from "./mermaid";
 import {

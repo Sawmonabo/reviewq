@@ -1,5 +1,5 @@
 import { ApiResponseError, ApiTransportError } from "../api/client";
-import type { ResourceKey } from "../api/generated";
+import type { ResourceKey } from "../api/generated/events";
 import { useResource } from "./useResource";
 import type { ResourceState } from "./useResource";
 import { useWorkspaceRecovery } from "./useWorkspaceRecovery";

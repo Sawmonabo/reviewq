@@ -4,7 +4,7 @@ import type {
   MergeRequestRow,
   QueueStatus,
   StageReason,
-} from "../../api/generated";
+} from "../../api/generated/queue";
 import { providerLabel } from "../../api/providers";
 import { Icon } from "../../components/Icon";
 import { reviewReasonLabel } from "../../lib/presentation";

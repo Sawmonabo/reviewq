@@ -1,14 +1,10 @@
 import { Suspense, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { followupEnrollment, readOverview, readRecovery } from "../../api/review";
-import type {
-  MergeRequestRow,
-  ResultSummary,
-  ReviewOverview,
-  RunDetail,
-  SessionSummary,
-  Tab,
-} from "../../api/generated";
+import type { ResultSummary } from "../../api/generated/followups";
+import type { Tab } from "../../api/generated/notifications";
+import type { MergeRequestRow, ReviewOverview } from "../../api/generated/queue";
+import type { RunDetail, SessionSummary } from "../../api/generated/sessions";
 import { ActionMenu } from "../../components/ActionMenu";
 import { DiagramCache, DiagramCacheContext } from "../../components/markdown/diagram-cache";
 import { Icon } from "../../components/Icon";

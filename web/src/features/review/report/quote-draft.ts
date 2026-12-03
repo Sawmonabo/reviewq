@@ -1,4 +1,4 @@
-import type { QuoteRef } from "../../../api/generated";
+import type { QuoteRef } from "../../../api/generated/reports";
 
 /** A quote kept in the feedback draft, with where it sits in the report when it was chosen. */
 export type Quote = { readonly text: string; readonly reference: QuoteRef | null };

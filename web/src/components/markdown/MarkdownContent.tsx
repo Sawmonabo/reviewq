@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import type { Root } from "hast";
-import type { DocumentDisplay } from "../../api/generated";
+import type { DocumentDisplay } from "../../api/generated/reports";
 import { DiagramDisplayContext } from "./diagram-cache";
 import { prepareLiveMarkdown, type LiveMarkdown } from "./live/blocks";
 import { MarkdownTree } from "./MarkdownTree";

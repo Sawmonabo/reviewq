@@ -1,7 +1,11 @@
 import { useLayoutEffect } from "react";
 import type { RefObject } from "react";
 import type { VirtualItem } from "@tanstack/react-virtual";
-import type { DiscussionDestination, PatchFile, PatchSearchMatch } from "../../../../api/generated";
+import type {
+  DiscussionDestination,
+  PatchFile,
+  PatchSearchMatch,
+} from "../../../../api/generated/changes";
 import { highlightNote, noteMatch } from "../note-highlight";
 import { setPatchMatch } from "../patch/decoration";
 import { patchLineTarget, patchMatchRanges, sourceRanges, sourceRect } from "../patch/position";

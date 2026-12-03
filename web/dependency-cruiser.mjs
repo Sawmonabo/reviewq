@@ -1,9 +1,11 @@
 export default {
   forbidden: [
     {
+      // The generated API type modules follow the protocol crate's modules, which use each
+      // other's types; they import only types, which leave no trace at run time.
       name: "no-cycles",
       severity: "error",
-      from: { path: "^src/" },
+      from: { path: "^src/", pathNot: "^src/api/generated/" },
       to: { circular: true },
     },
     {

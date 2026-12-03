@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { Root } from "hast";
-import type { DocumentDisplay, TranscriptItem, TranscriptPart } from "../../../api/generated";
+import type { DocumentDisplay } from "../../../api/generated/reports";
+import type { TranscriptItem, TranscriptPart } from "../../../api/generated/transcripts";
 import { transcriptContent } from "../../../api/transcripts";
 import type { SessionAddress } from "../../../api/transcripts";
 import { parseMarkdown } from "../../../components/markdown/parse-markdown";

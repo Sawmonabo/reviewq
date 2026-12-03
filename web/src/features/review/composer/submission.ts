@@ -1,4 +1,4 @@
-import type { DeliveryReceipt } from "../../../api/generated";
+import type { DeliveryReceipt } from "../../../api/generated/sessions";
 import type { DraftStore } from "../../../lib/drafts";
 import { AttemptStore } from "../attempt-store";
 

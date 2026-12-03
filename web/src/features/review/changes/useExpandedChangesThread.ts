@@ -1,5 +1,5 @@
 import { createContext, useContext } from "react";
-import type { DiscussionDestination } from "../../../api/generated";
+import type { DiscussionDestination } from "../../../api/generated/changes";
 
 type Expansion = {
   readonly state: ReadonlyMap<string, boolean>;

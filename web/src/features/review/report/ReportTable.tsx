@@ -2,11 +2,11 @@ import { useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { reportTable } from "../../../api/reports";
 import type { Root } from "hast";
+import type { ReportSummary } from "../../../api/generated/reports";
 import type {
-  ReportSummary,
   ReportTableRange,
   TablePage as TableRows,
-} from "../../../api/generated";
+} from "../../../api/generated/reports/table";
 import { Loading } from "../../../components/Loading";
 import { Notice } from "../../../components/Notice";
 import { MarkdownTree } from "../../../components/markdown/MarkdownTree";

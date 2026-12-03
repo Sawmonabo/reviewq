@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import type { PatchDiscussion } from "../../../api/generated";
+import type { PatchDiscussion } from "../../../api/generated/changes";
 import { drawerScroller } from "../../../lib/drawer-scroller";
 import { READING_KEYS } from "../reading-keys";
 import { ChangesThread } from "./ChangesThread";

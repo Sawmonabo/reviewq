@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import type { KeyboardEvent } from "react";
 import { readRun } from "../../api/review";
-import type { RunDetail, RunStage, SessionSummary } from "../../api/generated";
+import type { RunStage } from "../../api/generated/queue";
+import type { RunDetail, SessionSummary } from "../../api/generated/sessions";
 import { providerLabel } from "../../api/providers";
 import { messageHistory } from "../../api/transcripts";
 import { Icon } from "../../components/Icon";

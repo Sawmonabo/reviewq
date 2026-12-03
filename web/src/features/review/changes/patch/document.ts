@@ -1,4 +1,4 @@
-import type { PatchFile } from "../../../../api/generated";
+import type { PatchFile } from "../../../../api/generated/changes";
 import { drawerScroller } from "../../../../lib/drawer-scroller";
 import { changesHeader, readingTop } from "../reading-top";
 import {

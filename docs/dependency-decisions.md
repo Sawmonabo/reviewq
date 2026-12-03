@@ -27,7 +27,7 @@ Add each dependency with its first working consumer. Use the workspace manifests
 
 ## Rust to browser contract
 
-CONTRACT owns the public DTOs in `reviewq-protocol` and the generated declarations in `web/src/api/generated.ts`. Use `schemars` on the Serde wire DTOs to emit one deterministic JSON Schema artifact. Generate TypeScript declarations from that artifact in the development build. Check regeneration for drift. A successful TypeScript compile only checks static callers. [Serde attributes](https://serde.rs/field-attrs.html) · [TypeScript's erased types](https://www.typescriptlang.org/docs/handbook/2/basic-types.html#erased-types)
+CONTRACT owns the public DTOs in `reviewq-protocol` and the generated declarations in `web/src/api/generated/`, one module per protocol area. Use `schemars` on the Serde wire DTOs to emit one deterministic JSON Schema artifact. Generate TypeScript declarations from that artifact in the development build. Check regeneration for drift. A successful TypeScript compile only checks static callers. [Serde attributes](https://serde.rs/field-attrs.html) · [TypeScript's erased types](https://www.typescriptlang.org/docs/handbook/2/basic-types.html#erased-types)
 
 | Decision | Candidate and tradeoff |
 | --- | --- |

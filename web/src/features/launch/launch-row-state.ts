@@ -1,5 +1,5 @@
 import { ApiResponseError } from "../../api/client";
-import type { Receipt, Waiting } from "../../api/generated";
+import type { Receipt, Waiting } from "../../api/generated/launch";
 import type { LaunchTarget } from "./launch-target";
 
 /** Where one launch stands, as its row shows it. */

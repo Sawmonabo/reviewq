@@ -1,7 +1,7 @@
 import { useRef, useState } from "react";
 import { transcriptContent } from "../../../../api/transcripts";
 import type { SessionAddress } from "../../../../api/transcripts";
-import type { TranscriptContent } from "../../../../api/generated";
+import type { TranscriptContent } from "../../../../api/generated/transcripts";
 import { Loading } from "../../../../components/Loading";
 import { Notice } from "../../../../components/Notice";
 import { useResource } from "../../../../hooks/useResource";

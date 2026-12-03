@@ -1,7 +1,7 @@
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { ApiResponseError, ApiTransportError } from "../../api/client";
 import { watchResources } from "../../api/events";
-import type { TicketDetail } from "../../api/generated";
+import type { TicketDetail } from "../../api/generated/tickets";
 import { readTicket, readTicketComments, ticketChanged } from "../../api/tickets";
 import type { TicketCommentOrder } from "../../api/tickets";
 import { useWorkspaceRecovery } from "../../hooks/useWorkspaceRecovery";

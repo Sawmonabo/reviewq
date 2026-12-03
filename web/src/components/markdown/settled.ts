@@ -1,5 +1,5 @@
 import type { Element, ElementContent, Root, RootContent } from "hast";
-import type { PreparedTable, TableInline } from "../../api/generated";
+import type { PreparedTable, TableInline } from "../../api/generated/reports/table";
 import { NEWLINE, shiftNodes } from "./live/positions";
 import {
   MAX_MARKDOWN_NODES,

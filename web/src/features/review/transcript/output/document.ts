@@ -1,11 +1,8 @@
 import { ApiResponseError } from "../../../../api/client";
 import { transcriptDocument } from "../../../../api/transcripts";
 import type { SessionAddress } from "../../../../api/transcripts";
-import type {
-  DocumentDisplay,
-  TranscriptContent,
-  TranscriptDocument,
-} from "../../../../api/generated";
+import type { DocumentDisplay } from "../../../../api/generated/reports";
+import type { TranscriptContent, TranscriptDocument } from "../../../../api/generated/transcripts";
 import { parseMarkdown } from "../../../../components/markdown/parse-markdown";
 import { tablePageTree } from "../../../../components/markdown/table-page";
 import { parseSettledMarkdown } from "../../../../components/markdown/settled";

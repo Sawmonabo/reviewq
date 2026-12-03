@@ -43,7 +43,7 @@ web/src/
 │   └── views/{QueueView,RunsView,AttentionView}.tsx    QUEUEUI
 ├── api/
 │   ├── client.ts, events.ts                  SHELL · auth, scoped requests and global SSE
-│   ├── generated.ts                          CONTRACT · types written by `make types`
+│   ├── generated/                            CONTRACT · type modules written by `make types`
 │   └── <resource>.ts                         feature owner · typed operations near first use
 ├── features/
 │   ├── queue/{queue-rows.ts,BulkLaunch.tsx}   QUEUEUI · row models, selection and launch
@@ -67,7 +67,7 @@ The first review owns the initial Changes, transcript, composer and drawer files
 
 | Path | Writer and role |
 | --- | --- |
-| `web/src/api/generated.ts` | CONTRACT. `make types` writes the schema to `target/schema/api.schema.json` with `export-schema` and the browser types from it with `json2ts`; `make types-check` compares a fresh copy without touching the checkout. Regenerate whenever a registered type changes. |
+| `web/src/api/generated/` | CONTRACT. `make types` writes the schema to `target/schema/api.schema.json` with `export-schema`, the browser types from it with `json2ts`, and `export-schema --browser-modules` splits them into one module per protocol area (`queue.ts`, `reports/table.ts`, …) with type imports between them; `make types-check` compares a fresh set without touching the checkout, so a changed, missing or extra module fails it. Regenerate whenever a registered type changes. |
 | `hosts/claude/plugin/hooks/{tool-schema.js,tool-schema/}` | CONTRACT. `make contracts` writes the Claude plugin's tool modules with `export-schema` and checks them with `tools/check-claude-tools.mjs`; `make contracts-check`, run by `make check`, compares fresh copies. Regenerate whenever a tool's input or description changes. |
 | `hosts/codex/skills/reviewq/{SKILL.md,agents/openai.yaml}`, `hosts/codex/marketplace/`, `hosts/shared/skills/reviewq-manage/SKILL.md` | SLICE → HOST. Explicit in-terminal registration, the Codex plugin's local marketplace and the one source of the management skill, which PACK copies into both plugins. |
 | `hosts/claude/.claude-plugin/marketplace.json`, `hosts/claude/plugin/.claude-plugin/plugin.json`, `hosts/claude/plugin/hooks/{hooks.json,register.jsx,tools.js}` | HOST owns the installable Claude integration. The host loads its own component against its API; it does not import the React browser bundle. |

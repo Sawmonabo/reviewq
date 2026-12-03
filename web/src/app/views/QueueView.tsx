@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { Dispatch, ReactNode, SetStateAction } from "react";
-import type { QueueFacets, QueueRow } from "../../api/generated";
+import type { QueueFacets, QueueRow } from "../../api/generated/queue";
 import { readSettings } from "../../api/settings";
 import { loadSprints, readQueue, readQueueSync, refreshQueue } from "../../api/workspace";
 import { FilterSelect } from "../../components/FilterSelect";

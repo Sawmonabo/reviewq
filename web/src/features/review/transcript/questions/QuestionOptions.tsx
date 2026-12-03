@@ -1,4 +1,5 @@
-import type { Choice, RecordedAnswer } from "../../../../api/generated";
+import type { Choice } from "../../../../api/generated/sessions";
+import type { RecordedAnswer } from "../../../../api/generated/transcripts";
 
 export function QuestionOptions({
   options,

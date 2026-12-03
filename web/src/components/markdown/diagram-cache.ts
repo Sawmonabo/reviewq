@@ -1,5 +1,5 @@
 import { createContext } from "react";
-import type { DrawingHint } from "../../api/generated";
+import type { DrawingHint } from "../../api/generated/reports";
 
 type Artwork = {
   readonly svg: string;

@@ -1,4 +1,4 @@
-import type { Preview } from "../../api/generated";
+import type { Preview } from "../../api/generated/launch";
 import { readable } from "../../lib/presentation";
 
 /** One previewed start: its MR, then its checkout, agent and options, then the prompt it sends. */

@@ -1,6 +1,6 @@
 import { useLayoutEffect } from "react";
 import type { RefObject } from "react";
-import type { DiscussionDestination } from "../../../api/generated";
+import type { DiscussionDestination } from "../../../api/generated/changes";
 import { drawerScroller } from "../../../lib/drawer-scroller";
 import { highlightNote, noteMatch } from "./note-highlight";
 import { changesHeader, readingTop } from "./reading-top";

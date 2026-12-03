@@ -1,6 +1,6 @@
 import { useState } from "react";
 import type { ReactNode } from "react";
-import type { SystemFacts, SystemMode } from "../../../api/generated";
+import type { SystemFacts, SystemMode } from "../../../api/generated/system";
 import { readSystem, setLoginStart } from "../../../api/system";
 import { Loading } from "../../../components/Loading";
 import { Notice } from "../../../components/Notice";

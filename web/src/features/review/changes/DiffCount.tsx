@@ -1,4 +1,4 @@
-import type { PatchFile } from "../../../api/generated";
+import type { PatchFile } from "../../../api/generated/changes";
 
 export function DiffCount({ file }: { readonly file: PatchFile }) {
   const { additions, deletions } = file;

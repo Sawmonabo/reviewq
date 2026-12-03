@@ -1,6 +1,6 @@
 import type { VirtualItem } from "@tanstack/react-virtual";
 import type { ComponentProps } from "react";
-import type { HostProviderDto } from "../../../api/generated";
+import type { HostProviderDto } from "../../../api/generated/sessions";
 import { ItemBody } from "./ItemBody";
 import { ItemHeading } from "./ItemHeading";
 import { messageAuthor } from "./message-author";

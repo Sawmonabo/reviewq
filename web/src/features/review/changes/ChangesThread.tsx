@@ -1,5 +1,5 @@
 import { useContext } from "react";
-import type { PatchDiscussion, PatchDiscussionNote } from "../../../api/generated";
+import type { PatchDiscussion, PatchDiscussionNote } from "../../../api/generated/changes";
 import { DiscussionThread } from "../DiscussionThread";
 import { openByDefault } from "../note-kinds";
 import { threadExpansion } from "./useExpandedChangesThread";

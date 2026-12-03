@@ -1,6 +1,6 @@
 import { useCallback, useRef, useState } from "react";
 import type { Dispatch, ReactNode, SetStateAction } from "react";
-import type { RunStage } from "../../api/generated";
+import type { RunStage } from "../../api/generated/queue";
 import { readQueueSync, readRuns } from "../../api/workspace";
 import { Icon } from "../../components/Icon";
 import { Loading } from "../../components/Loading";

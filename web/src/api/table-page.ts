@@ -1,5 +1,5 @@
 import { byteLength } from "./bounded-bytes";
-import type { TablePage } from "./generated";
+import type { TablePage } from "./generated/reports/table";
 
 export function validateTablePage(page: TablePage, sourceBytes: number) {
   if (

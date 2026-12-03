@@ -18,7 +18,7 @@ import type {
   PatchFile,
   PatchFileIndex,
   PatchPath,
-} from "../../../api/generated";
+} from "../../../api/generated/changes";
 import { Empty } from "../../../components/Empty";
 import { Notice } from "../../../components/Notice";
 import { drawerScroller } from "../../../lib/drawer-scroller";

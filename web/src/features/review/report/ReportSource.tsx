@@ -1,6 +1,6 @@
 import { useRef, useState } from "react";
 import type { ReactNode } from "react";
-import type { ReportSummary } from "../../../api/generated";
+import type { ReportSummary } from "../../../api/generated/reports";
 import { REPORT_SOURCE_STEP, reportSection } from "../../../api/reports";
 import { Loading } from "../../../components/Loading";
 import { Notice } from "../../../components/Notice";

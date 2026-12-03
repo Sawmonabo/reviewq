@@ -1,5 +1,5 @@
 import { useId, useRef, useState } from "react";
-import type { Question } from "../../../../api/generated";
+import type { Question } from "../../../../api/generated/sessions";
 import { Notice } from "../../../../components/Notice";
 import { readQuestionDraft, writeQuestionDraft } from "../../../../lib/question-draft";
 import { useDraft } from "../../useDraft";

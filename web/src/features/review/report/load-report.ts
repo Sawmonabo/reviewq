@@ -1,4 +1,4 @@
-import type { ReportSummary } from "../../../api/generated";
+import type { ReportSummary } from "../../../api/generated/reports";
 import { gitHostingColumns } from "../../../api/providers";
 import { reportContext, reportView, reportWindow } from "../../../api/reports";
 import { parseSettledMarkdown } from "../../../components/markdown/settled";

@@ -3,7 +3,7 @@ import type {
   TranscriptItem,
   TranscriptPart,
   TranscriptToolState,
-} from "../../../api/generated";
+} from "../../../api/generated/transcripts";
 import { historyKey } from "./timeline-window";
 
 type CallPart = Extract<TranscriptPart, { kind: "tool_call" }>;

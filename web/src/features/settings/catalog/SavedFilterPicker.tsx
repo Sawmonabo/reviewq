@@ -1,5 +1,5 @@
 import { useRef, useState } from "react";
-import type { CatalogItem } from "../../../api/generated";
+import type { CatalogItem } from "../../../api/generated/settings";
 import { Empty } from "../../../components/Empty";
 import { Loading } from "../../../components/Loading";
 import { Notice } from "../../../components/Notice";

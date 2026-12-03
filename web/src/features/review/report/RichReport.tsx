@@ -2,7 +2,7 @@ import { defaultRangeExtractor, useVirtualizer } from "@tanstack/react-virtual";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { AnimationEvent, ReactNode } from "react";
 import type { RootContent } from "hast";
-import type { ReportSummary } from "../../../api/generated";
+import type { ReportSummary } from "../../../api/generated/reports";
 import { DiagramDisplayContext } from "../../../components/markdown/diagram-cache";
 import { MarkdownTree } from "../../../components/markdown/MarkdownTree";
 import { REPORT_JUMP, bookmarkAt, readBookmark, restoreBookmark } from "./report-position";

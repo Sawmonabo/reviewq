@@ -1,4 +1,4 @@
-import type { DiscussionDestinationResponse, DiscussionSearchResponse } from "./generated";
+import type { DiscussionDestinationResponse, DiscussionSearchResponse } from "./generated/changes";
 import { ApiResponseError, queryString, read } from "./client";
 
 function path(reviewId: string) {

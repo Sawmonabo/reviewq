@@ -1,6 +1,6 @@
 import { useEffect, useEffectEvent, useRef, useState, useSyncExternalStore } from "react";
 import { ApiResponseError } from "../../api/client";
-import type { Receipt } from "../../api/generated";
+import type { Receipt } from "../../api/generated/launch";
 import { launchReceipt } from "../../api/launch";
 import type { Edit, Open, Retriable, RowAction } from "./launch-actions";
 import { refusedActions } from "./launch-actions";

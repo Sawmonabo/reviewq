@@ -1,4 +1,4 @@
-import type { ReviewOverview } from "../../../api/generated";
+import type { ReviewOverview } from "../../../api/generated/queue";
 
 /** The follow-up evidence a reader acknowledges, as it stood when the dialog opened. */
 export type AttentionSnapshot = {

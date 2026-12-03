@@ -1,4 +1,4 @@
-import type { DeliveryState, RecordedPurpose } from "../../api/generated";
+import type { DeliveryState, RecordedPurpose } from "../../api/generated/sessions";
 import { readable } from "../../lib/presentation";
 
 export const deliveryLabels = {

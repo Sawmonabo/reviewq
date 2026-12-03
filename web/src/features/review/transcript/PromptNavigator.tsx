@@ -1,5 +1,9 @@
 import { useEffect, useEffectEvent, useRef, useState } from "react";
-import type { PromptGroup, PromptPreview, TranscriptNavigation } from "../../../api/generated";
+import type {
+  PromptGroup,
+  PromptPreview,
+  TranscriptNavigation,
+} from "../../../api/generated/transcripts";
 import { transcriptPrompts } from "../../../api/transcripts";
 import type { SessionAddress } from "../../../api/transcripts";
 import { Loading } from "../../../components/Loading";

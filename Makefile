@@ -5,9 +5,11 @@ BUILD_JOBS ?= 2
 TEST_THREADS ?= 2
 PACKAGE ?= reviewq
 RELEASE_OUT ?= target/release-assets
-# The browser's types: the schema is written under target/ and never kept; the types file is kept.
+# The browser's types: the schema and the one text json2ts writes from it stay under target/ and
+# are never kept; the modules export-schema splits that text into are kept.
 override SCHEMA := target/schema/api.schema.json
-override TYPES := web/src/api/generated.ts
+override TYPES_TEXT := target/schema/api.ts
+override TYPES := web/src/api/generated
 # The Claude plugin's tool modules, which export-schema writes.
 override CLAUDE_TOOLS := hosts/claude/plugin/hooks/tool-schema
 ifeq ($(CARGO_DRIVER),mbx)
@@ -16,6 +18,7 @@ RUST_COMMAND = CARGO_TARGET_DIR="$(or $(CARGO_TARGET_DIR),target)/mbx" mbx
 else
 RUST_COMMAND = $(CARGO_DRIVER)
 endif
+EXPORT_SCHEMA = $(RUST_COMMAND) run --locked --quiet -p reviewq-protocol --bin export-schema -j $(BUILD_JOBS) --
 
 .PHONY: check deny schema types types-check contracts contracts-check rust-check fmt-check lint test doc-test web-check web-build web-install web-test fmt check-low check-cached test-package package release-assets
 
@@ -25,26 +28,31 @@ check: deny types-check contracts-check rust-check web-check
 deny:
 	cargo deny --log-level error check bans
 
-# The API schema, written from the Rust API types under target/ and never kept.
+# The API schema, written from the Rust API types under target/ and never kept, and the browser's
+# types as one text written from it.
 schema:
 	@mkdir -p target/schema
-	$(RUST_COMMAND) run --locked --quiet -p reviewq-protocol --bin export-schema -j $(BUILD_JOBS) -- $(SCHEMA)
+	$(EXPORT_SCHEMA) $(SCHEMA)
+	cd web && pnpm run types ../$(SCHEMA) ../$(TYPES_TEXT)
 
-# Rewrite the browser's types from the schema.
+# Rewrite the browser's type modules from the schema; a module the schema no longer needs goes.
 types: schema
-	cd web && pnpm run types ../$(SCHEMA) ../$(TYPES)
+	rm -rf $(TYPES)
+	$(EXPORT_SCHEMA) --browser-modules $(TYPES_TEXT) $(TYPES)
 
-# The same, written beside the schema and compared; the checkout is not touched.
+# The same, written beside the schema and compared; the checkout is not touched. A changed,
+# missing or extra module fails it.
 types-check: schema
-	cd web && pnpm run types ../$(SCHEMA) ../target/schema/generated.ts
-	diff -u $(TYPES) target/schema/generated.ts
+	rm -rf target/schema/generated
+	$(EXPORT_SCHEMA) --browser-modules $(TYPES_TEXT) target/schema/generated
+	diff -ru $(TYPES) target/schema/generated
 
 # Write the Claude plugin's tool modules into a scratch folder and check them; contracts then
 # replaces the checked-in modules, and contracts-check compares them.
 contracts contracts-check:
 	@set -eu; \
 		scratch=$$(mktemp -d); trap 'find "$$scratch" -depth -delete' EXIT; \
-		export_schema() { $(RUST_COMMAND) run --locked --quiet -p reviewq-protocol --bin export-schema -j $(BUILD_JOBS) -- "$$1"; }; \
+		export_schema() { $(EXPORT_SCHEMA) "$$1"; }; \
 		mkdir "$$scratch/tool-schema"; \
 		export_schema --claude-tool-schema > "$$scratch/tool-schema.js"; \
 		for part in reads changes; do \

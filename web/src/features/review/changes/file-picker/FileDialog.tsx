@@ -8,7 +8,7 @@ import type {
   PatchFileIndex,
   PatchPath,
   PatchSearchMatch,
-} from "../../../../api/generated";
+} from "../../../../api/generated/changes";
 import { Icon } from "../../../../components/Icon";
 import { Loading } from "../../../../components/Loading";
 import { Notice } from "../../../../components/Notice";

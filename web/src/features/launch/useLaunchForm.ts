@@ -1,5 +1,5 @@
 import { useState } from "react";
-import type { RunStartRequest } from "../../api/generated";
+import type { RunStartRequest } from "../../api/generated/launch";
 import { skillId } from "./launch-skills";
 
 /**

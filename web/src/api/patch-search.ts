@@ -1,5 +1,5 @@
 import { byteLength } from "./bounded-bytes";
-import type { PatchSearchResponse } from "./generated";
+import type { PatchSearchResponse } from "./generated/changes";
 import { queryString, read } from "./client";
 
 const MAX_REPLY_BYTES = 256 * 1024;

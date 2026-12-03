@@ -1,4 +1,4 @@
-import type { HostProviderDto } from "../../../api/generated";
+import type { HostProviderDto } from "../../../api/generated/sessions";
 import { Icon } from "../../../components/Icon";
 
 export function AgentMark({ provider }: { readonly provider: HostProviderDto }) {

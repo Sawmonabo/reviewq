@@ -1,4 +1,4 @@
-import type { CompactTicket } from "../../api/generated";
+import type { CompactTicket } from "../../api/generated/queue";
 import { readOverview } from "../../api/review";
 
 export type LaunchTarget = {

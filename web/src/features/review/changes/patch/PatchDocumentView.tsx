@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { createPortal } from "react-dom";
-import type { PatchDiscussion, PatchFile } from "../../../../api/generated";
+import type { PatchDiscussion, PatchFile } from "../../../../api/generated/changes";
 import { ChangesThread } from "../ChangesThread";
 import { discussionPreview } from "../discussion-preview";
 import { useExpandedChangesThread } from "../useExpandedChangesThread";

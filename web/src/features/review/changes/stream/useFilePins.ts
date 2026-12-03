@@ -1,6 +1,6 @@
 import { useEffect, useEffectEvent } from "react";
 import type { Dispatch, RefObject, SetStateAction } from "react";
-import type { PatchFile } from "../../../../api/generated";
+import type { PatchFile } from "../../../../api/generated/changes";
 import { lineAt, sourceAt, storePatch } from "../patch/position";
 import { PATCH_WAITING } from "../patch/readiness";
 import { readingTop } from "../reading-top";

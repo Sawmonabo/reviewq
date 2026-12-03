@@ -1,4 +1,8 @@
-import type { DiscussionDestination, PatchDiscussion, PatchPath } from "../../../../api/generated";
+import type {
+  DiscussionDestination,
+  PatchDiscussion,
+  PatchPath,
+} from "../../../../api/generated/changes";
 import { removeValue, savedValue, saveValue } from "../../../../lib/view-preferences";
 import { changesHeader, readingTop } from "../reading-top";
 import { patchDocument } from "./document";

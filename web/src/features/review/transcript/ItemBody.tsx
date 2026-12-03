@@ -1,10 +1,7 @@
 import { useState } from "react";
-import type {
-  DocumentDisplay,
-  MessageHistoryItem,
-  TranscriptItem,
-  TranscriptPart,
-} from "../../../api/generated";
+import type { DocumentDisplay } from "../../../api/generated/reports";
+import type { MessageHistoryItem } from "../../../api/generated/sessions";
+import type { TranscriptItem, TranscriptPart } from "../../../api/generated/transcripts";
 import type { SessionAddress } from "../../../api/transcripts";
 import { reasonLabel } from "../../../lib/presentation";
 import { ExpandedOutput } from "./output/ExpandedOutput";

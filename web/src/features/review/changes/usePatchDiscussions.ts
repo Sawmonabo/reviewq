@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { isPatchScopeChanged, readPatchDiscussions } from "../../../api/changes";
 import { lostDiscussionAccess } from "../../../api/discussion-search";
-import type { PatchDiscussion } from "../../../api/generated";
+import type { PatchDiscussion } from "../../../api/generated/changes";
 import { useResource } from "../../../hooks/useResource";
 
 const MAX_DISCUSSION_PAGES = 50;

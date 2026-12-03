@@ -1,5 +1,5 @@
 import { useId, useRef, useState } from "react";
-import type { Form } from "../../../../api/generated";
+import type { Form } from "../../../../api/generated/sessions";
 import { questionKey } from "./question-key";
 import { QuestionPrompt } from "./QuestionPrompt";
 import type { Questions } from "./useQuestions";

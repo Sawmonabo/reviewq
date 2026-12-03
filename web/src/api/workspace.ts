@@ -1,19 +1,21 @@
 import { queryString, read, write } from "./client";
 import type {
-  ArchivePageResponse,
-  LoadSprintsRequest,
-  LoadSprintsResponse,
   NotificationPageResponse,
   NotificationStateRequest,
   NotificationStateResponse,
+  ViewNotificationResponse,
+} from "./generated/notifications";
+import type {
+  ArchivePageResponse,
+  LoadSprintsRequest,
+  LoadSprintsResponse,
   QueuePageResponse,
   QueueSyncResponse,
   RefreshResponse,
   RunCardsResponse,
   TrackReviewRequest,
   TrackReviewResponse,
-  ViewNotificationResponse,
-} from "./generated";
+} from "./generated/queue";
 
 type Params = Parameters<typeof queryString>[0];
 

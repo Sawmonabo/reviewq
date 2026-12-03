@@ -3,14 +3,13 @@ import type {
   LaunchCancelResponse,
   LaunchReceiptResponse,
   LaunchState,
-  RegisterSessionRequest,
-  RegisteredSessionResponse,
   RunCatalogRequest,
   RunCatalogResponse,
   RunPrepareRequest,
   RunPreviewResponse,
   RunStartRequest,
-} from "./generated";
+} from "./generated/launch";
+import type { RegisterSessionRequest, RegisteredSessionResponse } from "./generated/sessions";
 
 export async function runCatalog(body: RunCatalogRequest, signal: AbortSignal) {
   const result = await write<RunCatalogResponse>("/runs/catalog", "POST", body, signal);

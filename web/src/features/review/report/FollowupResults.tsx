@@ -1,5 +1,6 @@
 import { useRef, useState } from "react";
-import type { ResultSummary, RunDetail } from "../../../api/generated";
+import type { ResultSummary } from "../../../api/generated/followups";
+import type { RunDetail } from "../../../api/generated/sessions";
 import { readFollowupBatchAssessments } from "../../../api/review";
 import { Pagination } from "../../../components/Pagination";
 import { Loading } from "../../../components/Loading";

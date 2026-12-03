@@ -1,4 +1,4 @@
-import type { Identity, Provider, SettingsDraft, SettingsView } from "../../api/generated";
+import type { Identity, Provider, SettingsDraft, SettingsView } from "../../api/generated/settings";
 import { Notice } from "../../components/Notice";
 import gitlabLogo from "./gitlab.svg";
 import jiraLogo from "./jira.svg";

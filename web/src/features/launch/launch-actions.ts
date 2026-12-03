@@ -1,4 +1,4 @@
-import type { Receipt, RunStartRequest } from "../../api/generated";
+import type { Receipt, RunStartRequest } from "../../api/generated/launch";
 import { startRun } from "../../api/launch";
 import type { LaunchTarget } from "./launch-target";
 import type { PendingLaunch } from "./pending-launches";

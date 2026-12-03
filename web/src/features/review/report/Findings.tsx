@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { ReportSummary, ResultSummary, RunDetail } from "../../../api/generated";
+import type { ResultSummary } from "../../../api/generated/followups";
+import type { ReportSummary } from "../../../api/generated/reports";
+import type { RunDetail } from "../../../api/generated/sessions";
 import { markReportViewed, reportView } from "../../../api/reports";
 import { Empty } from "../../../components/Empty";
 import { Loading } from "../../../components/Loading";

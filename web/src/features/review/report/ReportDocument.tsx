@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
-import type { ReportSummary, RunDetail } from "../../../api/generated";
+import type { ReportSummary } from "../../../api/generated/reports";
+import type { RunDetail } from "../../../api/generated/sessions";
 import { reportDownload, reportFeedback, resolveReportQuote } from "../../../api/reports";
 import { ActionMenu } from "../../../components/ActionMenu";
 import { Icon } from "../../../components/Icon";

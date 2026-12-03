@@ -1,4 +1,4 @@
-import type { InvalidateEvent, ResourceKey } from "./generated";
+import type { InvalidateEvent, ResourceKey } from "./generated/events";
 
 /** What the workspace is told: whether the stream has opened since it last failed. */
 type EventConnectionState = "ready" | "reconnecting";

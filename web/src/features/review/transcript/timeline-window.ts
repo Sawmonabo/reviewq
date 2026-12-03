@@ -1,4 +1,4 @@
-import type { TranscriptItem, TranscriptPage } from "../../../api/generated";
+import type { TranscriptItem, TranscriptPage } from "../../../api/generated/transcripts";
 import { savedValue, saveValue } from "../../../lib/view-preferences";
 import { questionKey } from "./questions/question-key";
 

@@ -1,5 +1,5 @@
 import { readBrowserProof } from "../../api/client";
-import type { BrowserFrame, DesktopFrame } from "../../api/generated";
+import type { BrowserFrame, DesktopFrame } from "../../api/generated/notifications";
 
 /** The offer the service may ask this tab to display next. */
 type Offer = Pick<Extract<DesktopFrame, { type: "offer" }>, "notificationId" | "title" | "body">;

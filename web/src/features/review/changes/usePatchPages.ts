@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { locatePatchPath, PATCH_FILES_PER_PAGE, readPatchFiles } from "../../../api/changes";
-import type { PatchFileIndex, PatchPath } from "../../../api/generated";
+import type { PatchFileIndex, PatchPath } from "../../../api/generated/changes";
 import { observeSnapshot } from "../../../api/events";
 import { describeError } from "../../../lib/presentation";
 
