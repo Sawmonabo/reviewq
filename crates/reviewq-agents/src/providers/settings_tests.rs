@@ -490,10 +490,11 @@ async fn test(core: &Core, body: Value) -> String {
 
 async fn save(core: &Core, body: Value) -> String {
     let answer = match serde_json::from_value::<SaveSettings>(body) {
-        Ok(request) => match core.settings().save(Actor::local_operator(), request).await {
-            Ok(saved) => saved.view().map(drop),
-            Err(error) => Err(error),
-        },
+        Ok(request) => core
+            .settings()
+            .save(Actor::local_operator(), request)
+            .await
+            .map(drop),
         Err(_) => Err(Error::InvalidRequest),
     };
     answer_text(answer)

@@ -13,7 +13,8 @@ use reviewq_core::providers::agents::provider::AgentProvider;
 use reviewq_core::sessions::DELIVERY;
 use reviewq_platform::desktop::windows::WindowsDesktop;
 use reviewq_protocol::ids::ProviderId;
-use tokio::sync::{Notify, watch};
+use reviewq_store::events::Subscription;
+use tokio::sync::watch;
 use tokio::task::JoinSet;
 
 use crate::Error;
@@ -32,8 +33,9 @@ pub(crate) struct JobContext {
     pub(crate) validation: bool,
     /// How often the queue refreshes; `None` when it never refreshes on a timer.
     pub(crate) poll_interval: Option<Duration>,
-    /// Asks the queue's refresh to run now; saving Settings sends it.
-    pub(crate) refresh_wakeup: Arc<Notify>,
+    /// Wakes the queue's refresh when Settings are saved. Subscribed before the service
+    /// listens, so a save made before the jobs start still wakes it.
+    pub(crate) settings_saved: Subscription,
     pub(crate) shutdown: watch::Receiver<bool>,
     /// The agents ReviewQ delivers messages to itself, each with its own loop.
     pub(crate) senders: Vec<ProviderId>,
@@ -76,7 +78,7 @@ impl Scheduler {
         let JobContext {
             validation,
             poll_interval,
-            refresh_wakeup,
+            settings_saved,
             shutdown,
             senders,
             desktop,
@@ -88,7 +90,7 @@ impl Scheduler {
             running.spawn(refresh_queue::poll_source(
                 Core::clone(core),
                 interval,
-                refresh_wakeup,
+                settings_saved,
                 shutdown.clone(),
             ));
         }

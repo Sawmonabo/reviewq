@@ -53,9 +53,7 @@ pub(crate) async fn save(
     BrowserWrite(actor): BrowserWrite,
     ApiJson(request): ApiJson<dto::SaveSettings>,
 ) -> Result<Json<dto::SettingsResponse>, ApiError> {
-    let stored = entry.core.settings().save(actor, request).await?;
-    entry.refresh_wakeup.notify_one();
-    reply(stored.view()?)
+    reply(entry.core.settings().save(actor, request).await?)
 }
 
 pub(crate) async fn disconnect(

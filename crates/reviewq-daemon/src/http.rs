@@ -8,7 +8,7 @@ use reviewq_agents::Dispatcher;
 use reviewq_core::actor::Actor;
 use reviewq_core::{Core, Error};
 use reviewq_protocol::ids::numbers::EventCursor;
-use tokio::sync::{Notify, Semaphore, watch};
+use tokio::sync::{Semaphore, watch};
 
 use crate::diagrams;
 use crate::startup::StartupState;
@@ -41,8 +41,6 @@ pub const PROVIDER_LISTS_ELEMENT: &str =
 pub(crate) struct ApiState {
     /// The running core: it seals and opens page cursors.
     pub(crate) core: Core,
-    /// Asks the queue's timed refresh to run now.
-    pub(crate) refresh_wakeup: Arc<Notify>,
     pub(crate) drawings: diagrams::Cache,
     pub(crate) browser_desktop: Option<BrowserDesktop>,
     pub(crate) system: Option<Arc<System>>,

@@ -4,12 +4,12 @@
 use reviewq_protocol::api::settings::{self as dto, ConnectionKind};
 use reviewq_protocol::events::ResourceKey;
 use reviewq_protocol::ids::numbers::Revision;
+use reviewq_store::events::Topic;
 use reviewq_store::{Schema, WriteTransaction};
 use rusqlite::{Connection as Database, params};
 
 use crate::actor::Actor;
 use crate::events::{self, Snapshot, snapshot};
-use crate::providers::Registries;
 use crate::providers::connections::SavedConnection;
 use crate::settings::active::kind_of;
 use crate::settings::connections::{
@@ -35,23 +35,15 @@ mod fields;
 mod skills;
 pub mod workspace;
 
+/// A save stored the connections or the workspace: the queue's timed refresh runs now.
+pub const CHANGED: Topic = Topic::new("settings.changed");
+
 /// The settings tables: connections and their tokens, the workspace, and the settings revision.
 pub(crate) const SCHEMA: Schema = Schema::new("settings", &[include_str!("settings/tables.sql")]);
 
 /// What settings does: each call checks the actor, and each write the settings revision.
 pub struct Settings<'a> {
     core: &'a Core,
-}
-
-/// Settings a save has stored. The caller wakes the queue's refresh before it asks for the
-/// reply, so a save wakes it even when the reply cannot be built.
-pub struct Saved<'a>(Snapshot<Connections>, &'a Registries);
-
-impl Saved<'_> {
-    /// The stored settings as the API shows them.
-    pub fn view(self) -> Result<Snapshot<dto::SettingsView>, Error> {
-        view(self.1, self.0)
-    }
 }
 
 impl<'a> Settings<'a> {
@@ -101,8 +93,13 @@ impl<'a> Settings<'a> {
 
     /// Saves the settings. A workspace that only narrows the saved one, with both connections
     /// and tokens unchanged, is saved at once; anything else is verified first: both
-    /// connections, the projects and boards, then the default skills.
-    pub async fn save(&self, actor: Actor, request: dto::SaveSettings) -> Result<Saved<'a>, Error> {
+    /// connections, the projects and boards, then the default skills. The write that stores them
+    /// wakes the queue's refresh, so a save wakes it even when the reply cannot be built.
+    pub async fn save(
+        &self,
+        actor: Actor,
+        request: dto::SaveSettings,
+    ) -> Result<Snapshot<dto::SettingsView>, Error> {
         let expected = request.expected_revision;
         let registries = self.core.providers()?;
         let [git_hosting, issue_tracker] =
@@ -123,7 +120,7 @@ impl<'a> Settings<'a> {
             local_reduction(self.core, &saved.value, expected, &connections, &workspace)?
         {
             let reduced = self.reduce_workspace(actor, expected, reduced).await?;
-            return Ok(Saved(reduced, registries));
+            return view(registries, reduced);
         }
         let [git_hosting, issue_tracker] = connections;
         let (git_hosting, issue_tracker) = tokio::try_join!(
@@ -135,7 +132,7 @@ impl<'a> Settings<'a> {
         let stored = self
             .activate_connections(actor, expected, git_hosting, issue_tracker, verified)
             .await?;
-        Ok(Saved(stored, registries))
+        view(registries, stored)
     }
 
     /// Removes the token of one connection, keeping its account. A connection with no token
@@ -270,6 +267,7 @@ fn commit_scope(
     scope: WorkspaceScope,
     changed: bool,
 ) -> Result<Snapshot<Connections>, Error> {
+    tx.touch(CHANGED);
     if changed {
         queue::forget_scope(tx)?;
         events::record(tx, &[ResourceKey::Ticket(None)])?;

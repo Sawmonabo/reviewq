@@ -25,7 +25,7 @@ use reviewq_platform::{folders, wsl};
 use reviewq_protocol::api::system::SystemMode;
 use reviewq_utils::fs::AbsolutePath;
 use tokio::net::TcpListener;
-use tokio::sync::{Notify, Semaphore, watch};
+use tokio::sync::{Semaphore, watch};
 
 use endpoint::{RUNTIME, ServiceEndpoint, ServiceIdentity, data_dir_id, executable_file, publish};
 use http::ApiState;
@@ -248,10 +248,9 @@ pub async fn run(options: Options) -> Result<(), Error> {
         .and_then(folders::find_executable);
     let drawings =
         diagrams::Cache::open(chromium, web.clone(), data_dir.clone(), wait.clone()).await;
-    let refresh_wakeup = Arc::new(Notify::new());
+    let settings_saved = store.subscribe(&[reviewq_core::settings::CHANGED]);
     let state = Arc::new(ApiState {
         core: Core::clone(&store),
-        refresh_wakeup: refresh_wakeup.clone(),
         drawings,
         browser_desktop: browser_desktop.clone(),
         system: Some(Arc::new(system::System::new(
@@ -300,7 +299,7 @@ pub async fn run(options: Options) -> Result<(), Error> {
             JobContext {
                 validation,
                 poll_interval: (!validation).then(|| Duration::from_secs(settings.poll_seconds)),
-                refresh_wakeup,
+                settings_saved,
                 shutdown: wait.clone(),
                 senders,
                 desktop: browser_desktop.map(|page| DesktopSenders {
