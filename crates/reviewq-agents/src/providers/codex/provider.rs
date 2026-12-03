@@ -22,26 +22,50 @@ use reviewq_protocol::ids::{AgentSessionId, DeliveryId, TurnId};
 use super::Codex;
 use super::caller::CodexSessions;
 use super::descriptor::DESCRIPTOR;
+use crate::providers::absent::AbsentAgent;
 
+/// Codex when this installation lacks its program or its home folder. It fills the parts
+/// Codex fills below, so the registry still reads it as sent to directly and resuming a lost
+/// session.
+pub const ABSENT: AbsentAgent = AbsentAgent {
+    descriptor: &DESCRIPTOR,
+    sessions: &CodexSessions,
+    direct_send: true,
+    polled_send: false,
+    hook_trust: true,
+    attention: true,
+    recovery: true,
+    live_transcript: true,
+};
+
+/// Codex is built only with its program and its home folder, so it has both.
 impl AgentProvider for Codex {
     fn descriptor(&self) -> &'static AgentDescriptor {
         &DESCRIPTOR
+    }
+
+    fn present(&self) -> bool {
+        true
+    }
+
+    fn has_program(&self) -> bool {
+        true
     }
 
     fn sessions(&self) -> &dyn AgentSessions {
         &CodexSessions
     }
 
-    fn launcher(&self) -> Option<&dyn AgentLauncher> {
-        Some(self)
+    fn launcher(&self) -> &dyn AgentLauncher {
+        self
     }
 
     fn questions(&self) -> &dyn AgentQuestions {
         self
     }
 
-    fn interrupts(&self) -> Option<&dyn AgentInterrupts> {
-        Some(self)
+    fn interrupts(&self) -> &dyn AgentInterrupts {
+        self
     }
 
     fn direct_send(&self) -> Option<&dyn DirectSend> {

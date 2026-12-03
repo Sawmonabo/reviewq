@@ -27,23 +27,34 @@ use crate::sessions::{
 use crate::settings::NativeSkill;
 use crate::transcripts::{FilePosition, TranscriptSession};
 
-/// One agent, built once and shared by every caller. An ability only some agents have is an
-/// optional part, and `None` is the answer core acts on.
+/// One agent, built once and shared by every caller, and registered whether or not this
+/// installation has it. An ability only some agents have is an optional part, and `None` is
+/// the answer core acts on. An agent that is not present fills the same parts as a present
+/// one, and they answer `Unavailable`.
 pub trait AgentProvider: Send + Sync {
     fn descriptor(&self) -> &'static AgentDescriptor;
+
+    /// The agent is set up here: its home folder is, and for an agent built only with its
+    /// program, the program too. Readiness, questions, links and presence ask it.
+    fn present(&self) -> bool;
+
+    /// Its program is set and found, with its home folder. The interrupt, launch and the
+    /// terminal ask it.
+    fn has_program(&self) -> bool;
 
     /// Who made a tool call.
     fn sessions(&self) -> &dyn AgentSessions;
 
-    /// Models, skills and starting a session. `None` while the agent's program is not there:
-    /// core refuses the launch form and the launch before anything is saved.
-    fn launcher(&self) -> Option<&dyn AgentLauncher>;
+    /// Models, skills and starting a session. Without the program, the models and skills
+    /// answer `PreconditionFailed`; a caller refuses the launch form and the launch by asking
+    /// `has_program` before anything is saved.
+    fn launcher(&self) -> &dyn AgentLauncher;
 
     /// The questions a session asks.
     fn questions(&self) -> &dyn AgentQuestions;
 
-    /// Stopping a session's turn. `None` while the agent's program is not there.
-    fn interrupts(&self) -> Option<&dyn AgentInterrupts>;
+    /// Stopping a session's turn. Without the program it answers `Unavailable`.
+    fn interrupts(&self) -> &dyn AgentInterrupts;
 
     /// Sending a message now, for an agent ReviewQ sends to directly.
     fn direct_send(&self) -> Option<&dyn DirectSend> {

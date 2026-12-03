@@ -8,6 +8,7 @@ use reviewq_core::providers::agents::transcript::TranscriptFormat;
 use reviewq_core::sessions::identity::HostProvider;
 use reviewq_platform::folders::find_executable;
 
+pub mod absent;
 pub mod claude;
 pub mod codex;
 
@@ -66,9 +67,11 @@ mod tests {
     use super::claude::cli::Cli;
     use super::claude::provider::ClaudeCode;
     use super::codex::Codex;
+    use super::{claude, codex};
 
     /// No agent declares how a message reaches it or whether it resumes a lost session: the
-    /// registry reads both from the parts each agent fills. Nothing here runs either program.
+    /// registry reads both from the parts each agent fills, present or not. Nothing here runs
+    /// either program.
     #[tokio::test]
     async fn the_registry_reads_delivery_and_recovery_from_the_parts_each_agent_fills() {
         let folder = tempfile::tempdir().unwrap();
@@ -82,17 +85,37 @@ mod tests {
         });
         let codex: Arc<dyn AgentProvider> =
             Arc::new(Codex::new(program.clone(), codex_home, None).unwrap());
+        let transcripts = Arc::new(Claude::new(claude_home.clone()).unwrap());
         let claude: Arc<dyn AgentProvider> = Arc::new(ClaudeCode::new(
-            Arc::new(Claude::new(claude_home.clone()).unwrap()),
+            transcripts.clone(),
             Some(Arc::new(Cli::new(program, claude_home, false).unwrap())),
         ));
-        let registry = AgentRegistry::new(vec![codex, claude]).unwrap();
+        let home_only = ClaudeCode::new(transcripts, None);
+        let present = AgentRegistry::new(vec![codex, claude]).unwrap();
+        let absent = AgentRegistry::new(vec![
+            Arc::new(codex::provider::ABSENT),
+            Arc::new(claude::provider::ABSENT),
+        ])
+        .unwrap();
 
-        let codex = registry.get(HostProvider::Codex).unwrap();
-        assert_eq!(codex.delivery, Delivery::Direct);
-        assert!(codex.recovers_lost_session);
-        let claude = registry.get(HostProvider::Claude).unwrap();
-        assert_eq!(claude.delivery, Delivery::Polling);
-        assert!(!claude.recovers_lost_session);
+        for registry in [&present, &absent] {
+            let codex = registry.get(HostProvider::Codex).unwrap();
+            assert_eq!(codex.delivery, Delivery::Direct);
+            assert!(codex.recovers_lost_session);
+            let claude = registry.get(HostProvider::Claude).unwrap();
+            assert_eq!(claude.delivery, Delivery::Polling);
+            assert!(!claude.recovers_lost_session);
+        }
+        let installed = |registry: &AgentRegistry, id| {
+            let provider = &registry.get(id).unwrap().provider;
+            (provider.present(), provider.has_program())
+        };
+        assert_eq!(installed(&present, HostProvider::Codex), (true, true));
+        assert_eq!(installed(&absent, HostProvider::Codex), (false, false));
+        assert_eq!(installed(&present, HostProvider::Claude), (true, true));
+        assert_eq!(
+            (home_only.present(), home_only.has_program()),
+            (true, false)
+        );
     }
 }

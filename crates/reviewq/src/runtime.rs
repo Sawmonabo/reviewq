@@ -260,31 +260,34 @@ pub(crate) async fn serve(profile: PathBuf, options: Serve) -> Result<(), Failur
     let claude_interrupt = claude_cli
         .clone()
         .map(|cli| cli as Arc<dyn AgentInterrupts>);
-    // The registry holds the same agents as the holders above, in the list's order. Codex is
-    // in it with its program and home folder; Claude Code with its home folder, and without
-    // its program it has no launcher and no interrupt.
-    let built: Vec<Arc<dyn AgentProvider>> = [
-        codex.clone().map(|host| host as Arc<dyn AgentProvider>),
-        claude_transcripts.map(|claude| {
-            Arc::new(claude::provider::ClaudeCode::new(
+    // The registry holds every listed agent, in the list's order, and the same objects as the
+    // holders above. An agent this installation lacks is registered absent: Codex without its
+    // program or home folder, Claude Code without its home folder. Claude Code without its
+    // program is present, and its launcher and interrupt answer as an absent agent's.
+    let built: [Arc<dyn AgentProvider>; 2] = [
+        match codex.clone() {
+            Some(codex) => codex,
+            None => Arc::new(codex::provider::ABSENT),
+        },
+        match claude_transcripts {
+            Some(claude) => Arc::new(claude::provider::ClaudeCode::new(
                 claude,
                 claude_cli.clone(),
-            )) as Arc<dyn AgentProvider>
-        }),
-    ]
-    .into_iter()
-    .flatten()
-    .collect();
+            )),
+            None => Arc::new(claude::provider::ABSENT),
+        },
+    ];
     let agents = AgentRegistry::new(
         AGENT_PROVIDERS
             .iter()
-            .filter_map(|registration| {
+            .map(|registration| {
                 built
                     .iter()
                     .find(|agent| agent.descriptor().id == registration.descriptor.id)
                     .cloned()
+                    .ok_or(reviewq_core::Error::Internal)
             })
-            .collect(),
+            .collect::<Result<_, _>>()?,
     )?;
     let launchers = NativeLaunchers {
         codex: codex.map(|host| host as Arc<dyn NativeLauncher>),

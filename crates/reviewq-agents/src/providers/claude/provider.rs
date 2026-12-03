@@ -28,11 +28,25 @@ use super::descriptor::DESCRIPTOR;
 use super::transcript::locate::{claude_lead_source, inspect_claude_lead, verified_claude_child};
 use super::transcript::prompt::{claude_anchor, claude_confirm_prompt};
 use super::{Claude, validate_id};
+use crate::providers::absent::{AbsentAgent, AbsentPart};
+
+/// Claude Code when this installation lacks its home folder. It fills the parts Claude Code
+/// fills below, so the registry still reads it as polling and not resuming a lost session.
+pub const ABSENT: AbsentAgent = AbsentAgent {
+    descriptor: &DESCRIPTOR,
+    sessions: &ClaudeSessions,
+    direct_send: false,
+    polled_send: true,
+    hook_trust: false,
+    attention: false,
+    recovery: false,
+    live_transcript: false,
+};
 
 /// Claude Code as one agent: the transcript side answers the questions and hands messages
 /// over, and the program launches and stops jobs. With a home folder but no program, links
-/// and the plugin still work and there is no launcher and no interrupt. Each part is the
-/// object start-up already built and shares with its other holders.
+/// and the plugin still work, and the launcher and interrupt answer as an absent agent's. Each
+/// part is the object start-up already built and shares with its other holders.
 pub struct ClaudeCode {
     claude: Arc<Claude>,
     cli: Option<Arc<Cli>>,
@@ -44,25 +58,40 @@ impl ClaudeCode {
     }
 }
 
+/// Claude Code is built only with its home folder; its program is the `Cli`.
 impl AgentProvider for ClaudeCode {
     fn descriptor(&self) -> &'static AgentDescriptor {
         &DESCRIPTOR
+    }
+
+    fn present(&self) -> bool {
+        true
+    }
+
+    fn has_program(&self) -> bool {
+        self.cli.is_some()
     }
 
     fn sessions(&self) -> &dyn AgentSessions {
         &ClaudeSessions
     }
 
-    fn launcher(&self) -> Option<&dyn AgentLauncher> {
-        self.cli.as_deref().map(|cli| cli as &dyn AgentLauncher)
+    fn launcher(&self) -> &dyn AgentLauncher {
+        match self.cli.as_deref() {
+            Some(cli) => cli,
+            None => &AbsentPart,
+        }
     }
 
     fn questions(&self) -> &dyn AgentQuestions {
         self.claude.as_ref()
     }
 
-    fn interrupts(&self) -> Option<&dyn AgentInterrupts> {
-        self.cli.as_deref().map(|cli| cli as &dyn AgentInterrupts)
+    fn interrupts(&self) -> &dyn AgentInterrupts {
+        match self.cli.as_deref() {
+            Some(cli) => cli,
+            None => &AbsentPart,
+        }
     }
 
     fn polled_send(&self) -> Option<&dyn PolledSend> {

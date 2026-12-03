@@ -24,7 +24,7 @@ pub mod descriptor;
 mod hooks;
 mod launch;
 mod live_transcript;
-mod provider;
+pub mod provider;
 pub mod questions;
 mod readiness;
 mod recovery;
