@@ -17,7 +17,7 @@ Matching names makes it easy to find a package's source from a command like `car
 | `reviewq-store` | SQLite connection ownership, schema steps, the change journal and atomic commits. | Commit the submission and its dispatch intent together. |
 | `reviewq-git-hosting` | Git hosting providers: GitLab's reads, its upstream DTOs and its diff reader. | Read one page of a merge request's file diffs as a stream. |
 | `reviewq-issue-trackers` | Issue tracker providers: Jira's reads, its upstream DTOs and its wiki converter. | Read one page of a board's issues in its configured statuses. |
-| `reviewq-providers` | Native host adapters, upstream DTOs, reads and effects. | Verify the target session and observe native delivery. |
+| `reviewq-agents` | Each agent's part of the agent contract, its upstream DTOs, reads and effects, and the tools agents call. | Verify the target session and observe native delivery. |
 | `reviewq-transport` | HTTP, event and MCP endpoints, authentication, input limits and mapping between protocol and app types. | Browser and MCP invoke the same send use case. |
 | `reviewq` | CLI, composition, installation and process lifetime. | Construct adapters and pass them into app services at startup. |
 

@@ -10,13 +10,12 @@ use reviewq_protocol::api::queue::MergeRequestState;
 use reviewq_protocol::ids::GitSha;
 use reviewq_protocol::ids::numbers::Revision;
 
-use super::declaration::active_call;
+use super::declaration::{active_call, verify_active_call};
 use super::{Action, Actions, CommentTarget, project};
 use crate::events::Snapshot;
 use crate::providers::git_hosting::MrIdentity;
 use crate::providers::git_hosting::provider::{WorkflowDiscussion, WorkflowNote, WorkflowSnapshot};
 use crate::sessions::identity::LeadTarget;
-use crate::sessions::readiness::NativeWorkflowProof;
 use crate::{Error, settings};
 
 pub struct ActionWork {
@@ -49,14 +48,13 @@ impl Actions<'_> {
     pub async fn reconcile(
         &self,
         connections: &settings::State,
-        proof: &dyn NativeWorkflowProof,
         request_proof: impl AsyncFnOnce(&LeadTarget) -> Result<(), Error>,
         command: ReconcileCommand,
     ) -> Result<Option<Snapshot<PublicationAction>>, Error> {
         let source = connections.reader().await?;
         let lead = self.run_lead(command.session_key).await?;
         request_proof(&lead).await?;
-        let call = active_call(proof, lead, None, command.call_id.as_str(), None).await?;
+        let call = active_call(self.core, lead, None, command.call_id.as_str(), None).await?;
         let Some(work) = self.current_action_work(call.lead.clone()).await? else {
             return Ok(None);
         };
@@ -66,13 +64,8 @@ impl Actions<'_> {
         {
             return Err(Error::Conflict);
         }
-        let current = proof
-            .verify_active_call(
-                call.lead.clone(),
-                Some(call.turn_id.clone()),
-                call.call_id.clone(),
-            )
-            .await?;
+        let current =
+            verify_active_call(self.core, &call.lead, Some(&call.turn_id), &call.call_id).await?;
         if current != call {
             return Err(Error::Conflict);
         }

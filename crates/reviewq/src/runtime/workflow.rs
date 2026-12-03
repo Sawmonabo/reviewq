@@ -4,7 +4,6 @@ use std::time::Duration;
 use reviewq_core::reports::settle_due;
 use reviewq_core::sessions::recovery::run_due_recoveries;
 use reviewq_core::{Core, WATCH_TICK};
-use reviewq_providers::Workflows;
 use tokio::sync::watch;
 use tokio::time::MissedTickBehavior;
 
@@ -12,7 +11,7 @@ use tokio::time::MissedTickBehavior;
 /// slow or blocking step of the other tick never delays it, the store reads its companion
 /// watch and stores each Claude companion that went silent, or whose host process is proven
 /// dead, as ended; so a session that died while ReviewQ was stopped is gone before the first
-/// settle. Every 10 seconds: reads native attention, settles the runs whose report is due,
+/// settle. Every 10 seconds: reads agent attention, settles the runs whose report is due,
 /// which it also does once on start, then polls the configured sources and runs the due
 /// follow-ups, recoveries and publications. With `settle_only`, as in validation, the second
 /// tick only settles, which reads stored state alone and asks no provider. A step's error
@@ -21,7 +20,6 @@ use tokio::time::MissedTickBehavior;
 pub(super) async fn run(
     store: Arc<Core>,
     sources: Arc<reviewq_core::settings::State>,
-    native: Arc<Workflows>,
     settle_only: bool,
     shutdown: watch::Receiver<bool>,
 ) {
@@ -29,7 +27,7 @@ pub(super) async fn run(
     // Dropping the set aborts the watch, so it ends with this task.
     let mut watch = tokio::task::JoinSet::new();
     watch.spawn(watch_companions(Arc::clone(&store)));
-    work(store, sources, native, settle_only, shutdown).await;
+    work(store, sources, settle_only, shutdown).await;
 }
 
 /// Ends silent and dead companions every `WATCH_TICK`, which also reads the watch each time.
@@ -46,13 +44,12 @@ async fn watch_companions(store: Arc<Core>) {
 async fn work(
     store: Arc<Core>,
     sources: Arc<reviewq_core::settings::State>,
-    native: Arc<Workflows>,
     settle_only: bool,
     mut shutdown: watch::Receiver<bool>,
 ) {
     let mut cursor = None;
     let mut revision = None;
-    let mut native_cursor = None;
+    let mut attention_cursor = None;
     let reports = store.reports();
     let notifications = store.notifications();
     if *shutdown.borrow_and_update() {
@@ -70,10 +67,10 @@ async fn work(
         if !settle_only {
             let attention = tokio::select! {
                 _ = shutdown.changed() => break,
-                observed = notifications.poll_attention(native.as_ref(),native_cursor.clone()) => observed,
+                observed = notifications.poll_attention(attention_cursor.clone()) => observed,
             };
             if let Ok(next) = attention {
-                native_cursor = next;
+                attention_cursor = next;
             }
         }
         tokio::select! {
@@ -110,9 +107,9 @@ async fn work(
             _ = shutdown.changed() => break,
             _ = async {
                 let _ = tokio::join!(
-                    followups.run_due(source.as_ref(), native.as_ref()),
-                    run_due_recoveries(store.as_ref(),source.as_ref(),native.as_ref(),context.revision),
-                    actions.run_due(source.as_ref(), native.as_ref()),
+                    followups.run_due(source.as_ref()),
+                    run_due_recoveries(store.as_ref(), source.as_ref(), context.revision),
+                    actions.run_due(source.as_ref()),
                 );
             } => {},
         }

@@ -16,7 +16,7 @@ use sha2::{Digest, Sha256};
 use super::{Notifications, Observation, publish, record_notification};
 use crate::actor::Actor;
 use crate::providers::agents::identity::SessionTarget;
-use crate::providers::agents::provider::{Attention, AttentionPoll};
+use crate::providers::agents::provider::Attention;
 use crate::sessions::SessionMetadata;
 use crate::sessions::identity::HostProvider;
 use crate::sessions::questions::remember_async;
@@ -43,20 +43,27 @@ pub struct NativeOccurrence {
 }
 
 impl Notifications<'_> {
-    /// Polls one page of tracked sessions after `after` through `agent` and records what each
-    /// poll found, and returns where the next page starts. A session that changed or left the
-    /// queue meanwhile is skipped.
+    /// Polls one page of tracked sessions after `after`, each through its agent's attention
+    /// part, records what each poll found, and returns where the next page starts. A session
+    /// whose agent has no such part, or that changed or left the queue meanwhile, is skipped.
     pub async fn poll_attention(
         &self,
-        agent: &dyn AttentionPoll,
         after: Option<SessionKey>,
     ) -> Result<Option<SessionKey>, Error> {
         let rows = self.core.store().read(move |db| tracked(db, after)).await?;
+        let agents = self.core.providers()?.agents();
         let next = rows
             .last()
             .map(|row| row.session.target.session_key().clone());
         for row in rows {
             let session = row.session.clone();
+            let Some(agent) = agents
+                .get(session.binding.identity().provider())
+                .ok()
+                .and_then(|agent| agent.provider.attention())
+            else {
+                continue;
+            };
             if let Ok(Some(observed)) = agent.observe_attention(row).await
                 && let Err(error) = self
                     .core

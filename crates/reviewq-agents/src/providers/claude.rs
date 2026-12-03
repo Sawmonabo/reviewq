@@ -21,7 +21,7 @@ pub mod descriptor;
 pub mod jobs;
 pub mod provider;
 pub mod questions;
-pub mod readiness;
+mod readiness;
 pub mod transcript;
 
 pub(crate) const REGISTRATION: AgentRegistration = AgentRegistration {

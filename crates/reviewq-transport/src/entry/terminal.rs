@@ -3,10 +3,7 @@ use std::sync::Arc;
 use axum::Json;
 use axum::extract::State;
 use axum::http::HeaderMap;
-use reviewq_core::Error;
-use reviewq_core::sessions::identity::HostProvider;
-use reviewq_protocol::api::sessions::{HostProviderDto, TerminalResponse, TerminalResult};
-use reviewq_protocol::ids::{ResourceId, RunId, SessionKey};
+use reviewq_protocol::api::sessions::TerminalResponse;
 
 use super::error::ApiPath as Path;
 use super::pages::{parse, success};
@@ -38,25 +35,8 @@ async fn resolve(
     let actor = entry.auth.browser_actor(headers, open)?;
     let found = entry
         .core
-        .transcripts()
-        .session(actor, parse(&run)?, parse(&session)?)
+        .sessions()
+        .terminal(actor, parse(&run)?, parse(&session)?, open)
         .await?;
-    let identity = found.value.binding.identity();
-    let provider = match identity.provider() {
-        HostProvider::Codex => HostProviderDto::Codex,
-        HostProvider::Claude => HostProviderDto::Claude,
-    };
-    let agent_session_id =
-        ResourceId::new(identity.native_id().as_str()).map_err(|_| Error::Internal)?;
-    let handoff = entry.terminal.terminal(found.value, open).await?;
-    Ok(Json(success(
-        TerminalResult {
-            run_id: RunId::new(&run).map_err(|_| Error::Internal)?,
-            session_key: SessionKey::new(&session).map_err(|_| Error::Internal)?,
-            provider,
-            agent_session_id,
-            handoff,
-        },
-        found.cursor,
-    )?))
+    Ok(Json(success(found.value, found.cursor)?))
 }

@@ -5,18 +5,20 @@ use futures_util::future::BoxFuture;
 use reviewq_core::Error;
 use reviewq_core::providers::agents::descriptor::AgentDescriptor;
 use reviewq_core::providers::agents::provider::{
-    AgentInterrupts, AgentLauncher, AgentProvider, AgentQuestions, AgentSessions, Attention,
-    AttentionPoll, CallerClaim, CallerLookup, DirectSend, HookApproval, HookTrust,
+    ActiveCall, AgentInterrupts, AgentLauncher, AgentProvider, AgentQuestions, AgentSessions,
+    Attention, AttentionPoll, CallerClaim, CallerLookup, DirectSend, HookApproval, HookTrust,
     LostSessionRecovery, SessionProof, TrackedSession,
 };
 use reviewq_core::providers::agents::transcript::LiveTranscript;
 use reviewq_core::sessions::identity::LeadTarget;
 use reviewq_core::sessions::interrupt::{InterruptClaim, InterruptGuard, InterruptState};
-use reviewq_core::sessions::readiness::ReadyWorkflow;
+use reviewq_core::sessions::readiness::{Readiness, ReadinessCheck, ReadyWorkflow};
 use reviewq_core::sessions::recovery::{Candidate, RecoveryAuthorization};
 use reviewq_core::sessions::{
     DeliveryObservation, DispatchGuard, LiveHooks, MessageBody, NativeHost, ReportRef,
 };
+use reviewq_core::transcripts::TranscriptSession;
+use reviewq_protocol::api::sessions::TerminalHandoff;
 use reviewq_protocol::ids::{AgentSessionId, DeliveryId, TurnId};
 
 use super::Codex;
@@ -89,13 +91,7 @@ impl AgentProvider for Codex {
     }
 }
 
-impl NativeHost for Codex {
-    fn hooks_live(&self, thread: AgentSessionId) -> BoxFuture<'_, Result<LiveHooks, Error>> {
-        Box::pin(async move { Ok(self.own_hooks_live(&thread).await) })
-    }
-}
-
-/// A tool call is read as the reader that holds nothing reads it; a thread is proven by Codex.
+/// A tool call is read as `CodexSessions` reads it; the rest asks the Codex daemon.
 impl AgentSessions for Codex {
     fn read_caller(&self, claim: CallerClaim) -> Result<CallerLookup, Error> {
         CodexSessions.read_caller(claim)
@@ -103,6 +99,55 @@ impl AgentSessions for Codex {
 
     fn prove(&self, thread: AgentSessionId) -> BoxFuture<'_, Result<SessionProof, Error>> {
         Box::pin(self.prove_lead(thread))
+    }
+
+    fn readiness<'a>(
+        &'a self,
+        lead: &'a LeadTarget,
+        check: ReadinessCheck,
+    ) -> BoxFuture<'a, Result<Readiness, Error>> {
+        Box::pin(self.lead_readiness(lead, check))
+    }
+
+    fn ended_and_idle<'a>(
+        &'a self,
+        lead: &'a LeadTarget,
+        turn: &'a TurnId,
+    ) -> BoxFuture<'a, Result<bool, Error>> {
+        Box::pin(self.turn_ended_and_idle(lead, turn))
+    }
+
+    fn verify_active_call<'a>(
+        &'a self,
+        lead: &'a LeadTarget,
+        turn: Option<&'a TurnId>,
+        call: &'a str,
+    ) -> BoxFuture<'a, Result<ActiveCall, Error>> {
+        Box::pin(self.active_action_call(lead, turn, call))
+    }
+
+    /// `codex resume <thread>`, with the home folder set.
+    fn terminal<'a>(
+        &'a self,
+        session: &'a TranscriptSession,
+        open: bool,
+    ) -> BoxFuture<'a, Result<TerminalHandoff, Error>> {
+        Box::pin(async move {
+            let program = match self.terminal.resolve(session).await? {
+                Ok(program) => program,
+                Err(refusal) => return Ok(refusal),
+            };
+            let thread = session.binding.identity().native_id().as_str();
+            program
+                .hand_off(DESCRIPTOR.home.variable, "resume", thread, open)
+                .await
+        })
+    }
+}
+
+impl NativeHost for Codex {
+    fn hooks_live(&self, thread: AgentSessionId) -> BoxFuture<'_, Result<LiveHooks, Error>> {
+        Box::pin(async move { Ok(self.own_hooks_live(&thread).await) })
     }
 }
 

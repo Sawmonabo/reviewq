@@ -9,17 +9,19 @@ use reviewq_core::Error;
 use reviewq_core::providers::agents::descriptor::AgentDescriptor;
 use reviewq_core::providers::agents::identity::{AgentBinding, AgentIdentity};
 use reviewq_core::providers::agents::provider::{
-    AgentInterrupts, AgentLauncher, AgentProvider, AgentQuestions, AgentSessions, CallerClaim,
-    CallerLookup, PolledSend, SessionProof, TranscriptAnchor,
+    ActiveCall, AgentInterrupts, AgentLauncher, AgentProvider, AgentQuestions, AgentSessions,
+    CallerClaim, CallerLookup, PolledSend, SessionProof, TranscriptAnchor,
 };
+use reviewq_core::providers::agents::services::Presence;
 use reviewq_core::sessions::identity::{HostProvider, LeadTarget};
+use reviewq_core::sessions::readiness::{Readiness, ReadinessCheck};
 use reviewq_core::sessions::{
     ClaudeChild, ClaudeCompanion, ClaudeContext, ClaudeQuestionAnswers, HeldQuestion, MessageBody,
     ProvenSubagent, run_lead,
 };
 use reviewq_core::transcripts::TranscriptSession;
-use reviewq_protocol::api::sessions::QuestionState;
-use reviewq_protocol::ids::{AgentSessionId, InputId, ReportHash, SessionKey};
+use reviewq_protocol::api::sessions::{QuestionState, TerminalHandoff};
+use reviewq_protocol::ids::{AgentSessionId, InputId, ReportHash, SessionKey, TurnId};
 use reviewq_utils::fs::AbsolutePath;
 use rusqlite::Connection;
 
@@ -27,7 +29,7 @@ use super::cli::Cli;
 use super::descriptor::DESCRIPTOR;
 use super::transcript::locate::{claude_lead_source, inspect_claude_lead, verified_claude_child};
 use super::transcript::prompt::{claude_anchor, claude_confirm_prompt};
-use super::{Claude, validate_id};
+use super::{Claude, jobs, readiness, validate_id};
 use crate::providers::absent::{AbsentAgent, AbsentPart};
 
 /// Claude Code when this installation lacks its home folder. It fills the parts Claude Code
@@ -44,17 +46,23 @@ pub const ABSENT: AbsentAgent = AbsentAgent {
 };
 
 /// Claude Code as one agent: the transcript side answers the questions and hands messages
-/// over, and the program launches and stops jobs. With a home folder but no program, links
-/// and the plugin still work, and the launcher and interrupt answer as an absent agent's. Each
-/// part is the object start-up already built and shares with its other holders.
+/// over, the presence its plugin reports tells whether a lead is ready, and the program
+/// launches, stops and reopens jobs. With a home folder but no program, links and the plugin
+/// still work, and the launcher and interrupt answer as an absent agent's. Each part is the
+/// object start-up already built and shares with its other holders.
 pub struct ClaudeCode {
     claude: Arc<Claude>,
     cli: Option<Arc<Cli>>,
+    presence: Arc<dyn Presence>,
 }
 
 impl ClaudeCode {
-    pub fn new(claude: Arc<Claude>, cli: Option<Arc<Cli>>) -> Self {
-        Self { claude, cli }
+    pub fn new(claude: Arc<Claude>, cli: Option<Arc<Cli>>, presence: Arc<dyn Presence>) -> Self {
+        Self {
+            claude,
+            cli,
+            presence,
+        }
     }
 }
 
@@ -99,8 +107,9 @@ impl AgentProvider for ClaudeCode {
     }
 }
 
-/// A tool call is read as the reader that holds nothing reads it; a session is proven from its
-/// transcript in the home folder, without the program.
+/// A tool call is read as `ClaudeSessions` reads it; a session is proven from its transcript
+/// in the home folder, without the program; readiness is read from the turn the plugin
+/// reports, and the terminal from the program's jobs.
 impl AgentSessions for ClaudeCode {
     fn read_caller(&self, claim: CallerClaim) -> Result<CallerLookup, Error> {
         ClaudeSessions.read_caller(claim)
@@ -115,10 +124,58 @@ impl AgentSessions for ClaudeCode {
                 .await
         })
     }
+
+    fn readiness<'a>(
+        &'a self,
+        lead: &'a LeadTarget,
+        _: ReadinessCheck,
+    ) -> BoxFuture<'a, Result<Readiness, Error>> {
+        Box::pin(readiness::readiness(self.presence.as_ref(), lead))
+    }
+
+    fn ended_and_idle<'a>(
+        &'a self,
+        lead: &'a LeadTarget,
+        turn: &'a TurnId,
+    ) -> BoxFuture<'a, Result<bool, Error>> {
+        Box::pin(readiness::ended_and_idle(
+            self.presence.as_ref(),
+            lead,
+            turn,
+        ))
+    }
+
+    fn verify_active_call<'a>(
+        &'a self,
+        lead: &'a LeadTarget,
+        turn: Option<&'a TurnId>,
+        call: &'a str,
+    ) -> BoxFuture<'a, Result<ActiveCall, Error>> {
+        Box::pin(readiness::active_call(
+            &self.claude,
+            self.presence.as_ref(),
+            lead,
+            turn,
+            call,
+        ))
+    }
+
+    fn terminal<'a>(
+        &'a self,
+        session: &'a TranscriptSession,
+        open: bool,
+    ) -> BoxFuture<'a, Result<TerminalHandoff, Error>> {
+        match self.cli.as_deref() {
+            Some(cli) => Box::pin(jobs::terminal(&cli.terminal, session, open)),
+            None => Box::pin(async { Ok(TerminalHandoff::ConfigureProvider) }),
+        }
+    }
 }
 
-/// Claude Code's sessions as its tool calls name them. It holds nothing, so tool calls are read
-/// whether or not Claude Code is set up here, and it proves no session: Claude Code itself does.
+/// Claude Code's sessions as its tool calls name them, and the sessions part of a Claude Code
+/// this installation lacks. It holds nothing, so tool calls are read whether or not Claude Code
+/// is set up here, and it proves no session: Claude Code itself does. Everything else answers
+/// as for a Claude Code that is not there.
 pub struct ClaudeSessions;
 
 impl AgentSessions for ClaudeSessions {
@@ -144,6 +201,41 @@ impl AgentSessions for ClaudeSessions {
     /// Claude Code is not set up here, so no session can be proven.
     fn prove(&self, _: AgentSessionId) -> BoxFuture<'_, Result<SessionProof, Error>> {
         Box::pin(async { Err(Error::Unavailable) })
+    }
+
+    /// Not asked: core holds a lead whose agent is not there before it asks.
+    fn readiness<'a>(
+        &'a self,
+        _: &'a LeadTarget,
+        _: ReadinessCheck,
+    ) -> BoxFuture<'a, Result<Readiness, Error>> {
+        Box::pin(async { Err(Error::Unavailable) })
+    }
+
+    fn ended_and_idle<'a>(
+        &'a self,
+        _: &'a LeadTarget,
+        _: &'a TurnId,
+    ) -> BoxFuture<'a, Result<bool, Error>> {
+        Box::pin(async { Err(Error::Unavailable) })
+    }
+
+    fn verify_active_call<'a>(
+        &'a self,
+        _: &'a LeadTarget,
+        _: Option<&'a TurnId>,
+        _: &'a str,
+    ) -> BoxFuture<'a, Result<ActiveCall, Error>> {
+        Box::pin(async { Err(Error::Unavailable) })
+    }
+
+    /// Claude Code's program and home folder are to be configured first.
+    fn terminal<'a>(
+        &'a self,
+        _: &'a TranscriptSession,
+        _: bool,
+    ) -> BoxFuture<'a, Result<TerminalHandoff, Error>> {
+        Box::pin(async { Ok(TerminalHandoff::ConfigureProvider) })
     }
 }
 

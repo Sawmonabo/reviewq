@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use futures_util::future::BoxFuture;
-use reviewq_protocol::api::sessions::{QuestionState, TerminalHandoff};
+use reviewq_protocol::api::sessions::QuestionState;
 use reviewq_protocol::ids::{AgentSessionId, ReportHash};
 use reviewq_store::events::Topic;
 use reviewq_store::{Schema, SqlFunctions};
@@ -61,6 +61,7 @@ pub mod recovery;
 mod run_detail;
 pub(crate) mod session_state;
 pub(crate) mod subagents;
+pub mod terminal;
 mod turns;
 
 /// Maximum size of a startup delivery scan page.
@@ -161,13 +162,4 @@ pub struct ClaudeContext {
     pub profile: AbsolutePath,
     pub cwd: AbsolutePath,
     pub transcript: Option<AbsolutePath>,
-}
-
-/// Opens or displays the terminal for an independently scoped native session.
-pub trait NativeTerminal: Send + Sync {
-    fn terminal(
-        &self,
-        session: TranscriptSession,
-        open: bool,
-    ) -> BoxFuture<'_, Result<TerminalHandoff, Error>>;
 }

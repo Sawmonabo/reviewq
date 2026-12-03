@@ -1,7 +1,6 @@
 //! Whether a lead is ready for an automatic message, and the durable admission of one: the
 //! evidence an automatic message carries, its guard, and the checks that it still holds.
 
-use futures_util::future::BoxFuture;
 use reviewq_protocol::api::queue::MergeRequestState;
 use reviewq_protocol::ids::numbers::Revision;
 use reviewq_protocol::ids::{
@@ -12,10 +11,8 @@ use reviewq_utils::hash::update_framed;
 use rusqlite::{Connection, OptionalExtension, params};
 use sha2::{Digest, Sha256};
 
-use crate::Error;
 use crate::actor::Actor;
 use crate::followups::LEAD_CONTEXT_READY;
-use crate::providers::agents::provider::ActiveCall;
 use crate::providers::git_hosting::MrIdentity;
 use crate::queue;
 use crate::rows::{parse, text};
@@ -29,7 +26,7 @@ use crate::sessions::questions::agent_questions;
 use crate::sessions::{
     DeliveryClaim, DeliveryWork, MessageBody, MessagePurpose, Sessions, SubmitMessage,
 };
-use crate::settings;
+use crate::{Core, Error, settings};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ReadyWorkflow {
@@ -53,6 +50,15 @@ pub enum ReadinessHold {
 pub enum Readiness {
     Ready(ReadyWorkflow),
     Held(ReadinessHold),
+}
+
+/// What a lead is asked to be ready for.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ReadinessCheck {
+    /// A message sent now.
+    Dispatch,
+    /// A follow-up check, which may resume a lead its agent has not loaded.
+    Followup,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -192,34 +198,6 @@ impl ReadinessRequirements {
     }
 }
 
-pub trait NativeWorkflowProof: Send + Sync {
-    /// Proves current idle eligibility and exact effective settings without starting or resuming a turn.
-    fn dispatch_readiness(&self, _lead: LeadTarget) -> BoxFuture<'_, Result<Readiness, Error>> {
-        Box::pin(async { Ok(Readiness::Held(ReadinessHold::ProviderUnavailable)) })
-    }
-
-    fn followup_readiness(&self, lead: LeadTarget) -> BoxFuture<'_, Result<Readiness, Error>> {
-        self.dispatch_readiness(lead)
-    }
-
-    /// Reads current idle state and proves this exact turn has ended.
-    fn ended_and_idle(
-        &self,
-        _lead: LeadTarget,
-        _turn: TurnId,
-    ) -> BoxFuture<'_, Result<bool, Error>> {
-        Box::pin(async { Ok(false) })
-    }
-
-    /// Resolve and verify an actual active lead action call from the selected native source.
-    fn verify_active_call(
-        &self,
-        lead: LeadTarget,
-        turn: Option<TurnId>,
-        call_id: String,
-    ) -> BoxFuture<'_, Result<ActiveCall, Error>>;
-}
-
 impl Sessions<'_> {
     /// Checks the review of an automatic claim at the Git host and answers the head it read.
     /// With `check_settings` (the direct send) the settings must still be `guard`'s and
@@ -265,6 +243,31 @@ impl Sessions<'_> {
         requirements.check(&snapshot, &guard.head)?;
         Ok(snapshot.review.head_sha)
     }
+}
+
+/// Whether `lead` is ready for `check`, asked of its agent. A lead whose agent this
+/// installation does not have is held: as `PresenceUnavailable` when the agent reports its
+/// presence, else as `ProviderUnavailable`.
+pub(crate) async fn ask(
+    core: &Core,
+    lead: &LeadTarget,
+    check: ReadinessCheck,
+) -> Result<Readiness, Error> {
+    let agent = &core
+        .providers()?
+        .agents()
+        .get(lead.binding().identity().provider())?
+        .provider;
+    if !agent.present() {
+        return Ok(Readiness::Held(
+            if agent.descriptor().capabilities.reports_presence {
+                ReadinessHold::PresenceUnavailable
+            } else {
+                ReadinessHold::ProviderUnavailable
+            },
+        ));
+    }
+    agent.sessions().readiness(lead, check).await
 }
 
 pub(crate) fn admit_automatic_message(

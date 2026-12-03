@@ -3,6 +3,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use reviewq_core::Error;
+use reviewq_core::sessions::terminal::TerminalProgram;
 use reviewq_utils::fs::AbsolutePath;
 use tokio::process::Command;
 use tokio::sync::Mutex;
@@ -16,10 +17,18 @@ pub struct Cli {
     home: AbsolutePath,
     home_is_explicit: bool,
     catalogue: Mutex<Option<(AbsolutePath, Instant, Arc<catalog::Catalogue>)>>,
+    /// The program and home folder as configured, which reopen a session in a terminal.
+    pub(super) terminal: TerminalProgram,
 }
 
 impl Cli {
     pub fn new(executable: PathBuf, home: PathBuf, home_is_explicit: bool) -> Result<Self, Error> {
+        let terminal = TerminalProgram {
+            executable: executable.clone(),
+            home: home.clone(),
+            home_is_explicit,
+            wsl_distribution: None,
+        };
         let executable = executable.canonicalize().map_err(|_| Error::Unavailable)?;
         if !executable.is_file() {
             return Err(Error::Unavailable);
@@ -30,7 +39,14 @@ impl Cli {
             home,
             home_is_explicit,
             catalogue: Mutex::new(None),
+            terminal,
         })
+    }
+
+    /// Names the WSL distribution a Windows terminal opens a session in.
+    pub fn with_wsl_distribution(mut self, distribution: Option<String>) -> Self {
+        self.terminal.wsl_distribution = distribution;
+        self
     }
 
     fn command(&self, checkout: &Path) -> Command {

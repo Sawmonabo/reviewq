@@ -26,7 +26,7 @@ use crate::sessions::identity::LeadTarget;
 use crate::sessions::presence::presence_unknown;
 use crate::sessions::readiness::admit_automatic_message;
 use crate::sessions::readiness::{
-    MessageAdmission, NativeWorkflowProof, Readiness, ReadinessBinding, ReadinessHold,
+    self, MessageAdmission, Readiness, ReadinessBinding, ReadinessCheck, ReadinessHold,
     ReadyWorkflow,
 };
 use crate::settings;
@@ -46,14 +46,10 @@ struct PublicationRetry {
 impl Actions<'_> {
     /// Checks up to `DUE_BATCH` due actions against the merge request. A lost race or a busy
     /// lead on one action skips it; any other error ends the round.
-    pub async fn run_due(
-        &self,
-        sources: &dyn ReviewListing,
-        native: &dyn NativeWorkflowProof,
-    ) -> Result<(), Error> {
+    pub async fn run_due(&self, sources: &dyn ReviewListing) -> Result<(), Error> {
         let due = self.core.store().read(move |db| due(db, DUE_BATCH)).await?;
         for work in due {
-            let result = check(self.core, sources, native, work).await;
+            let result = check(self.core, sources, work).await;
             if let Err(error) = result
                 && !matches!(error, Error::StaleRevision | Error::Conflict | Error::Busy)
             {
@@ -139,12 +135,7 @@ pub(crate) fn emit(
 /// Reads the merge request for one due action and records what it shows: a deferral when it
 /// cannot be read or another account is signed in, the retry prompt for a ready lead, or the
 /// check.
-async fn check(
-    core: &Core,
-    sources: &dyn ReviewListing,
-    native: &dyn NativeWorkflowProof,
-    work: ActionWork,
-) -> Result<(), Error> {
+async fn check(core: &Core, sources: &dyn ReviewListing, work: ActionWork) -> Result<(), Error> {
     let source = match sources.workflow_snapshot(work.identity.clone()).await {
         Ok(source) => source,
         Err(_) => return defer(core, work, ActionReason::PublicationEvidenceUnavailable).await,
@@ -165,7 +156,7 @@ async fn check(
         && retry_possible(&work.action, &evidence)
         && incomplete
     {
-        match native.dispatch_readiness(work.target.clone()).await {
+        match readiness::ask(core, &work.target, ReadinessCheck::Dispatch).await {
             Ok(Readiness::Ready(ready)) => {
                 if ready.latest_user_entry_id != work.action.request_entry
                     || ready.latest_user_turn_id != work.action.turn

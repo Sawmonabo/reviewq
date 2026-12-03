@@ -21,7 +21,6 @@ reviewq-git-hosting.workspace = true
 reviewq-issue-trackers.workspace = true
 reviewq-platform.workspace = true
 reviewq-protocol = { path = "../reviewq-protocol" }
-reviewq-providers = { path = "../reviewq-providers" }
 reviewq-store.workspace = true
 reviewq-transport = { path = "../reviewq-transport" }
 reviewq-utils.workspace = true

@@ -28,11 +28,9 @@ use reviewq_core::{Core, Options};
 use reviewq_git_hosting::GIT_HOSTING_PROVIDERS;
 use reviewq_issue_trackers::ISSUE_TRACKER_PROVIDERS;
 use reviewq_platform::{folders, process, wsl};
-use reviewq_providers::{Terminal, TerminalProvider, Workflows};
 use reviewq_store::events::Subscription;
 use reviewq_transport::{
     BrowserDesktop, DrawingRenderer, ServiceEndpoint, ServiceIdentity, StartupState,
-    WorkflowIntegration,
 };
 use reviewq_utils::fs::AbsolutePath;
 use reviewq_utils::hash::sha256;
@@ -180,6 +178,15 @@ pub(crate) async fn serve(profile: PathBuf, options: Serve) -> Result<(), Failur
         git_hosting.clone(),
         issue_trackers.clone(),
     ));
+    let distribution = if options.validation {
+        None
+    } else {
+        options
+            .wsl_distribution
+            .or(settings.wsl_distribution)
+            .filter(|value| !value.is_empty())
+            .or_else(wsl::distribution)
+    };
     let codex_executable = default_executable(
         "codex",
         settings.codex_command.as_deref(),
@@ -205,7 +212,8 @@ pub(crate) async fn serve(profile: PathBuf, options: Serve) -> Result<(), Failur
             Some(Arc::new(
                 codex::Codex::new(executable.clone(), home.clone(), None)?
                     .with_hook_command(hook_command)
-                    .with_trust_record(installed.clone().map(install::codex_trust_record)),
+                    .with_trust_record(installed.clone().map(install::codex_trust_record))
+                    .with_wsl_distribution(distribution.clone()),
             ))
         }
         _ => None,
@@ -223,13 +231,6 @@ pub(crate) async fn serve(profile: PathBuf, options: Serve) -> Result<(), Failur
         .map(claude::Claude::new)
         .transpose()?
         .map(Arc::new);
-    let claude_workflow = claude.as_ref().map(|native| {
-        Arc::new(claude::readiness::ClaudeWorkflow::new(
-            native.clone(),
-            store.clone(),
-        )) as Arc<dyn reviewq_core::sessions::readiness::NativeWorkflowProof>
-    });
-    let workflow = Arc::new(Workflows::new(codex.clone()).with_claude(claude_workflow));
     let sends_allowed = !options.validation && (host.is_some() || claude.is_some());
     let claude_transcripts = claude.clone();
     let claude = claude.map(|native| native as Arc<dyn ClaudeCompanion>);
@@ -241,7 +242,10 @@ pub(crate) async fn serve(profile: PathBuf, options: Serve) -> Result<(), Failur
     let claude_cli = claude_executable
         .clone()
         .zip(claude_home.clone())
-        .map(|(executable, home)| claude::cli::Cli::new(executable, home, claude_home_is_explicit))
+        .map(|(executable, home)| {
+            claude::cli::Cli::new(executable, home, claude_home_is_explicit)
+                .map(|cli| cli.with_wsl_distribution(distribution))
+        })
         .transpose()?
         .map(Arc::new);
     // The registry holds every listed agent, in the list's order, and the same objects as the
@@ -257,6 +261,7 @@ pub(crate) async fn serve(profile: PathBuf, options: Serve) -> Result<(), Failur
             Some(claude) => Arc::new(claude::provider::ClaudeCode::new(
                 claude,
                 claude_cli.clone(),
+                store.clone(),
             )),
             None => Arc::new(claude::provider::ABSENT),
         },
@@ -293,30 +298,6 @@ pub(crate) async fn serve(profile: PathBuf, options: Serve) -> Result<(), Failur
             .get(HostProvider::Codex)?
             .provider,
     );
-    let terminal_provider =
-        |executable: Option<PathBuf>, profile: Option<PathBuf>, profile_is_explicit| {
-            executable
-                .zip(profile)
-                .map(|(executable, profile)| TerminalProvider {
-                    executable,
-                    profile,
-                    profile_is_explicit,
-                })
-        };
-    let distribution = if options.validation {
-        None
-    } else {
-        options
-            .wsl_distribution
-            .or(settings.wsl_distribution)
-            .filter(|value| !value.is_empty())
-            .or_else(wsl::distribution)
-    };
-    let terminal = Arc::new(Terminal::new(
-        terminal_provider(codex_executable, codex_home, true),
-        terminal_provider(claude_executable, claude_home, claude_home_is_explicit),
-        distribution,
-    ));
     let (shutdown, wait) = watch::channel(false);
     let (activate, startup) = watch::channel(StartupState::Verifying);
     let browser_desktop =
@@ -356,7 +337,6 @@ pub(crate) async fn serve(profile: PathBuf, options: Serve) -> Result<(), Failur
             claude,
             claude_sessions: Arc::new(claude::provider::ClaudeSessions),
             codex_sessions: Arc::new(codex::CodexSessions),
-            terminal,
             browser_desktop: browser_desktop.clone(),
             system: Some(Arc::new(system::System::new(
                 &profile,
@@ -364,9 +344,6 @@ pub(crate) async fn serve(profile: PathBuf, options: Serve) -> Result<(), Failur
                 installed.clone(),
                 shutdown.clone(),
             ))),
-            workflow: WorkflowIntegration {
-                proof: workflow.clone(),
-            },
             endpoint: endpoint.clone(),
             core: Core::clone(&store),
             agent_verifier,
@@ -441,7 +418,6 @@ pub(crate) async fn serve(profile: PathBuf, options: Serve) -> Result<(), Failur
         workers.push(tokio::spawn(workflow::run(
             store.clone(),
             source,
-            workflow,
             options.validation,
             wait.clone(),
         )));

@@ -9,13 +9,16 @@ use std::sync::Arc;
 use futures_util::future::BoxFuture;
 use reviewq_core::Error;
 use reviewq_core::providers::agents::provider::{
-    AgentSessions, CallerClaim, CallerLookup, SessionProof,
+    ActiveCall, AgentSessions, CallerClaim, CallerLookup, SessionProof,
 };
 use reviewq_core::reports::runs_called_from;
 use reviewq_core::sessions::identity::{HostProvider, LeadTarget};
 use reviewq_core::sessions::lead_for_run;
+use reviewq_core::sessions::readiness::{Readiness, ReadinessCheck};
 use reviewq_core::sessions::{lead_of_registered_session, runs_with_subagent, subagent_recordings};
-use reviewq_protocol::ids::{AgentSessionId, ResourceId, RunId};
+use reviewq_core::transcripts::TranscriptSession;
+use reviewq_protocol::api::sessions::TerminalHandoff;
+use reviewq_protocol::ids::{AgentSessionId, ResourceId, RunId, TurnId};
 use rusqlite::Connection;
 use serde_json::{Map, Value};
 
@@ -33,8 +36,10 @@ const TURN_ID: &str = "turn_id";
 /// Turn metadata key of the thread that spawned a subagent's thread.
 const PARENT_THREAD_ID: &str = "parent_thread_id";
 
-/// Codex's threads as its tool calls name them. It holds nothing, so tool calls are read whether
-/// or not Codex is set up here, and it proves no thread: Codex itself does.
+/// Codex's threads as its tool calls name them, and the sessions part of a Codex this
+/// installation lacks. It holds nothing, so tool calls are read whether or not Codex is set up
+/// here, and it proves no thread: Codex itself does. Everything else answers as for a Codex
+/// that is not there.
 pub struct CodexSessions;
 
 impl AgentSessions for CodexSessions {
@@ -68,6 +73,41 @@ impl AgentSessions for CodexSessions {
     /// Codex is not set up here, so no thread can be proven.
     fn prove(&self, _: AgentSessionId) -> BoxFuture<'_, Result<SessionProof, Error>> {
         Box::pin(async { Err(Error::Unavailable) })
+    }
+
+    /// Not asked: core holds a lead whose agent is not there before it asks.
+    fn readiness<'a>(
+        &'a self,
+        _: &'a LeadTarget,
+        _: ReadinessCheck,
+    ) -> BoxFuture<'a, Result<Readiness, Error>> {
+        Box::pin(async { Err(Error::Unavailable) })
+    }
+
+    fn ended_and_idle<'a>(
+        &'a self,
+        _: &'a LeadTarget,
+        _: &'a TurnId,
+    ) -> BoxFuture<'a, Result<bool, Error>> {
+        Box::pin(async { Err(Error::Unavailable) })
+    }
+
+    fn verify_active_call<'a>(
+        &'a self,
+        _: &'a LeadTarget,
+        _: Option<&'a TurnId>,
+        _: &'a str,
+    ) -> BoxFuture<'a, Result<ActiveCall, Error>> {
+        Box::pin(async { Err(Error::Unavailable) })
+    }
+
+    /// Codex's program and home folder are to be configured first.
+    fn terminal<'a>(
+        &'a self,
+        _: &'a TranscriptSession,
+        _: bool,
+    ) -> BoxFuture<'a, Result<TerminalHandoff, Error>> {
+        Box::pin(async { Ok(TerminalHandoff::ConfigureProvider) })
     }
 }
 

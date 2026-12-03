@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use reviewq_core::Error;
 use reviewq_core::error::{ProblemKind, ProviderProblem};
 use reviewq_core::providers::agents::registry::AgentRegistration;
+use reviewq_core::sessions::terminal::TerminalProgram;
 use reviewq_utils::fs::AbsolutePath;
 
 pub use self::caller::CodexSessions;
@@ -63,6 +64,8 @@ pub struct Codex {
     turn_lookups: live_transcript::turn_lookup::TurnLookups,
     document: std::sync::Arc<tokio::sync::Mutex<Option<live_transcript::reads::PreparedDocument>>>,
     restore_grace: std::time::Duration,
+    /// The program and home folder as configured, which reopen a thread in a terminal.
+    terminal: TerminalProgram,
 }
 
 impl Codex {
@@ -72,6 +75,12 @@ impl Codex {
         profile: PathBuf,
         turn_settings: Option<(String, String)>,
     ) -> Result<Self, Error> {
+        let terminal = TerminalProgram {
+            executable: executable.clone(),
+            home: profile.clone(),
+            home_is_explicit: true,
+            wsl_distribution: None,
+        };
         let executable = executable.canonicalize().map_err(|_| Error::Unavailable)?;
         if !executable.is_file() {
             return Err(Error::InvalidRequest);
@@ -102,7 +111,14 @@ impl Codex {
             turn_lookups: live_transcript::turn_lookup::TurnLookups::default(),
             document: Default::default(),
             restore_grace: attention::RESTORE_GRACE,
+            terminal,
         })
+    }
+
+    /// Names the WSL distribution a Windows terminal opens a thread in.
+    pub fn with_wsl_distribution(mut self, distribution: Option<String>) -> Self {
+        self.terminal.wsl_distribution = distribution;
+        self
     }
 
     /// Names the command of ReviewQ's own hooks in this profile, which `approve_hooks` may

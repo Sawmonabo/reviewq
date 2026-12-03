@@ -28,9 +28,9 @@ use crate::rows::{parse, stored, text};
 use crate::sessions::MessageBody;
 use crate::sessions::identity::LeadTarget;
 use crate::sessions::readiness::{
-    NativeWorkflowProof, Readiness, ReadinessHold, ReadyWorkflow, SelectedNote,
+    self, Readiness, ReadinessCheck, ReadinessHold, ReadyWorkflow, SelectedNote,
 };
-use crate::settings;
+use crate::{Core, settings};
 
 /// How many due batches one round checks.
 const DUE_BATCH: u16 = 4;
@@ -143,21 +143,14 @@ pub(crate) struct FrozenOriginal {
 }
 
 impl Followups<'_> {
-    /// Lets go of the slots of executing batches whose lead's turn ended, then checks up to
-    /// `DUE_BATCH` due batches against the merge request: each is reserved for its lead or held
-    /// with its reason. A lost race or a busy slot on one batch skips it; any other error ends
-    /// the round.
-    pub async fn run_due(
-        &self,
-        source: &dyn ReviewListing,
-        native: &dyn NativeWorkflowProof,
-    ) -> Result<(), Error> {
+    /// Lets go of the slots of executing batches whose lead's turn ended, as its agent says,
+    /// then checks up to `DUE_BATCH` due batches against the merge request: each is reserved
+    /// for its lead or held with its reason. A lost race or a busy slot on one batch skips it;
+    /// any other error ends the round.
+    pub async fn run_due(&self, source: &dyn ReviewListing) -> Result<(), Error> {
         let store = self.core.store();
         for check in store.read(|db| checks(db)).await? {
-            if native
-                .ended_and_idle(check.lead.clone(), check.turn.clone())
-                .await
-                == Ok(true)
+            if ended_and_idle(self.core, &check).await == Ok(true)
                 && let Err(error) = store.write(move |tx| settle_idle_batch(tx, check)).await
                 && !matches!(error, Error::StaleRevision | Error::Conflict)
             {
@@ -165,7 +158,7 @@ impl Followups<'_> {
             }
         }
         for pending in store.read(move |db| due(db, DUE_BATCH)).await? {
-            match prepare(&pending, source, native).await {
+            match prepare(self.core, &pending, source).await {
                 Ok((checked_head, ready, prompt)) => {
                     let check = PreparedCheck {
                         pending,
@@ -332,9 +325,9 @@ pub(crate) fn emit(
 /// Reads the merge request again and asks the lead's readiness: the checked head, the ready
 /// lead and the prompt, or the reason the batch is held.
 async fn prepare(
+    core: &Core,
     check: &PendingCheck,
     source: &dyn ReviewListing,
-    native: &dyn NativeWorkflowProof,
 ) -> Result<(GitSha, ReadyWorkflow, MessageBody), HoldReason> {
     let source = source
         .workflow_snapshot(check.monitor.identity.clone())
@@ -366,7 +359,7 @@ async fn prepare(
             return Err(HoldReason::SelectedDiscussionUnavailable);
         }
     }
-    let ready = match native.followup_readiness(check.lead.clone()).await {
+    let ready = match readiness::ask(core, &check.lead, ReadinessCheck::Followup).await {
         Ok(Readiness::Ready(ready)) => ready,
         Ok(Readiness::Held(hold)) => return Err(hold.into()),
         Err(_) => return Err(HoldReason::AgentUnavailable),
@@ -421,6 +414,18 @@ async fn prepare(
     append_rule(&mut prompt);
     let prompt = MessageBody::new(&prompt).map_err(|_| HoldReason::PromptTooLarge)?;
     Ok((source.review.head_sha, ready, prompt))
+}
+
+/// Whether the lead's turn `check` waits on ended with its session idle, as the lead's agent
+/// says.
+async fn ended_and_idle(core: &Core, check: &ExecutingCheck) -> Result<bool, Error> {
+    core.providers()?
+        .agents()
+        .get(check.lead.binding().identity().provider())?
+        .provider
+        .sessions()
+        .ended_and_idle(&check.lead, &check.turn)
+        .await
 }
 
 /// Up to `limit` due pending batches its monitor lets work, as many as free slots allow, oldest

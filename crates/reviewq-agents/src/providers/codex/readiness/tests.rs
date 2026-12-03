@@ -16,7 +16,7 @@ use tokio_tungstenite::accept_async;
 use tokio_tungstenite::tungstenite::Message;
 
 use super::{
-    Codex, Error, LeadTarget, NativeWorkflowProof, Readiness, ReadinessHold, ThreadState,
+    Codex, Error, LeadTarget, Readiness, ReadinessCheck, ReadinessHold, ThreadState,
     verify_resumed_followup,
 };
 
@@ -177,10 +177,17 @@ async fn only_followup_can_prepare_and_resume_the_exact_saved_lead() {
     *latest_turn.lock().unwrap() = ("completed", Some(1));
 
     assert!(matches!(
-        codex.dispatch_readiness(lead.clone()).await.unwrap(),
+        codex
+            .lead_readiness(&lead, ReadinessCheck::Dispatch)
+            .await
+            .unwrap(),
         Readiness::Held(ReadinessHold::SessionNotLoaded)
     ));
-    let Readiness::Ready(expected) = codex.followup_readiness(lead.clone()).await.unwrap() else {
+    let Readiness::Ready(expected) = codex
+        .lead_readiness(&lead, ReadinessCheck::Followup)
+        .await
+        .unwrap()
+    else {
         panic!("saved followup is ready without a resume");
     };
     assert_eq!(expected.model, "gpt-test");

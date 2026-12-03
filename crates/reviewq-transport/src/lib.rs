@@ -5,7 +5,6 @@ mod start_door;
 
 pub use entry::{
     BridgeDescriptor, BrowserDesktop, BrowserOffer, ControlRequest, DrawingRenderer,
-    ServiceEndpoint, ServiceIdentity, ServiceRuntime, StartupState, Store, WorkflowIntegration,
-    router,
+    ServiceEndpoint, ServiceIdentity, ServiceRuntime, StartupState, Store, router,
 };
 pub use start_door::start_door;

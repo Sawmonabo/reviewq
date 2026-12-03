@@ -1956,7 +1956,6 @@ dependencies = [
  "reviewq-issue-trackers",
  "reviewq-platform",
  "reviewq-protocol",
- "reviewq-providers",
  "reviewq-store",
  "reviewq-transport",
  "reviewq-utils",
@@ -2024,6 +2023,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "shlex",
  "struson",
  "tempfile",
  "thiserror",
@@ -2097,26 +2097,6 @@ dependencies = [
  "schemars",
  "serde",
  "serde_json",
-]
-
-[[package]]
-name = "reviewq-providers"
-version = "0.1.0"
-dependencies = [
- "futures-util",
- "jiff",
- "reviewq-agents",
- "reviewq-core",
- "reviewq-platform",
- "reviewq-protocol",
- "reviewq-utils",
- "rusqlite",
- "serde",
- "serde_json",
- "sha2",
- "shlex",
- "tokio",
- "uuid",
 ]
 
 [[package]]

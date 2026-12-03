@@ -1,13 +1,10 @@
 use std::path::Path;
 
-use futures_util::future::BoxFuture;
 use reviewq_core::Error;
 use reviewq_core::providers::agents::provider::ActiveCall;
 use reviewq_core::sessions::DispatchGuard;
 use reviewq_core::sessions::identity::LeadTarget;
-use reviewq_core::sessions::readiness::{
-    NativeWorkflowProof, Readiness, ReadinessHold, ReadyWorkflow,
-};
+use reviewq_core::sessions::readiness::{Readiness, ReadinessCheck, ReadinessHold, ReadyWorkflow};
 use reviewq_protocol::ids::{InputId, TurnId};
 use tokio::time::Instant;
 
@@ -19,77 +16,71 @@ use super::transcript::{proof, turns};
 #[cfg(test)]
 mod tests;
 
-impl NativeWorkflowProof for Codex {
-    fn dispatch_readiness(&self, lead: LeadTarget) -> BoxFuture<'_, Result<Readiness, Error>> {
-        Box::pin(async move { self.dispatch_thread_readiness(&lead, false).await })
-    }
-
-    fn followup_readiness(&self, lead: LeadTarget) -> BoxFuture<'_, Result<Readiness, Error>> {
-        Box::pin(async move { self.dispatch_thread_readiness(&lead, true).await })
-    }
-
-    fn ended_and_idle(&self, lead: LeadTarget, turn: TurnId) -> BoxFuture<'_, Result<bool, Error>> {
-        Box::pin(async move {
-            let thread = self.retained_thread(&lead).await?;
-            if !matches!(thread.status, ThreadState::Idle) {
-                return Ok(false);
-            }
-            let Some(exact) = self.original_turn(&thread, &turn).await? else {
-                return Ok(false);
-            };
-            Ok(matches!(
-                exact.status,
-                TurnState::Completed | TurnState::Interrupted | TurnState::Failed
-            ) && matches!(self.retained_thread(&lead).await?.status, ThreadState::Idle))
-        })
-    }
-
-    fn verify_active_call(
-        &self,
-        lead: LeadTarget,
-        turn: Option<TurnId>,
-        call_id: String,
-    ) -> BoxFuture<'_, Result<ActiveCall, Error>> {
-        Box::pin(async move {
-            let (thread, active) = self.active_workflow_turn(&lead, turn.as_ref()).await?;
-            let index = call_position(&active, &call_id).ok_or(Error::NotFound)?;
-            if !matches!(&active.items[index], Item::CommandExecution { status, .. } if status == "inProgress")
-            {
-                return Err(Error::NotFound);
-            }
-            let (generation, position) = workflow_source(&lead, &thread, &call_id, None).await?;
-            if active.items[index + 1..]
-                .iter()
-                .any(|item| matches!(item, Item::UserMessage { .. }))
-            {
-                return Err(Error::Conflict);
-            }
-            Ok(ActiveCall {
-                lead,
-                turn_id: active.id.parse().map_err(|_| Error::Unavailable)?,
-                call_id,
-                source_generation: generation,
-                source_position: position,
-                request_entry_id: request_address(&active, index)?,
-            })
-        })
-    }
-}
-
 impl Codex {
-    async fn dispatch_thread_readiness(
+    /// Whether the lead's thread may be sent a message now, or, for a follow-up, also when
+    /// the daemon has not loaded it and its saved turn proves its settings.
+    pub(super) async fn lead_readiness(
         &self,
         lead: &LeadTarget,
-        followup: bool,
+        check: ReadinessCheck,
     ) -> Result<Readiness, Error> {
         let Ok(thread) = self.verified_thread(lead).await else {
             return Ok(Readiness::Held(ReadinessHold::ProviderUnavailable));
         };
-        if followup {
-            self.followup_thread_readiness(lead, &thread).await
-        } else {
-            self.idle_readiness(lead, &thread).await
+        match check {
+            ReadinessCheck::Followup => self.followup_thread_readiness(lead, &thread).await,
+            ReadinessCheck::Dispatch => self.idle_readiness(lead, &thread).await,
         }
+    }
+
+    /// Whether `turn` ended with the lead's thread idle, read again after the turn.
+    pub(super) async fn turn_ended_and_idle(
+        &self,
+        lead: &LeadTarget,
+        turn: &TurnId,
+    ) -> Result<bool, Error> {
+        let thread = self.retained_thread(lead).await?;
+        if !matches!(thread.status, ThreadState::Idle) {
+            return Ok(false);
+        }
+        let Some(exact) = self.original_turn(&thread, turn).await? else {
+            return Ok(false);
+        };
+        Ok(matches!(
+            exact.status,
+            TurnState::Completed | TurnState::Interrupted | TurnState::Failed
+        ) && matches!(self.retained_thread(lead).await?.status, ThreadState::Idle))
+    }
+
+    /// The `reviewq action` command `call_id` still running in the lead's active turn, in
+    /// `turn` when one is named, with no later user message.
+    pub(super) async fn active_action_call(
+        &self,
+        lead: &LeadTarget,
+        turn: Option<&TurnId>,
+        call_id: &str,
+    ) -> Result<ActiveCall, Error> {
+        let (thread, active) = self.active_workflow_turn(lead, turn).await?;
+        let index = call_position(&active, call_id).ok_or(Error::NotFound)?;
+        if !matches!(&active.items[index], Item::CommandExecution { status, .. } if status == "inProgress")
+        {
+            return Err(Error::NotFound);
+        }
+        let (generation, position) = workflow_source(lead, &thread, call_id, None).await?;
+        if active.items[index + 1..]
+            .iter()
+            .any(|item| matches!(item, Item::UserMessage { .. }))
+        {
+            return Err(Error::Conflict);
+        }
+        Ok(ActiveCall {
+            lead: lead.clone(),
+            turn_id: active.id.parse().map_err(|_| Error::Unavailable)?,
+            call_id: call_id.to_owned(),
+            source_generation: generation,
+            source_position: position,
+            request_entry_id: request_address(&active, index)?,
+        })
     }
 
     async fn followup_thread_readiness(

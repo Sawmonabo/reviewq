@@ -23,9 +23,9 @@ use crate::providers::agents::provider::ActiveCall;
 use crate::providers::git_hosting::MrIdentity;
 use crate::providers::git_hosting::provider::WorkflowSnapshot;
 use crate::sessions::identity::LeadTarget;
-use crate::sessions::readiness::{NativeWorkflowProof, pending_agent_input};
+use crate::sessions::readiness::pending_agent_input;
 use crate::sessions::run_lead;
-use crate::{Error, settings};
+use crate::{Core, Error, settings};
 
 /// Most comments one declaration names.
 const MAX_TARGETS: usize = 50;
@@ -86,7 +86,6 @@ impl Actions<'_> {
     pub async fn declare(
         &self,
         connections: &settings::State,
-        proof: &dyn NativeWorkflowProof,
         request_proof: impl AsyncFnOnce(&LeadTarget) -> Result<(), Error>,
         command: DeclareCommand,
     ) -> Result<Snapshot<PublicationAction>, Error> {
@@ -98,7 +97,7 @@ impl Actions<'_> {
         let lead = self.run_lead(command.session_key).await?;
         request_proof(&lead).await?;
         let call = active_call(
-            proof,
+            self.core,
             lead,
             command.turn_id,
             command.call_id.as_str(),
@@ -144,13 +143,9 @@ impl Actions<'_> {
                         return Err(Error::NotFound);
                     }
                 }
-                let current = proof
-                    .verify_active_call(
-                        call.lead.clone(),
-                        Some(call.turn_id.clone()),
-                        call.call_id.clone(),
-                    )
-                    .await?;
+                let current =
+                    verify_active_call(self.core, &call.lead, Some(&call.turn_id), &call.call_id)
+                        .await?;
                 if current != call {
                     return Err(Error::Conflict);
                 }
@@ -205,15 +200,13 @@ impl Actions<'_> {
 /// not that lead's, or it is in another turn or answers another request entry than the request
 /// names.
 pub(super) async fn active_call(
-    proof: &dyn NativeWorkflowProof,
+    core: &Core,
     lead: LeadTarget,
     turn: Option<TurnId>,
     call_id: &str,
     request_entry: Option<&TranscriptItemId>,
 ) -> Result<ActiveCall, Error> {
-    let call = proof
-        .verify_active_call(lead.clone(), turn.clone(), call_id.to_owned())
-        .await?;
+    let call = verify_active_call(core, &lead, turn.as_ref(), call_id).await?;
     if call.lead != lead
         || call.call_id != call_id
         || turn.as_ref().is_some_and(|turn| turn != &call.turn_id)
@@ -224,6 +217,23 @@ pub(super) async fn active_call(
         return Err(Error::NotFound);
     }
     Ok(call)
+}
+
+/// The tool call `call` still running in `lead`'s session, in `turn` when one is named, as
+/// the lead's agent shows it.
+pub(super) async fn verify_active_call(
+    core: &Core,
+    lead: &LeadTarget,
+    turn: Option<&TurnId>,
+    call: &str,
+) -> Result<ActiveCall, Error> {
+    core.providers()?
+        .agents()
+        .get(lead.binding().identity().provider())?
+        .provider
+        .sessions()
+        .verify_active_call(lead, turn, call)
+        .await
 }
 
 /// Whether the review of `target` is open at `head`.

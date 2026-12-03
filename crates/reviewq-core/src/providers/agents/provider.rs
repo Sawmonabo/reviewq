@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use futures_util::future::BoxFuture;
 use reviewq_protocol::api::reports::CallerRole;
+use reviewq_protocol::api::sessions::TerminalHandoff;
 use reviewq_protocol::ids::{AgentSessionId, DeliveryId, InputId, TurnId};
 use reviewq_protocol::tools::calls::CallerBinding;
 use reviewq_utils::fs::AbsolutePath;
@@ -20,7 +21,7 @@ use crate::providers::agents::identity::{AgentBinding, AgentIdentity};
 use crate::providers::agents::transcript::LiveTranscript;
 use crate::sessions::identity::{HostProvider, LeadTarget};
 use crate::sessions::interrupt::{InterruptClaim, InterruptGuard, InterruptState};
-use crate::sessions::readiness::ReadyWorkflow;
+use crate::sessions::readiness::{Readiness, ReadinessCheck, ReadyWorkflow};
 use crate::sessions::recovery::{Candidate, NativeFailure, RecoveryAuthorization};
 use crate::sessions::{
     DeliveryObservation, DispatchGuard, HostActivity, MessageBody, ObservedAgentQuestion,
@@ -44,7 +45,7 @@ pub trait AgentProvider: Send + Sync {
     /// terminal ask it.
     fn has_program(&self) -> bool;
 
-    /// Who made a tool call.
+    /// Who made a tool call, whether a lead is ready for a message, and the terminal.
     fn sessions(&self) -> &dyn AgentSessions;
 
     /// Models, skills and starting a session. Without the program, the models and skills
@@ -89,7 +90,8 @@ pub trait AgentProvider: Send + Sync {
     }
 }
 
-/// The agent's sessions as tool calls name them.
+/// The agent's sessions: who made a tool call, whether a lead may be sent a message now, and
+/// how a session is reopened in a terminal.
 pub trait AgentSessions: Send + Sync {
     /// Reads who made a tool call from `claim` alone, with no lookup. `Forbidden` when the
     /// claim names no caller or no call, `InvalidRequest` when an ID in it does not parse.
@@ -98,6 +100,38 @@ pub trait AgentSessions: Send + Sync {
     /// Checks that the session `session` exists here and reads its binding, state and
     /// metadata. `Unavailable` when the agent cannot be asked.
     fn prove(&self, session: AgentSessionId) -> BoxFuture<'_, Result<SessionProof>>;
+
+    /// Whether ReviewQ may send `lead` a message now (`Dispatch`) or start a follow-up check
+    /// (`Followup`), with the exact settings of its last turn, without starting a turn.
+    fn readiness<'a>(
+        &'a self,
+        lead: &'a LeadTarget,
+        check: ReadinessCheck,
+    ) -> BoxFuture<'a, Result<Readiness>>;
+
+    /// Whether `turn` ended with the session idle.
+    fn ended_and_idle<'a>(
+        &'a self,
+        lead: &'a LeadTarget,
+        turn: &'a TurnId,
+    ) -> BoxFuture<'a, Result<bool>>;
+
+    /// The tool call `call` still running in the lead's session, in `turn` when one is named.
+    fn verify_active_call<'a>(
+        &'a self,
+        lead: &'a LeadTarget,
+        turn: Option<&'a TurnId>,
+        call: &'a str,
+    ) -> BoxFuture<'a, Result<ActiveCall>>;
+
+    /// The command that reopens `session` in a terminal, opened in one when `open` asks, or
+    /// what the reviewer must do instead. Core has already checked the session and that the
+    /// agent has its program.
+    fn terminal<'a>(
+        &'a self,
+        session: &'a TranscriptSession,
+        open: bool,
+    ) -> BoxFuture<'a, Result<TerminalHandoff>>;
 }
 
 /// The models and skills a launch offers, and starting the session.

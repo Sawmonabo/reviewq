@@ -1,14 +1,19 @@
-//! Claude Code's jobs as `claude agents --json` lists them, and the one way the `claude`
-//! program is started.
+//! Claude Code's jobs as `claude agents --json` lists them, the one way the `claude` program
+//! is started, and how a session is reopened in a terminal.
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
 use reviewq_core::Error;
+use reviewq_core::sessions::terminal::TerminalProgram;
+use reviewq_core::transcripts::TranscriptSession;
+use reviewq_protocol::api::sessions::TerminalHandoff;
 use serde::Deserialize;
 use tokio::io::AsyncReadExt;
 use tokio::process::Command;
+
+use super::descriptor::DESCRIPTOR;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -144,6 +149,42 @@ pub(super) async fn claude_launch_job(
         return Err(Error::Conflict);
     }
     Ok(job)
+}
+
+/// How `session` is reopened in a terminal: a session an interactive job runs is in the
+/// foreground already, a background job's is attached, and any other is resumed.
+pub(super) async fn terminal(
+    program: &TerminalProgram,
+    session: &TranscriptSession,
+    open: bool,
+) -> Result<TerminalHandoff, Error> {
+    let program = match program.resolve(session).await? {
+        Ok(program) => program,
+        Err(refusal) => return Ok(refusal),
+    };
+    let id = session.binding.identity().native_id().as_str();
+    let command = program_command(
+        &program.executable,
+        program.config_dir.as_deref(),
+        program.cwd,
+    );
+    let (operation, argument) = match claude_job(command, program.cwd, id).await? {
+        Some(Job {
+            kind: JobKind::Interactive,
+            pid: Some(_),
+            ..
+        }) => return Ok(TerminalHandoff::ForegroundClaude),
+        Some(Job {
+            kind: JobKind::Background,
+            id: Some(job),
+            pid: Some(_),
+            ..
+        }) => ("attach", job),
+        _ => ("--resume", id.to_owned()),
+    };
+    program
+        .hand_off(DESCRIPTOR.home.variable, operation, &argument, open)
+        .await
 }
 
 async fn jobs(mut command: Command, cwd: &Path) -> Result<Vec<Job>, Error> {

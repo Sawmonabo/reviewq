@@ -9,9 +9,7 @@ use rusqlite::{Connection, params};
 use uuid::Uuid;
 
 use super::{IN_SCOPE, emit, preferences};
-use crate::Error;
 use crate::followups::adopt_resumed_turn;
-use crate::providers::agents::provider::LostSessionRecovery;
 use crate::providers::git_hosting::MrIdentity;
 use crate::providers::git_hosting::provider::ReviewListing;
 use crate::reports::reminder::{append_rule, private_work};
@@ -19,12 +17,12 @@ use crate::rows::parse;
 use crate::sessions::identity::LeadTarget;
 use crate::sessions::readiness::admit_automatic_message;
 use crate::sessions::readiness::{
-    MessageAdmission, ReadinessBinding, ReadinessRequirements, Requirement,
+    MessageAdmission, ReadinessBinding, ReadinessRequirements, ReadyWorkflow, Requirement,
 };
 use crate::sessions::recovery::RecoveryStore;
-use crate::sessions::recovery::{PreparedRecovery, RecoveryAuthorization, RecoveryKind};
+use crate::sessions::recovery::{Candidate, PreparedRecovery, RecoveryAuthorization, RecoveryKind};
 use crate::sessions::{DeliveryClaim, DeliveryOutcome, DeliveryWork, MessageBody, MessagePurpose};
-use crate::settings;
+use crate::{Core, Error, settings};
 use reviewq_protocol::api::queue::MergeRequestState;
 use reviewq_protocol::ids::numbers::Revision;
 
@@ -264,9 +262,8 @@ pub(in crate::sessions) fn advance(
 }
 
 pub async fn run_due_recoveries(
-    store: &dyn RecoveryStore,
+    store: &Core,
     source: &dyn ReviewListing,
-    native: &dyn LostSessionRecovery,
     active_settings: Revision,
 ) -> Result<(), crate::Error> {
     for candidate in store.due_recovery().await? {
@@ -286,7 +283,7 @@ pub async fn run_due_recoveries(
                     .defer_recovery(candidate, "recovery_source_changed", true)
                     .await
             }
-            Ok(live) => match native.prepare_recovery(&candidate).await {
+            Ok(live) => match prepare_recovery(store, &candidate).await {
                 Ok((authorization, ready)) => {
                     let reserved = store
                         .reserve_recovery(PreparedRecovery {
@@ -333,4 +330,20 @@ pub async fn run_due_recoveries(
         }
     }
     Ok(())
+}
+
+/// The resumption of `candidate` by its lead's agent; `Unavailable` when the agent does not
+/// resume a lost session.
+async fn prepare_recovery(
+    core: &Core,
+    candidate: &Candidate,
+) -> Result<(RecoveryAuthorization, ReadyWorkflow), Error> {
+    core.providers()?
+        .agents()
+        .get(candidate.lead.binding().identity().provider())?
+        .provider
+        .recovery()
+        .ok_or(Error::Unavailable)?
+        .prepare_recovery(candidate)
+        .await
 }

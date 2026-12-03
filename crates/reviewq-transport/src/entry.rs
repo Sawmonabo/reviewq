@@ -17,8 +17,7 @@ use reviewq_core::providers::agents::services::{
     Polling, Presence, QuestionCallbacks, SessionCallbacks,
 };
 use reviewq_core::providers::agents::transcript::LiveTranscript;
-use reviewq_core::sessions::readiness::NativeWorkflowProof;
-use reviewq_core::sessions::{ClaudeCompanion, NativeHost, NativeTerminal};
+use reviewq_core::sessions::{ClaudeCompanion, NativeHost};
 use reviewq_core::system::SystemControl;
 use reviewq_core::transcripts::file::FileTranscripts;
 use reviewq_core::{Core, Error};
@@ -66,11 +65,6 @@ use reviewq_protocol::ids::numbers::Revision;
 pub trait Store: EventLog + SessionCallbacks + Presence + Polling + QuestionCallbacks {}
 impl<S: EventLog + SessionCallbacks + Presence + Polling + QuestionCallbacks> Store for S {}
 
-/// Native proof for the workflow routes.
-pub struct WorkflowIntegration {
-    pub proof: Arc<dyn NativeWorkflowProof>,
-}
-
 pub(super) struct Entry {
     store: Arc<dyn Store>,
     /// The running core: it seals and opens page cursors.
@@ -88,9 +82,7 @@ pub(super) struct Entry {
     codex_sessions: Arc<dyn AgentSessions>,
     /// The transcript reads: the agent's file, the live transcript and the change watchers.
     transcripts: reviewq_core::transcripts::State,
-    workflow: WorkflowIntegration,
     drawings: diagrams::Cache,
-    terminal: Arc<dyn NativeTerminal>,
     browser_desktop: Option<BrowserDesktop>,
     system: Option<Arc<dyn SystemControl>>,
     stopped_page: std::path::PathBuf,
@@ -150,9 +142,7 @@ pub struct ServiceRuntime<'a> {
     pub claude: Option<Arc<dyn ClaudeCompanion>>,
     pub claude_sessions: Arc<dyn AgentSessions>,
     pub codex_sessions: Arc<dyn AgentSessions>,
-    pub workflow: WorkflowIntegration,
     pub drawing_renderer: Option<Arc<dyn DrawingRenderer>>,
-    pub terminal: Arc<dyn NativeTerminal>,
     pub browser_desktop: Option<BrowserDesktop>,
     pub system: Option<Arc<dyn SystemControl>>,
     pub commits: watch::Receiver<u64>,
@@ -186,9 +176,7 @@ pub fn router(
         claude_sessions: runtime.claude_sessions,
         codex_sessions: runtime.codex_sessions,
         transcripts,
-        workflow: runtime.workflow,
         drawings: diagrams::Cache::new(runtime.drawing_renderer, runtime.shutdown.clone()),
-        terminal: runtime.terminal,
         browser_desktop: runtime.browser_desktop,
         system: runtime.system,
         stopped_page: runtime.web.join("stopped.html"),

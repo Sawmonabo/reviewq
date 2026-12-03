@@ -40,7 +40,6 @@ pub(in crate::entry::features) async fn declare(
         .actions()
         .declare(
             &entry.source,
-            entry.workflow.proof.as_ref(),
             async |lead: &LeadTarget| from_plugin(&entry, &headers, lead).await,
             command,
         )
@@ -60,7 +59,6 @@ pub(in crate::entry::features) async fn reconcile(
         .actions()
         .reconcile(
             &entry.source,
-            entry.workflow.proof.as_ref(),
             async |lead: &LeadTarget| from_plugin(&entry, &headers, lead).await,
             command,
         )

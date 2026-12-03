@@ -62,6 +62,8 @@ mod tests {
     use reviewq_core::providers::agents::provider::AgentProvider;
     use reviewq_core::providers::agents::registry::AgentRegistry;
     use reviewq_core::sessions::identity::HostProvider;
+    use reviewq_core::{Core, Options};
+    use reviewq_utils::fs::AbsolutePath;
 
     use super::claude::Claude;
     use super::claude::cli::Cli;
@@ -75,6 +77,16 @@ mod tests {
     #[tokio::test]
     async fn the_registry_reads_delivery_and_recovery_from_the_parts_each_agent_fills() {
         let folder = tempfile::tempdir().unwrap();
+        fs::set_permissions(folder.path(), Permissions::from_mode(0o700)).unwrap();
+        let presence = Arc::new(
+            Core::open(Options {
+                database: AbsolutePath::from_canonical(folder.path().join("reviewq.sqlite3"))
+                    .unwrap(),
+                cursor_key: [0; 32],
+            })
+            .await
+            .unwrap(),
+        );
         let program = folder.path().join("program");
         fs::write(&program, b"").unwrap();
         let [codex_home, claude_home] = ["codex", "claude"].map(|name| {
@@ -89,8 +101,9 @@ mod tests {
         let claude: Arc<dyn AgentProvider> = Arc::new(ClaudeCode::new(
             transcripts.clone(),
             Some(Arc::new(Cli::new(program, claude_home, false).unwrap())),
+            presence.clone(),
         ));
-        let home_only = ClaudeCode::new(transcripts, None);
+        let home_only = ClaudeCode::new(transcripts, None, presence);
         let present = AgentRegistry::new(vec![codex, claude]).unwrap();
         let absent = AgentRegistry::new(vec![
             Arc::new(codex::provider::ABSENT),
