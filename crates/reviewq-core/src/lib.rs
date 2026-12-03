@@ -1,7 +1,7 @@
 //! Shared ReviewQ use-case contracts for service adapters, and `Core`, the one value that opens
 //! the store with every feature's tables and holds the features' memory between calls.
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use reviewq_protocol::tools::deadlines::LONG;
 use reviewq_store::events::{Subscription, Topic};
@@ -61,6 +61,7 @@ impl Core {
         let reports = reports::State::new(store.cache(DISPLAY_CACHE));
         Ok(Self(Arc::new(Inner {
             store,
+            providers: OnceLock::new(),
             cursor_key: options.cursor_key,
             sessions,
             reports,
@@ -84,8 +85,22 @@ impl Core {
         Store::hold_stopped(database, &schemas(None))
     }
 
+    /// Holds the built providers. Called once at start-up, before any route or job starts; a
+    /// second call is `Internal`.
+    pub fn install_providers(&self, registries: providers::Registries) -> Result<(), Error> {
+        self.0
+            .providers
+            .set(registries)
+            .map_err(|_| Error::Internal)
+    }
+
     pub fn store(&self) -> &Store {
         &self.0.store
+    }
+
+    /// The built providers; `Unavailable` before start-up installed them.
+    pub fn providers(&self) -> Result<&providers::Registries, Error> {
+        self.0.providers.get().ok_or(Error::Unavailable)
     }
 
     pub fn markdown(&self) -> markdown::Markdown<'_> {
@@ -106,6 +121,8 @@ impl Core {
 /// The store and the memory features keep between calls.
 struct Inner {
     store: Store,
+    /// The agent, Git hosting and issue tracker registries, set once at start-up.
+    providers: OnceLock<providers::Registries>,
     /// Seals page cursors.
     cursor_key: [u8; 32],
     /// The presence watch behind `reviewq_presence_live` and `reviewq_presence_gone`.

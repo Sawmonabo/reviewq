@@ -9,11 +9,13 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use data_encoding::HEXLOWER;
 use reviewq_agents::providers::{
-    chosen_home, claude, codex, default_executable, transcript_format,
+    AGENT_PROVIDERS, chosen_home, claude, codex, default_executable, transcript_format,
 };
 use reviewq_core::actor::Actor;
 use reviewq_core::launch::{NativeLauncher, NativeLaunchers, NativeModels};
-use reviewq_core::providers::agents::provider::{AgentInterrupts, AgentLauncher};
+use reviewq_core::providers::Registries;
+use reviewq_core::providers::agents::provider::{AgentInterrupts, AgentLauncher, AgentProvider};
+use reviewq_core::providers::agents::registry::AgentRegistry;
 use reviewq_core::providers::git_hosting::registry::GitHostingRegistry;
 use reviewq_core::providers::git_hosting::services::GitHostingServices;
 use reviewq_core::providers::http::HttpClient;
@@ -176,8 +178,8 @@ pub(crate) async fn serve(profile: PathBuf, options: Serve) -> Result<(), Failur
     )?;
     let source = Arc::new(reviewq_core::settings::State::new(
         Core::clone(&store),
-        git_hosting,
-        issue_trackers,
+        git_hosting.clone(),
+        issue_trackers.clone(),
     ));
     let codex_executable = default_executable(
         "codex",
@@ -230,6 +232,7 @@ pub(crate) async fn serve(profile: PathBuf, options: Serve) -> Result<(), Failur
     });
     let workflow = Arc::new(Workflows::new(codex.clone()).with_claude(claude_workflow));
     let sends_allowed = !options.validation && (host.is_some() || claude.is_some());
+    let claude_transcripts = claude.clone();
     let claude = claude.map(|native| native as Arc<dyn ClaudeCompanion>);
     let claude_executable = default_executable(
         "claude",
@@ -257,10 +260,37 @@ pub(crate) async fn serve(profile: PathBuf, options: Serve) -> Result<(), Failur
     let claude_interrupt = claude_cli
         .clone()
         .map(|cli| cli as Arc<dyn AgentInterrupts>);
+    // The registry holds the same agents as the holders above, in the list's order. Codex is
+    // in it with its program and home folder; Claude Code with its home folder, and without
+    // its program it has no launcher and no interrupt.
+    let built: Vec<Arc<dyn AgentProvider>> = [
+        codex.clone().map(|host| host as Arc<dyn AgentProvider>),
+        claude_transcripts.map(|claude| {
+            Arc::new(claude::provider::ClaudeCode::new(
+                claude,
+                claude_cli.clone(),
+            )) as Arc<dyn AgentProvider>
+        }),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let agents = AgentRegistry::new(
+        AGENT_PROVIDERS
+            .iter()
+            .filter_map(|registration| {
+                built
+                    .iter()
+                    .find(|agent| agent.descriptor().id == registration.descriptor.id)
+                    .cloned()
+            })
+            .collect(),
+    )?;
     let launchers = NativeLaunchers {
         codex: codex.map(|host| host as Arc<dyn NativeLauncher>),
         claude: claude_cli.map(|host| host as Arc<dyn NativeLauncher>),
     };
+    store.install_providers(Registries::new(agents, git_hosting, issue_trackers)?)?;
     let terminal_provider =
         |executable: Option<PathBuf>, profile: Option<PathBuf>, profile_is_explicit| {
             executable

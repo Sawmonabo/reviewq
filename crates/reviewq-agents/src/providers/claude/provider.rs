@@ -1,14 +1,16 @@
-//! What Claude Code proves of its sessions and who made its tool calls: the plugin proves the
-//! linked session and names the calling subagent, and the session ties the call to the Claude
-//! run it leads.
+//! Claude Code as core asks for an agent, what it proves of its sessions and who made its tool
+//! calls: the plugin proves the linked session and names the calling subagent, and the session
+//! ties the call to the Claude run it leads.
 
 use std::sync::Arc;
 
 use futures_util::future::BoxFuture;
 use reviewq_core::Error;
+use reviewq_core::providers::agents::descriptor::AgentDescriptor;
 use reviewq_core::providers::agents::identity::{AgentBinding, AgentIdentity};
 use reviewq_core::providers::agents::provider::{
-    AgentSessions, CallerClaim, CallerLookup, PolledSend, SessionProof, TranscriptAnchor,
+    AgentInterrupts, AgentLauncher, AgentProvider, AgentQuestions, AgentSessions, CallerClaim,
+    CallerLookup, PolledSend, SessionProof, TranscriptAnchor,
 };
 use reviewq_core::sessions::identity::{HostProvider, LeadTarget};
 use reviewq_core::sessions::{
@@ -21,9 +23,52 @@ use reviewq_protocol::ids::{AgentSessionId, InputId, ReportHash, SessionKey};
 use reviewq_utils::fs::AbsolutePath;
 use rusqlite::Connection;
 
+use super::cli::Cli;
+use super::descriptor::DESCRIPTOR;
 use super::transcript::locate::{claude_lead_source, inspect_claude_lead, verified_claude_child};
 use super::transcript::prompt::{claude_anchor, claude_confirm_prompt};
 use super::{Claude, validate_id};
+
+/// Claude Code as one agent: the transcript side answers the questions and hands messages
+/// over, and the program launches and stops jobs. With a home folder but no program, links
+/// and the plugin still work and there is no launcher and no interrupt. Each part is the
+/// object start-up already built and shares with its other holders.
+pub struct ClaudeCode {
+    claude: Arc<Claude>,
+    cli: Option<Arc<Cli>>,
+}
+
+impl ClaudeCode {
+    pub fn new(claude: Arc<Claude>, cli: Option<Arc<Cli>>) -> Self {
+        Self { claude, cli }
+    }
+}
+
+impl AgentProvider for ClaudeCode {
+    fn descriptor(&self) -> &'static AgentDescriptor {
+        &DESCRIPTOR
+    }
+
+    fn sessions(&self) -> &dyn AgentSessions {
+        &ClaudeSessions
+    }
+
+    fn launcher(&self) -> Option<&dyn AgentLauncher> {
+        self.cli.as_deref().map(|cli| cli as &dyn AgentLauncher)
+    }
+
+    fn questions(&self) -> &dyn AgentQuestions {
+        self.claude.as_ref()
+    }
+
+    fn interrupts(&self) -> Option<&dyn AgentInterrupts> {
+        self.cli.as_deref().map(|cli| cli as &dyn AgentInterrupts)
+    }
+
+    fn polled_send(&self) -> Option<&dyn PolledSend> {
+        Some(self.claude.as_ref())
+    }
+}
 
 /// Claude Code's sessions as its tool calls name them. It holds nothing, so tool calls are read
 /// whether or not Claude Code is set up here.

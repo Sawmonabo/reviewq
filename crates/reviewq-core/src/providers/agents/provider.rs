@@ -35,14 +35,15 @@ pub trait AgentProvider: Send + Sync {
     /// Who made a tool call.
     fn sessions(&self) -> &dyn AgentSessions;
 
-    /// Models, skills and starting a session.
-    fn launcher(&self) -> &dyn AgentLauncher;
+    /// Models, skills and starting a session. `None` while the agent's program is not there:
+    /// core refuses the launch form and the launch before anything is saved.
+    fn launcher(&self) -> Option<&dyn AgentLauncher>;
 
     /// The questions a session asks.
     fn questions(&self) -> &dyn AgentQuestions;
 
-    /// Stopping a session's turn.
-    fn interrupts(&self) -> &dyn AgentInterrupts;
+    /// Stopping a session's turn. `None` while the agent's program is not there.
+    fn interrupts(&self) -> Option<&dyn AgentInterrupts>;
 
     /// Sending a message now, for an agent ReviewQ sends to directly.
     fn direct_send(&self) -> Option<&dyn DirectSend> {

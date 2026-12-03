@@ -32,16 +32,16 @@ impl AgentProvider for Codex {
         &CodexSessions
     }
 
-    fn launcher(&self) -> &dyn AgentLauncher {
-        self
+    fn launcher(&self) -> Option<&dyn AgentLauncher> {
+        Some(self)
     }
 
     fn questions(&self) -> &dyn AgentQuestions {
         self
     }
 
-    fn interrupts(&self) -> &dyn AgentInterrupts {
-        self
+    fn interrupts(&self) -> Option<&dyn AgentInterrupts> {
+        Some(self)
     }
 
     fn direct_send(&self) -> Option<&dyn DirectSend> {

@@ -50,3 +50,49 @@ pub fn default_executable(
     let executable = home.join(".local/bin").join(name);
     executable.is_file().then_some(executable)
 }
+
+#[cfg(test)]
+mod tests {
+    use std::fs::{self, Permissions};
+    use std::os::unix::fs::PermissionsExt;
+    use std::sync::Arc;
+
+    use reviewq_core::providers::agents::capabilities::Delivery;
+    use reviewq_core::providers::agents::provider::AgentProvider;
+    use reviewq_core::providers::agents::registry::AgentRegistry;
+    use reviewq_core::sessions::identity::HostProvider;
+
+    use super::claude::Claude;
+    use super::claude::cli::Cli;
+    use super::claude::provider::ClaudeCode;
+    use super::codex::Codex;
+
+    /// No agent declares how a message reaches it or whether it resumes a lost session: the
+    /// registry reads both from the parts each agent fills. Nothing here runs either program.
+    #[tokio::test]
+    async fn the_registry_reads_delivery_and_recovery_from_the_parts_each_agent_fills() {
+        let folder = tempfile::tempdir().unwrap();
+        let program = folder.path().join("program");
+        fs::write(&program, b"").unwrap();
+        let [codex_home, claude_home] = ["codex", "claude"].map(|name| {
+            let home = folder.path().join(name);
+            fs::create_dir(&home).unwrap();
+            fs::set_permissions(&home, Permissions::from_mode(0o700)).unwrap();
+            home
+        });
+        let codex: Arc<dyn AgentProvider> =
+            Arc::new(Codex::new(program.clone(), codex_home, None).unwrap());
+        let claude: Arc<dyn AgentProvider> = Arc::new(ClaudeCode::new(
+            Arc::new(Claude::new(claude_home.clone()).unwrap()),
+            Some(Arc::new(Cli::new(program, claude_home, false).unwrap())),
+        ));
+        let registry = AgentRegistry::new(vec![codex, claude]).unwrap();
+
+        let codex = registry.get(HostProvider::Codex).unwrap();
+        assert_eq!(codex.delivery, Delivery::Direct);
+        assert!(codex.recovers_lost_session);
+        let claude = registry.get(HostProvider::Claude).unwrap();
+        assert_eq!(claude.delivery, Delivery::Polling);
+        assert!(!claude.recovers_lost_session);
+    }
+}
