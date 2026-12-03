@@ -13,8 +13,8 @@ use reviewq_protocol::ids::provider::MergeRequestIid;
 use reviewq_utils::text::with_full_stop;
 use rusqlite::{Connection, OptionalExtension, params};
 
-use crate::access::GITLAB;
 use crate::error::ProblemKind;
+use crate::providers::ProviderTexts;
 use crate::providers::git_hosting::provider::{
     HistoryCandidate, ProjectHistoryPage, ProjectHistoryRow, ReviewListing,
 };
@@ -178,6 +178,14 @@ impl ProjectHistoryStore for Core {
     }
 }
 
+/// The merge request list a scan reads, with its Git hosting provider's sentences for a scan
+/// that stops short.
+#[derive(Clone, Copy)]
+pub(super) struct HistorySource<'a> {
+    pub(super) listing: &'a dyn ReviewListing,
+    pub(super) texts: &'static ProviderTexts,
+}
+
 /// What a read of a project's changes found of the watched tickets: the open merge requests
 /// that name one of them, as each was read last.
 struct Changes<'a> {
@@ -292,7 +300,7 @@ pub(super) async fn open_matches(
 /// there is written to the service log.
 pub(super) async fn closed_matches(
     store: &(impl ProjectHistoryStore + ?Sized),
-    source: &dyn ReviewListing,
+    source: HistorySource<'_>,
     project: &ConfiguredProject,
     keys: Vec<TicketKey>,
     settings: Revision,
@@ -342,6 +350,7 @@ pub(super) async fn closed_matches(
         .collect();
     found.extend(
         source
+            .listing
             .verify_history_candidates(project.clone(), candidates)
             .await?,
     );
@@ -376,7 +385,10 @@ pub(super) async fn closed_matches(
 /// where a scan cut short there goes on.
 pub(super) async fn catch_up(
     store: &(impl ProjectHistoryStore + ?Sized),
-    source: &dyn ReviewListing,
+    HistorySource {
+        listing: source,
+        texts,
+    }: HistorySource<'_>,
     project: &ConfiguredProject,
     settings: Option<Revision>,
     keys: &[TicketKey],
@@ -436,7 +448,7 @@ pub(super) async fn catch_up(
         }
     }
     Err(Error::Provider(
-        GITLAB.problem(ProblemKind::Unfinished, None),
+        texts.problem(ProblemKind::Unfinished, None),
     ))
 }
 

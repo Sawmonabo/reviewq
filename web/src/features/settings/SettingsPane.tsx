@@ -257,7 +257,6 @@ function SettingsEditor({
                 key={`repositories:${snapshot.settingsRevision}:${credentialEpoch[hostingKey] ?? 0}`}
                 boards={draft.boards}
                 repositories={draft.repositories}
-                gitHostingDraft={draft.gitlab}
                 browsing={catalog === "repositories" && active === "repositories"}
                 onDismissCatalog={editor.dismissCatalog}
                 connection={scoped(hostingKey)}

@@ -11,12 +11,15 @@ use reviewq_protocol::api::queue::MergeRequestState;
 use reviewq_protocol::ids::{ReviewId, SessionKey, TicketKey};
 use tokio::time::timeout;
 
-use crate::access::GITLAB;
 use crate::actor::Actor;
 use crate::error::ProblemKind;
+use crate::providers::ProviderTexts;
 use crate::providers::git_hosting::provider::{HistoryCandidate, ReviewListing, ReviewTarget};
 use crate::providers::git_hosting::reviews::{ConfiguredProject, ReviewSource};
-use crate::queue::history::{HISTORY_PAGES, ProjectHistoryStore, catch_up, open_matches};
+use crate::queue::history::{
+    HISTORY_PAGES, HistorySource, ProjectHistoryStore, catch_up, open_matches,
+};
+use crate::settings::git_hosting;
 use crate::{Core, Error};
 
 /// As many matches as an ambiguous answer lists, and as many closed merge requests as one
@@ -102,7 +105,10 @@ pub async fn resolve_review(
     target: String,
 ) -> Result<ReviewResolution, Error> {
     match source.named(&target)? {
-        ReviewTarget::Ticket(key) => resolve_ticket(core, source, projects, key).await,
+        ReviewTarget::Ticket(key) => {
+            let texts = git_hosting(core)?.descriptor().texts;
+            resolve_ticket(core, source, texts, projects, key).await
+        }
         ReviewTarget::MergeRequest(address) => {
             let review = match core.queue().known_review(address.clone()).await? {
                 Some(review) => review,
@@ -133,21 +139,24 @@ pub fn session(
 
 /// The ticket's one open merge request in `projects`, or its one closed or merged one when
 /// none is open. Several matches come back as their URLs, most recently updated first.
+/// `texts` are the Git hosting provider's sentences.
 async fn resolve_ticket(
     store: &(impl ProjectHistoryStore + ?Sized),
     source: &dyn ReviewListing,
+    texts: &'static ProviderTexts,
     projects: Vec<ConfiguredProject>,
     key: TicketKey,
 ) -> Result<ReviewResolution, Error> {
     let saved = AtomicBool::new(false);
-    let mut found = match timeout(LOOKUP_TIME, find(store, source, projects, &key, &saved)).await {
-        Ok(found) => found.map_err(retryable)?,
+    let lookup = find(store, source, texts, projects, &key, &saved);
+    let mut found = match timeout(LOOKUP_TIME, lookup).await {
+        Ok(found) => found.map_err(|error| retryable(texts, error))?,
         Err(_) if saved.load(Ordering::Relaxed) => {
             return Err(Error::Provider(
-                GITLAB.problem(ProblemKind::Unfinished, None),
+                texts.problem(ProblemKind::Unfinished, None),
             ));
         }
-        Err(_) => return Err(Error::Provider(GITLAB.problem(ProblemKind::TooSlow, None))),
+        Err(_) => return Err(Error::Provider(texts.problem(ProblemKind::TooSlow, None))),
     };
     // IIDs order the merge requests of one project only, so the answer orders by last update.
     found.sort_by_key(|review| Reverse(review.updated_at_ms));
@@ -177,6 +186,7 @@ async fn resolve_ticket(
 async fn find(
     store: &(impl ProjectHistoryStore + ?Sized),
     source: &dyn ReviewListing,
+    texts: &'static ProviderTexts,
     projects: Vec<ConfiguredProject>,
     key: &TicketKey,
     saved: &AtomicBool,
@@ -200,7 +210,7 @@ async fn find(
     }
     let passes: Vec<_> = projects
         .iter()
-        .map(|project| stored_matches(store, source, project, key, saved))
+        .map(|project| stored_matches(store, source, texts, project, key, saved))
         .collect();
     let mut passes = stream::iter(passes).buffered(AT_ONCE).enumerate();
     let mut found = Vec::new();
@@ -245,13 +255,17 @@ async fn find(
 async fn stored_matches(
     store: &(impl ProjectHistoryStore + ?Sized),
     source: &dyn ReviewListing,
+    texts: &'static ProviderTexts,
     project: &ConfiguredProject,
     key: &TicketKey,
     saved: &AtomicBool,
 ) -> Result<(Vec<ReviewSource>, Vec<HistoryCandidate>), Error> {
     let caught = catch_up(
         store,
-        source,
+        HistorySource {
+            listing: source,
+            texts,
+        },
         project,
         None,
         slice::from_ref(key),
@@ -263,7 +277,7 @@ async fn stored_matches(
         .project_history_candidates(project.clone(), vec![key.clone()])
         .await?
         // Cleared since this lookup brought it up to date; asking again rebuilds it.
-        .ok_or_else(|| Error::Provider(GITLAB.problem(ProblemKind::Unfinished, None)))?
+        .ok_or_else(|| Error::Provider(texts.problem(ProblemKind::Unfinished, None)))?
         .into_iter()
         .filter(|candidate| {
             caught
@@ -280,9 +294,9 @@ async fn stored_matches(
 /// GitLab's list can move while a lookup reads it, and the stored history can be cleared while
 /// a lookup saves to it. Asking again answers, so the lookup reports that it has not finished
 /// rather than a conflict with the caller.
-fn retryable(error: Error) -> Error {
+fn retryable(texts: &'static ProviderTexts, error: Error) -> Error {
     match error {
-        Error::Conflict => Error::Provider(GITLAB.problem(ProblemKind::Unfinished, None)),
+        Error::Conflict => Error::Provider(texts.problem(ProblemKind::Unfinished, None)),
         error => error,
     }
 }

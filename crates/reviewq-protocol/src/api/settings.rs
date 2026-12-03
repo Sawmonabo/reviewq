@@ -1,5 +1,7 @@
 //! Settings request and sanitized response fields. Tokens are request-only.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 use crate::ids::ProviderId;
@@ -9,44 +11,22 @@ use crate::ids::{PageCursor, ResourceId};
 use crate::labelled;
 use crate::reply::Success;
 
-#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
-#[derive(schemars::JsonSchema)]
-pub enum Provider {
-    Gitlab,
-    Jira,
-}
+labelled!(
+    /// The kind of service a connection reaches; settings keep one connection of each.
+    ConnectionKind {
+        GitHosting => "git_hosting",
+        IssueTracker => "issue_tracker",
+    }
+);
 
-#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
-#[derive(schemars::JsonSchema)]
-pub enum TokenType {
-    Scoped,
-    Unscoped,
-}
-
+/// A drafted connection: its provider, and the value of each field the provider declares, by
+/// the field's key, without the secret field.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 #[derive(schemars::JsonSchema)]
-pub struct GitlabDraft {
-    pub origin: String,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-#[derive(schemars::JsonSchema)]
-pub struct JiraDraft {
-    pub site: String,
-    pub email: String,
-    pub token_type: TokenType,
-}
-
-#[derive(Deserialize)]
-#[serde(untagged)]
-#[derive(schemars::JsonSchema)]
-pub enum ConnectionDraft {
-    Gitlab(GitlabDraft),
-    Jira(JiraDraft),
+pub struct ConnectionDraft {
+    pub provider: ProviderId,
+    pub values: BTreeMap<String, String>,
 }
 
 #[derive(Deserialize)]
@@ -65,8 +45,8 @@ pub enum TokenInput {
 #[derive(schemars::JsonSchema)]
 pub struct TestConnection {
     pub expected_revision: Revision,
-    pub provider: Provider,
-    pub connection: ConnectionDraft,
+    pub provider: ProviderId,
+    pub values: BTreeMap<String, String>,
     pub token: TokenInput,
 }
 
@@ -96,8 +76,8 @@ labelled!(
 #[derive(schemars::JsonSchema)]
 pub struct CatalogRequest {
     pub expected_revision: Revision,
-    pub provider: Provider,
-    pub connection: ConnectionDraft,
+    pub provider: ProviderId,
+    pub values: BTreeMap<String, String>,
     pub token: TokenInput,
     pub kind: CatalogKind,
     pub q: Option<String>,
@@ -113,11 +93,11 @@ pub struct CatalogRequest {
 #[derive(schemars::JsonSchema)]
 pub struct CheckoutSkillsRequest {
     pub expected_revision: Revision,
-    pub gitlab: GitlabDraft,
+    pub connection: ConnectionDraft,
     pub token: TokenInput,
     pub project_id: ProjectId,
     pub checkout: String,
-    pub provider: ProviderId,
+    pub agent: ProviderId,
 }
 
 #[derive(Serialize)]
@@ -138,7 +118,7 @@ pub type CheckoutSkillsResponse = Success<CheckoutSkills>;
 #[derive(schemars::JsonSchema)]
 pub struct Disconnect {
     pub expected_revision: Revision,
-    pub provider: Provider,
+    pub provider: ProviderId,
 }
 
 #[derive(Deserialize)]
@@ -147,26 +127,19 @@ pub struct Disconnect {
 pub struct SaveSettings {
     pub expected_revision: Revision,
     pub draft: SettingsDraft,
-    pub tokens: TokenChanges,
+    /// Each drafted connection's token, by its provider.
+    pub tokens: BTreeMap<ProviderId, TokenInput>,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[derive(schemars::JsonSchema)]
 pub struct SettingsDraft {
-    pub gitlab: GitlabDraft,
-    pub jira: JiraDraft,
+    /// One connection of each kind.
+    pub connections: Vec<ConnectionDraft>,
     pub boards: Vec<BoardScope>,
     pub repositories: Vec<RepositoryBinding>,
     pub additional_reviewer_ids: Vec<ResourceId>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-#[derive(schemars::JsonSchema)]
-pub struct TokenChanges {
-    pub gitlab: TokenInput,
-    pub jira: TokenInput,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -181,7 +154,7 @@ pub struct BoardScope {
     pub enabled: bool,
     pub project_ids: Vec<ProjectId>,
     pub review_status_ids: Vec<ResourceId>,
-    pub jira_project_keys: Vec<String>,
+    pub ticket_project_keys: Vec<String>,
     pub team_filter_id: Option<ResourceId>,
     pub story_points_field: Option<String>,
 }
@@ -201,7 +174,8 @@ pub struct RepositoryBinding {
     pub path: String,
     pub checkout: Option<String>,
     pub board_selection: BoardSelection,
-    pub default_skills: DefaultSkills,
+    /// The skill each agent's launches start with; an agent without a key chooses at launch.
+    pub default_skills: BTreeMap<ProviderId, Skill>,
 }
 
 labelled!(
@@ -210,14 +184,6 @@ labelled!(
         Any => "any",
     }
 );
-
-#[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-#[derive(schemars::JsonSchema)]
-pub struct DefaultSkills {
-    pub codex: Option<Skill>,
-    pub claude: Option<Skill>,
-}
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -235,7 +201,7 @@ pub struct Identity {
 
 #[derive(Serialize, schemars::JsonSchema)]
 pub struct VerifiedConnection {
-    pub provider: Provider,
+    pub provider: ProviderId,
     pub identity: Identity,
 }
 
@@ -279,7 +245,8 @@ pub struct CatalogResult {
 pub struct SettingsView {
     pub settings_revision: Revision,
     pub mode: ConnectionsState,
-    pub connections: Connections,
+    /// One connection of each kind, in kind order.
+    pub connections: Vec<ConnectionView>,
     pub boards: Vec<BoardScope>,
     pub repositories: Vec<RepositoryBinding>,
     pub additional_reviewer_ids: Vec<ResourceId>,
@@ -293,26 +260,14 @@ labelled!(
     }
 );
 
+/// A connection as saved: its provider and kind, and the value of each field the provider
+/// declares, by the field's key, without the secret field. A kind with nothing saved names the
+/// provider of that kind and has no values.
 #[derive(Serialize, schemars::JsonSchema)]
-pub struct Connections {
-    pub gitlab: GitlabConnection,
-    pub jira: JiraConnection,
-}
-
-#[derive(Default, Serialize, schemars::JsonSchema)]
-pub struct GitlabConnection {
-    pub origin: Option<String>,
-    pub configured: bool,
-    pub identity: Option<Identity>,
-}
-
-#[derive(Default, Serialize)]
-#[serde(rename_all = "camelCase")]
-#[derive(schemars::JsonSchema)]
-pub struct JiraConnection {
-    pub site: Option<String>,
-    pub email: Option<String>,
-    pub token_type: Option<TokenType>,
+pub struct ConnectionView {
+    pub provider: ProviderId,
+    pub kind: ConnectionKind,
+    pub values: BTreeMap<String, String>,
     pub configured: bool,
     pub identity: Option<Identity>,
 }

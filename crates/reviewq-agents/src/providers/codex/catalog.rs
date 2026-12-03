@@ -5,7 +5,7 @@ use futures_util::future::BoxFuture;
 use reviewq_core::Error;
 use reviewq_core::providers::agents::provider;
 use reviewq_core::providers::agents::provider::SkillOption;
-use reviewq_core::settings::NativeSkill;
+use reviewq_core::settings;
 use reviewq_utils::fs::AbsolutePath;
 use serde::Deserialize;
 use serde_json::json;
@@ -171,7 +171,7 @@ impl Codex {
                 let path = AbsolutePath::from_canonical(skill.path).map_err(|_| UNUSABLE)?;
                 if seen.insert((skill.name.clone(), path.clone())) {
                     result.push(SkillOption::new(
-                        NativeSkill {
+                        settings::Skill {
                             name: skill.name,
                             path,
                         },

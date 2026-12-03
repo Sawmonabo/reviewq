@@ -14,6 +14,8 @@ use sha2::{Digest, Sha256};
 mod absent;
 mod claude;
 mod codex;
+#[cfg(test)]
+mod settings_tests;
 
 /// Every agent, one line each, in the order commands ask them.
 pub const AGENT_PROVIDERS: &[AgentRegistration] = &[codex::REGISTRATION, claude::REGISTRATION];
@@ -130,6 +132,16 @@ pub(crate) fn own<T: serde::de::DeserializeOwned>(
         return Err(format!("Preserved ambiguous registrations of {name}.").into());
     }
     Ok(entry.map(serde_json::from_value).transpose()?)
+}
+
+/// Every agent as an installation without its program or home has it.
+#[cfg(test)]
+fn absent_agents()
+-> Vec<std::sync::Arc<dyn reviewq_core::providers::agents::provider::AgentProvider>> {
+    vec![
+        std::sync::Arc::new(codex::provider::ABSENT),
+        std::sync::Arc::new(claude::provider::ABSENT),
+    ]
 }
 
 #[cfg(test)]
@@ -266,9 +278,9 @@ mod tests {
                 ))
                 .map(|request| request.provider),
                 serde_json::from_str::<settings::CheckoutSkillsRequest>(&format!(
-                    r#"{{"expectedRevision":"1","gitlab":{{"origin":"https://h.example"}},"token":{{"action":"keep"}},"projectId":"42","checkout":"/c","provider":{named}}}"#
+                    r#"{{"expectedRevision":"1","connection":{{"provider":"gitlab","values":{{"origin":"https://h.example"}}}},"token":{{"action":"keep"}},"projectId":"42","checkout":"/c","agent":{named}}}"#
                 ))
-                .map(|request| request.provider),
+                .map(|request| request.agent),
                 serde_json::from_str::<StartReview>(&format!(
                     r#"{{"target":"!1","provider":{named},"submissionId":"s-1","expectedSha":null,"invocation":null,"context":null,"model":null,"effort":null}}"#
                 ))

@@ -1,4 +1,4 @@
-import { connectionKey, providers } from "../../api/providers";
+import { providers } from "../../api/providers";
 import { Modal } from "../../components/Modal";
 import { connectionInfo, urlField } from "./connection-values";
 import type { useSettingsEditor } from "./useSettingsEditor";
@@ -11,7 +11,7 @@ export function SettingsConfirm({
   const { scopeReset, confirm, busy } = editor;
   const lists = providers();
   const { gitHosting, issueTracker } = lists;
-  const resetHosting = scopeReset?.provider === connectionKey(gitHosting);
+  const resetHosting = scopeReset?.provider === gitHosting.id;
   const reset = scopeReset && connectionInfo(lists, scopeReset.provider);
   const disconnected =
     confirm?.kind === "disconnect" ? connectionInfo(lists, confirm.provider) : undefined;

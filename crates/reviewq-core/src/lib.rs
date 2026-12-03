@@ -18,7 +18,6 @@ pub use sessions::WATCH_TICK;
 use crate::providers::agents::registry::AgentRegistration;
 use crate::reports::DISPLAY_CACHE;
 
-pub mod access;
 pub mod actions;
 pub mod actor;
 pub mod changes;

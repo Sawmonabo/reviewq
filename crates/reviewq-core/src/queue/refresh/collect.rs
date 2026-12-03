@@ -7,15 +7,16 @@ use reviewq_protocol::ids::TicketKey;
 use reviewq_protocol::ids::provider::{BoardId, ProjectId, SprintId};
 
 use super::{MAX_PUBLICATION_REVIEWS, RefreshAttempt};
-use crate::access::{GITLAB, JIRA};
 use crate::providers::git_hosting::MrIdentity;
 use crate::providers::git_hosting::provider::ReviewListing;
 use crate::providers::git_hosting::reviews::{ConfiguredProject, ReviewSource};
 use crate::providers::issue_trackers::provider::{
     BoardScope, IssueTrackerConnection, ScopedSprint, ScopedTicket,
 };
+use crate::queue::history::HistorySource;
 use crate::queue::sprints::LoadedSprint;
 use crate::settings::workspace::WorkspaceScope;
+use crate::settings::{git_hosting, issue_tracker};
 use crate::{Core, Error};
 
 const MAX_PAGES: usize = 2_000;
@@ -71,13 +72,20 @@ pub(super) async fn collect(
     projects: Vec<ConfiguredProject>,
     attempt: RefreshAttempt,
 ) -> Result<SourceObservation, Error> {
+    // A refusal from a refresh's read is named as its provider's for the stored failure.
+    let hosting_texts = git_hosting(core)?.descriptor().texts;
+    let tracker_texts = issue_tracker(core)?.descriptor().texts;
+    let by_git_hosting = |error: Error| error.refused_by(hosting_texts);
+    let by_issue_tracker = |error: Error| error.refused_by(tracker_texts);
     let mut observation = SourceObservation::default();
     let mut requirements = HashMap::<&ProjectId, HashMap<TicketKey, Vec<&BoardId>>>::new();
     let mut total_associations = 0;
     let mut total_memberships = 0;
     for board in scope.boards.iter().filter(|board| board.selection.enabled) {
         let board_id = &board.selection.board_id;
-        let mut issues = scoped_issues(jira, board, None).await.map_err(by_jira)?;
+        let mut issues = scoped_issues(jira, board, None)
+            .await
+            .map_err(by_issue_tracker)?;
         if observation.issues.len() + issues.len() > MAX_ISSUES {
             return Err(Error::PayloadTooLarge);
         }
@@ -92,13 +100,15 @@ pub(super) async fn collect(
             }
         }
         if board.board_type == BoardType::Scrum {
-            let sprints = active_sprints(jira, board_id).await.map_err(by_jira)?;
+            let sprints = active_sprints(jira, board_id)
+                .await
+                .map_err(by_issue_tracker)?;
             if observation.sprints.len() + sprints.len() > MAX_SPRINTS {
                 return Err(Error::PayloadTooLarge);
             }
             for sprint in sprints {
                 let members = scoped_issues(jira, board, Some(sprint.id.clone())).await;
-                for key in members.map_err(by_jira)?.keys() {
+                for key in members.map_err(by_issue_tracker)?.keys() {
                     let issue = issues.get_mut(key).ok_or(Error::Conflict)?;
                     total_memberships += 1;
                     if total_memberships > MAX_ASSOCIATIONS {
@@ -124,7 +134,7 @@ pub(super) async fn collect(
                 keys.keys().cloned().collect(),
             )
             .await
-            .map_err(by_gitlab)?;
+            .map_err(by_git_hosting)?;
             for found in listed {
                 let exact = matches_for(&found, keys);
                 open.extend(
@@ -146,13 +156,16 @@ pub(super) async fn collect(
             // find it nearer current, and never holds the refresh back.
             for found in crate::queue::history::closed_matches(
                 core,
-                gitlab,
+                HistorySource {
+                    listing: gitlab,
+                    texts: hosting_texts,
+                },
                 &project,
                 keys.keys().cloned().collect(),
                 attempt.settings_revision,
             )
             .await
-            .map_err(by_gitlab)?
+            .map_err(by_git_hosting)?
             {
                 let exact = matches_for(&found, &keys);
                 add_match(&mut observation, found.review, exact, &mut matches)?;
@@ -167,7 +180,7 @@ pub(super) async fn collect(
             match gitlab.review(identity).await {
                 Ok(review) => observation.owned.push(review),
                 Err(Error::NotFound) => (),
-                Err(error) => return Err(by_gitlab(error)),
+                Err(error) => return Err(by_git_hosting(error)),
             }
         }
     }
@@ -255,16 +268,6 @@ pub(crate) async fn scoped_issues(
         next = Some(token);
     }
     Err(Error::PayloadTooLarge)
-}
-
-/// A refusal from a refresh's GitLab read, named as GitLab's for the stored failure.
-fn by_gitlab(error: Error) -> Error {
-    error.refused_by(&GITLAB)
-}
-
-/// A refusal from a refresh's Jira read, named as Jira's for the stored failure.
-fn by_jira(error: Error) -> Error {
-    error.refused_by(&JIRA)
 }
 
 async fn active_sprints(

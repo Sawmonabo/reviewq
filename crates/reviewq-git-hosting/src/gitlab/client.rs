@@ -6,7 +6,6 @@ use std::str::FromStr;
 use std::sync::Arc;
 
 use reviewq_core::Error;
-use reviewq_core::access::GITLAB;
 use reviewq_core::changes::discussions::observations::DiscussionCache;
 use reviewq_core::providers::connections::Identity;
 use reviewq_core::providers::git_hosting::GitHostingOrigin;
@@ -20,6 +19,8 @@ use reviewq_utils::text::bounded_line;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use url::Url;
+
+use super::problems;
 
 pub(super) const METADATA_LIMIT: usize = 1024 * 1024;
 /// The longest project path ReviewQ keeps.
@@ -154,7 +155,7 @@ impl GitLab {
     /// [GitLab](https://docs.gitlab.com/administration/settings/user_and_ip_rate_limits/)
     pub(super) fn request(&self, url: Url) -> Request<'_> {
         Request {
-            texts: &GITLAB,
+            texts: &problems::TEXTS,
             url,
             headers: self.headers.clone(),
             lease: self.lease.as_ref(),

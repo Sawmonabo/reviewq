@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { providers } from "../../../api/providers";
 import { browseCatalog } from "../../../api/settings";
 import type { SprintFacet } from "../../../api/generated/queue";
 import type { BoardScope, SettingsView } from "../../../api/generated/settings";
@@ -37,11 +38,21 @@ export function SprintOptions({
   const [load, setLoad] = useState<EarlierSprintsState>({ kind: "idle" });
   const request = useRef<AbortController | undefined>(undefined);
   useEffect(() => () => request.current?.abort(), []);
-  const jira = settings?.connections.jira;
+  const { issueTracker } = providers();
+  const tracker = settings?.connections.find(
+    (connection) => connection.provider === issueTracker.id,
+  );
   const query = search.trim().toLocaleLowerCase();
 
   async function browse(boardId: string) {
-    if (!settings || !jira?.site || !jira.email || !jira.tokenType || load.kind === "loading")
+    if (
+      !settings ||
+      !tracker ||
+      issueTracker.fields.some(
+        (field) => field.input !== "password" && !tracker.values[field.key],
+      ) ||
+      load.kind === "loading"
+    )
       return;
     const controller = new AbortController();
     request.current = controller;
@@ -51,10 +62,10 @@ export function SprintOptions({
       const { data } = await browseCatalog(
         {
           kind: "sprints",
-          provider: "jira",
+          provider: tracker.provider,
           boardId,
           expectedRevision: settings.settingsRevision,
-          connection: { site: jira.site, email: jira.email, tokenType: jira.tokenType },
+          values: tracker.values,
           states: ["closed"],
           token: { action: "keep" },
           cursor: page?.next ?? null,
@@ -162,7 +173,7 @@ export function SprintOptions({
             )}
             onChange={(next) => onChange(next.length ? "selected" : "active", next)}
           >
-            {page?.next !== null && jira?.configured && (
+            {page?.next !== null && tracker?.configured && (
               <button
                 className="quiet-button"
                 type="button"

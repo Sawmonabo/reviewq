@@ -28,7 +28,7 @@ use crate::sessions::{
     DeliveryObservation, DispatchGuard, MessageBody, ObservedAgentQuestion, PresenceGeneration,
     QuestionAccess, QuestionAnswer, QuestionForm, ReportRef, SessionActivity, SessionMetadata,
 };
-use crate::settings::NativeSkill;
+use crate::settings::Skill;
 use crate::transcripts::{FilePosition, TranscriptSession};
 
 /// One agent, built once and shared by every caller, and registered whether or not this
@@ -408,14 +408,14 @@ pub struct Model {
 
 /// A skill an agent offers in a checkout, with its description when it is fit to show.
 pub struct SkillOption {
-    pub skill: NativeSkill,
+    pub skill: Skill,
     pub description: Option<String>,
 }
 
 impl SkillOption {
     /// Keeps `description` only when it is not blank, at most 2 KiB, and free of control
     /// characters other than line breaks and tabs.
-    pub fn new(skill: NativeSkill, description: Option<String>) -> Self {
+    pub fn new(skill: Skill, description: Option<String>) -> Self {
         Self {
             skill,
             description: description.filter(|text| {

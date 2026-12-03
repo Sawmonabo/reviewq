@@ -240,7 +240,7 @@ function BoardEditor({
   const statusError = statusState.kind === "failed" ? statusState.error : undefined;
   const readingStatuses = statusState.kind === "reading";
   const choose = active && opened;
-  const [projectKeys, setProjectKeys] = useState(board.jiraProjectKeys.join(", "));
+  const [projectKeys, setProjectKeys] = useState(board.ticketProjectKeys.join(", "));
   const [filterLabel, setFilterLabel] = useState<string>();
   const boardMetadata = useResource(`board-metadata:${board.boardId}:${choose}`, (signal) =>
     choose && !metadata
@@ -274,7 +274,7 @@ function BoardEditor({
           <strong>{board.name}</strong>
           <small>
             {readable(exact?.boardType ?? board.type)} #{board.boardId}
-            {!!board.jiraProjectKeys.length && ` · ${board.jiraProjectKeys.join(", ")}`}
+            {!!board.ticketProjectKeys.length && ` · ${board.ticketProjectKeys.join(", ")}`}
             {" · "}
             {repositoryCount} {repositoryCount === 1 ? "repo" : "repos"}
           </small>
@@ -388,7 +388,7 @@ function BoardEditor({
                   setProjectKeys(value);
                   onChange({
                     ...board,
-                    jiraProjectKeys: [
+                    ticketProjectKeys: [
                       ...new Set(
                         value
                           .toUpperCase()

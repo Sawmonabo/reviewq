@@ -1,11 +1,10 @@
+import type { ProviderId } from "../../api/generated/ids";
 import type {
   CatalogRequest,
-  Provider,
   SaveSettingsBoardScope,
   SaveSettingsRepositoryBinding,
   SettingsDraft,
 } from "../../api/generated/settings";
-import { connectionKey } from "../../api/providers";
 import type { Providers } from "../../api/providers";
 import { connectionInfos, draftValues, urlField } from "./connection-values";
 
@@ -14,7 +13,7 @@ export type CatalogConnection = Omit<
   "kind" | "boardId" | "cursor" | "q" | "view" | "states"
 >;
 
-export type ScopeOrigins = Partial<Record<Provider, string | undefined>>;
+export type ScopeOrigins = Partial<Record<ProviderId, string | undefined>>;
 
 export function sourceOrigin(value: string | null) {
   try {
@@ -32,12 +31,8 @@ export function sourceOrigin(value: string | null) {
 export function draftOrigins(draft: SettingsDraft, lists: Providers): ScopeOrigins {
   return Object.fromEntries(
     connectionInfos(lists).map((info) => {
-      const provider = connectionKey(info);
       const address = urlField(info);
-      return [
-        provider,
-        sourceOrigin((address && draftValues(draft, provider)[address.key]) ?? null),
-      ];
+      return [info.id, sourceOrigin((address && draftValues(draft, info.id)[address.key]) ?? null)];
     }),
   );
 }
@@ -46,9 +41,9 @@ export function draftOrigins(draft: SettingsDraft, lists: Providers): ScopeOrigi
 export function clearProviderScope(
   draft: SettingsDraft,
   lists: Providers,
-  provider: Provider,
+  provider: ProviderId,
 ): SettingsDraft {
-  if (provider === connectionKey(lists.issueTracker)) return { ...draft, boards: [] };
+  if (provider === lists.issueTracker.id) return { ...draft, boards: [] };
   return {
     ...draft,
     repositories: [],

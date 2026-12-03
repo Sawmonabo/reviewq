@@ -278,7 +278,7 @@ pub(super) async fn get(
     if active.revision != page.settings {
         return Err(Error::StaleRevision);
     }
-    let sync = queue_sync(&active, page.sync);
+    let sync = queue_sync(core.providers()?, &active, page.sync);
     let item = project_review(&page.item)?;
     offset_page(&runs, offset, page.total, |runs, next| {
         json!({
@@ -360,7 +360,7 @@ pub(super) async fn list(
     if active.revision != page.settings {
         return Err(Error::StaleRevision);
     }
-    let sync = queue_sync(&active, page.sync);
+    let sync = queue_sync(services.core.providers()?, &active, page.sync);
     offset_page(&values, offset, page.total, |items, next| {
         json!({
             "lastSyncAt": sync.last_success_at,

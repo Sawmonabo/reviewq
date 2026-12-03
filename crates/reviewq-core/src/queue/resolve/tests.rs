@@ -13,6 +13,7 @@ use reviewq_protocol::ids::provider::{MergeRequestIid, ProjectId};
 use super::ReviewResolution;
 use super::resolve_ticket;
 use crate::Error;
+use crate::providers::ProviderTexts;
 use crate::providers::git_hosting::provider::{
     AuthenticatedReviewHead, DiscoveryEvidence, HistoryCandidate, MergeRequestAddress, OpenListing,
     ProjectHistoryPage, ProjectHistoryRow, ReviewListing, ReviewTarget, UnverifiedTrack,
@@ -25,6 +26,11 @@ use crate::queue::history::{HistoryPage, HistoryStart, ProjectHistoryStore};
 use crate::queue::refresh::MatchedReview;
 use crate::settings::workspace::CheckoutBinding;
 
+/// The sentences of the Git host held in memory.
+static TEXTS: ProviderTexts = ProviderTexts {
+    provider: "host",
+    sentence: |_, _| "".into(),
+};
 const KEY: &str = "RQ-41";
 /// The watermark the stored history had before the lookup.
 const STORED: i64 = 1_700_000_000_000;
@@ -360,7 +366,7 @@ async fn an_open_merge_request_the_lists_moved_is_still_found() {
         None,
     );
     let store = Store::default();
-    let resolved = resolve_ticket(&store, &gitlab, vec![project()], key())
+    let resolved = resolve_ticket(&store, &gitlab, &TEXTS, vec![project()], key())
         .await
         .expect("an answer");
     let ReviewResolution::Ambiguous(urls) = resolved else {
@@ -403,7 +409,7 @@ async fn a_merge_request_named_only_in_its_branch_is_found_without_stored_histor
     );
     let store = Store::default();
     for _ in 0..2 {
-        let resolved = resolve_ticket(&store, &gitlab, vec![project()], key())
+        let resolved = resolve_ticket(&store, &gitlab, &TEXTS, vec![project()], key())
             .await
             .expect("an answer");
         assert_eq!(found(resolved), 5);
@@ -439,7 +445,7 @@ async fn a_merge_request_reopened_after_the_open_pass_is_found() {
         stored.0 = Some(STORED);
         stored.1.insert(8, STORED - 1_000);
     }
-    let resolved = resolve_ticket(&store, &gitlab, vec![project()], key())
+    let resolved = resolve_ticket(&store, &gitlab, &TEXTS, vec![project()], key())
         .await
         .expect("an answer");
     assert_eq!(found(resolved), 8);

@@ -497,7 +497,7 @@ pub(super) fn discussion(
     };
     let ours = |id: Option<&UserId>| {
         id.is_some_and(|id| {
-            context.gitlab_account.as_ref() == Some(id)
+            context.identity_id.as_ref() == Some(id)
                 || context.scope.additional_reviewers.contains(id)
         })
     };

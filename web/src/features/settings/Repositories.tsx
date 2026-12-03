@@ -1,10 +1,11 @@
+import type { ProviderId } from "../../api/generated/ids";
 import type {
   CatalogItem,
-  GitlabDraft,
   SaveSettingsBoardScope,
   SaveSettingsRepositoryBinding,
+  Skill,
 } from "../../api/generated/settings";
-import { agentKey, providers } from "../../api/providers";
+import { providers } from "../../api/providers";
 import { Icon } from "../../components/Icon";
 import { CatalogDialog } from "./catalog/CatalogDialog";
 import { repositoryName } from "./catalog/picker-items";
@@ -15,7 +16,6 @@ import type { CatalogConnection } from "./scope-draft";
 export function Repositories({
   boards,
   repositories,
-  gitHostingDraft,
   connection,
   connectionEpoch,
   disabled,
@@ -28,7 +28,6 @@ export function Repositories({
 }: {
   readonly boards: readonly SaveSettingsBoardScope[];
   readonly repositories: readonly SaveSettingsRepositoryBinding[];
-  readonly gitHostingDraft: GitlabDraft;
   readonly connection: CatalogConnection;
   readonly connectionEpoch: number;
   readonly disabled: boolean;
@@ -147,7 +146,7 @@ export function Repositories({
                     agent.id,
                     repo.projectId,
                     repo.checkout,
-                    gitHostingDraft.origin,
+                    connection.values,
                     connection.expectedRevision,
                     connectionEpoch,
                   ])}
@@ -155,16 +154,16 @@ export function Repositories({
                     expectedRevision: connection.expectedRevision,
                     projectId: repo.projectId,
                     checkout: repo.checkout ?? "",
-                    gitlab: gitHostingDraft,
+                    connection: { provider: connection.provider, values: connection.values },
                     token: connection.token,
-                    provider: agent.id,
+                    agent: agent.id,
                   }}
                   agent={agent}
-                  selected={repo.defaultSkills[agentKey(agent)] ?? null}
+                  selected={repo.defaultSkills[agent.id] ?? null}
                   onSelect={(skill) =>
                     onChange({
                       ...repo,
-                      defaultSkills: { ...repo.defaultSkills, [agentKey(agent)]: skill },
+                      defaultSkills: withDefaultSkill(repo.defaultSkills, agent.id, skill),
                     })
                   }
                 />
@@ -187,5 +186,22 @@ export function Repositories({
         <p className="meta">{`Add a ${gitHosting.name} project to configure its checkout.`}</p>
       )}
     </section>
+  );
+}
+
+/**
+ * The default skills with `agent`'s set to `skill`; without a skill the agent chooses at launch and
+ * has no key. Keys stay in sorted order, as the reply gives them, so an undone choice leaves the
+ * draft as saved.
+ */
+function withDefaultSkill(
+  skills: SaveSettingsRepositoryBinding["defaultSkills"],
+  agent: ProviderId,
+  skill: Skill | null,
+): SaveSettingsRepositoryBinding["defaultSkills"] {
+  const kept = Object.entries(skills).filter(([key]) => key !== agent);
+  const entries = skill ? [...kept, [agent, skill] as const] : kept;
+  return Object.fromEntries(
+    entries.sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0)),
   );
 }

@@ -9,7 +9,7 @@ use reviewq_core::Error;
 use reviewq_core::error::{ProblemKind, ProviderProblem};
 use reviewq_core::providers::agents::provider;
 use reviewq_core::providers::agents::provider::SkillOption;
-use reviewq_core::settings::NativeSkill;
+use reviewq_core::settings::Skill;
 use reviewq_utils::fs::AbsolutePath;
 use serde::Deserialize;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -158,7 +158,7 @@ impl Cli {
                 }
                 if let Some(path) = skill_path(self, &checkout, name).await? {
                     output.push(SkillOption::new(
-                        NativeSkill {
+                        Skill {
                             name: name.to_owned(),
                             path,
                         },

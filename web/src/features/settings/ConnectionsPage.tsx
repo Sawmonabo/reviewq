@@ -1,8 +1,9 @@
 import type { SettingsFieldInfo } from "../../api/generated/providers";
-import type { Identity, Provider, SettingsDraft, SettingsView } from "../../api/generated/settings";
-import { connectionKey, providers } from "../../api/providers";
+import type { ProviderId } from "../../api/generated/ids";
+import type { Identity, SettingsDraft, SettingsView } from "../../api/generated/settings";
+import { providers } from "../../api/providers";
 import { Notice } from "../../components/Notice";
-import { connectionInfos, draftFields, draftValues, savedValues } from "./connection-values";
+import { connectionInfos, draftFields, draftValues, savedConnection } from "./connection-values";
 
 // One card's condition. The badge reads the kind; the line under it reads the account when known.
 type ConnectionCardState =
@@ -34,25 +35,25 @@ export function ConnectionsPage({
 }: {
   readonly snapshot: SettingsView;
   readonly draft: SettingsDraft;
-  readonly tokens: Partial<Record<Provider, string>>;
-  readonly testing: Provider | undefined;
-  readonly verified: Partial<Record<Provider, Identity>>;
-  readonly errors: Partial<Record<Provider, string>>;
+  readonly tokens: Partial<Record<ProviderId, string>>;
+  readonly testing: ProviderId | undefined;
+  readonly verified: Partial<Record<ProviderId, Identity>>;
+  readonly errors: Partial<Record<ProviderId, string>>;
   readonly busy: boolean;
-  readonly onField: (provider: Provider, key: string, value: string) => void;
-  readonly onToken: (provider: Provider, token: string) => void;
-  readonly onCheck: (provider: Provider) => void;
-  readonly onDisconnect: (provider: Provider) => void;
+  readonly onField: (provider: ProviderId, key: string, value: string) => void;
+  readonly onToken: (provider: ProviderId, token: string) => void;
+  readonly onCheck: (provider: ProviderId) => void;
+  readonly onDisconnect: (provider: ProviderId) => void;
 }) {
   const lists = providers();
   return (
     <div className="settings-connection-grid">
       {connectionInfos(lists).map((info) => {
-        const provider = connectionKey(info);
+        const provider = info.id;
         // An issue tracker is tested by its short name; a Git hosting service has only its name.
         const testName = info === lists.issueTracker ? lists.issueTracker.shortName : info.name;
-        const connection = snapshot.connections[provider];
-        const saved = savedValues(snapshot.connections, provider);
+        const connection = savedConnection(snapshot.connections, provider);
+        const saved = connection.values;
         const values = draftValues(draft, provider);
         const changed =
           Boolean(tokens[provider]) ||

@@ -1,31 +1,25 @@
 //! The saved connections and their tokens: reading and saving them under the settings revision,
 //! choosing which saved token a draft may reuse, and the settings view the page shows.
 
-use reviewq_protocol::api::settings as dto;
-use reviewq_protocol::ids::ResourceId;
+use std::collections::BTreeMap;
+
+use reviewq_protocol::api::settings::{self as dto, ConnectionKind};
 use reviewq_protocol::ids::numbers::Revision;
+use reviewq_protocol::ids::{ProviderId, ResourceId};
 use rusqlite::{Connection as Database, OptionalExtension, params};
 
 use super::Settings;
-use super::active::{normalize, verify};
-use super::scope::{JiraTokenType, Provider};
+use super::active::{kind_of, normalize, verify};
+use super::fields;
 use super::workspace::{self, WorkspaceScope};
 use crate::actor::Actor;
 use crate::events::{Snapshot, snapshot};
+use crate::providers::Registries;
 use crate::providers::connections::{
     Connection, ConnectionAuthority, DraftConnection, Identity, SavedConnection, SecretToken,
-    VerifiedAccount,
+    TokenChange, VerifiedAccount,
 };
 use crate::{Core, Error, settings};
-
-/// The connection kinds in the order rows are kept: the Git hosting connection, then the issue
-/// tracker connection.
-const KINDS: [Provider; 2] = [Provider::GitLab, Provider::Jira];
-
-pub enum TokenChange {
-    Keep,
-    Replace(SecretToken),
-}
 
 /// The saved connections with their tokens, read under one settings revision.
 pub struct SavedConnections {
@@ -37,8 +31,8 @@ pub struct SavedConnections {
 }
 
 impl SavedConnections {
-    pub fn get(&self, provider: Provider) -> Option<&SavedConnection> {
-        self.by_kind[slot(provider)].as_ref()
+    pub fn get(&self, kind: ConnectionKind) -> Option<&SavedConnection> {
+        self.by_kind[slot(kind)].as_ref()
     }
 }
 
@@ -58,7 +52,7 @@ pub struct ConnectionSummary {
 impl Settings<'_> {
     /// The settings as the page shows them: accounts without tokens, and the workspace.
     pub async fn read(&self, actor: Actor) -> Result<Snapshot<dto::SettingsView>, Error> {
-        view(self.stored(actor).await?)
+        view(self.core.providers()?, self.stored(actor).await?)
     }
 
     /// The saved connections with their private tokens, for the connection use cases only.
@@ -75,7 +69,10 @@ impl Settings<'_> {
                     SavedConnections {
                         revision: settings::revision(db)?,
                         pinned: pinned(db)?,
-                        by_kind: [saved(db, KINDS[0])?, saved(db, KINDS[1])?],
+                        by_kind: [
+                            saved(db, ConnectionKind::GitHosting)?,
+                            saved(db, ConnectionKind::IssueTracker)?,
+                        ],
                         scope: workspace::read(db)?,
                     },
                 )
@@ -105,9 +102,9 @@ pub(super) fn source_authority(
         return Err(Error::StaleRevision);
     }
     let connection = normalize(core, draft.connection)?;
-    let prior = saved.get(connection.provider());
+    let prior = saved.get(kind_of(core, &connection.provider)?);
     if saved.pinned
-        && prior.is_some_and(|prior| prior.account.connection.origin() != connection.origin())
+        && prior.is_some_and(|prior| prior.account.connection.origin != connection.origin)
     {
         return Err(Error::Conflict);
     }
@@ -115,7 +112,7 @@ pub(super) fn source_authority(
     let token = match draft.token {
         TokenChange::Replace(value) => value,
         TokenChange::Keep => prior
-            .filter(|prior| prior.account.connection == connection)
+            .filter(|prior| prior.account.connection.holds(&connection))
             .and_then(|prior| prior.token.clone())
             .ok_or(Error::PreconditionFailed)?,
     };
@@ -139,7 +136,7 @@ pub(super) async fn verify_connection(
     let verified = verify(core, authority).await?;
     if saved.pinned
         && saved
-            .get(verified.connection.provider())
+            .get(kind_of(core, &verified.connection.provider)?)
             .is_some_and(|prior| !prior.account.same_authority(&verified))
     {
         return Err(Error::Conflict);
@@ -150,44 +147,50 @@ pub(super) async fn verify_connection(
     })
 }
 
-/// A drafted connection from the request, refused when it is not the one `provider` names.
-pub(super) fn draft(
-    provider_value: dto::Provider,
-    input: dto::ConnectionDraft,
-    token: dto::TokenInput,
-) -> Result<DraftConnection, Error> {
-    let connection = match input {
-        dto::ConnectionDraft::Gitlab(value) => Connection::GitLab {
-            origin: value.origin,
-        },
-        dto::ConnectionDraft::Jira(value) => Connection::Jira {
-            site: value.site,
-            email: value.email,
-            token_type: match value.token_type {
-                dto::TokenType::Scoped => JiraTokenType::Scoped,
-                dto::TokenType::Unscoped => JiraTokenType::Unscoped,
-            },
-        },
+/// The drafted connections of a save, the Git hosting one first, each with its token: one
+/// connection of each kind, and a token for each connection and no other. `InvalidRequest`
+/// otherwise, or when a connection's values do not fit the fields its provider declares.
+pub(super) fn drafts(
+    registries: &Registries,
+    connections: Vec<dto::ConnectionDraft>,
+    mut tokens: BTreeMap<ProviderId, dto::TokenInput>,
+) -> Result<[(Connection, dto::TokenInput); 2], Error> {
+    let mut by_kind = [None, None];
+    for draft in connections {
+        let token = tokens
+            .remove(&draft.provider)
+            .ok_or(Error::InvalidRequest)?;
+        let (kind, connection) = fields::connection(registries, draft.provider, draft.values)?;
+        if by_kind[slot(kind)].replace((connection, token)).is_some() {
+            return Err(Error::InvalidRequest);
+        }
+    }
+    let [Some(git_hosting), Some(issue_tracker)] = by_kind else {
+        return Err(Error::InvalidRequest);
     };
-    if connection.provider() != provider(provider_value) {
+    if !tokens.is_empty() {
         return Err(Error::InvalidRequest);
     }
-    let token = match token {
-        dto::TokenInput::Keep => TokenChange::Keep,
-        dto::TokenInput::Replace { value } => TokenChange::Replace(SecretToken::new(value)?),
-    };
-    Ok(DraftConnection { connection, token })
+    Ok([git_hosting, issue_tracker])
 }
 
-pub(super) fn provider(value: dto::Provider) -> Provider {
-    match value {
-        dto::Provider::Gitlab => Provider::GitLab,
-        dto::Provider::Jira => Provider::Jira,
-    }
+/// A drafted connection with the token it goes on with.
+pub(super) fn draft(
+    connection: Connection,
+    token: dto::TokenInput,
+) -> Result<DraftConnection, Error> {
+    Ok(DraftConnection {
+        connection,
+        token: fields::token(token)?,
+    })
 }
 
-/// The settings view the page shows, from one read of the saved settings.
-pub(super) fn view(snapshot: Snapshot<Connections>) -> Result<Snapshot<dto::SettingsView>, Error> {
+/// The settings view the page shows, from one read of the saved settings: each kind's saved
+/// connection, or the provider of a kind with none saved.
+pub(super) fn view(
+    registries: &Registries,
+    snapshot: Snapshot<Connections>,
+) -> Result<Snapshot<dto::SettingsView>, Error> {
     let Connections {
         revision,
         by_kind: [git_hosting, issue_tracker],
@@ -202,48 +205,70 @@ pub(super) fn view(snapshot: Snapshot<Connections>) -> Result<Snapshot<dto::Sett
     } else {
         dto::ConnectionsState::Disconnected
     };
-    let gitlab = match git_hosting {
-        Some(summary) => {
-            let Connection::GitLab { origin } = summary.account.connection else {
-                return Err(Error::Internal);
-            };
-            dto::GitlabConnection {
-                origin: Some(origin),
-                configured: summary.configured,
-                identity: Some(identity(summary.account.identity)?),
+    let mut connections = Vec::with_capacity(2);
+    for (kind, saved) in ConnectionKind::ALL.iter().zip([git_hosting, issue_tracker]) {
+        let view = match saved {
+            Some(summary) => {
+                let fields = match kind {
+                    ConnectionKind::GitHosting => registries
+                        .git_hosting()
+                        .get(&summary.account.connection.provider)
+                        .map(|provider| provider.descriptor().fields),
+                    ConnectionKind::IssueTracker => registries
+                        .issue_trackers()
+                        .get(&summary.account.connection.provider)
+                        .map(|provider| provider.descriptor().fields),
+                }
+                .map_err(|_| Error::Internal)?;
+                dto::ConnectionView {
+                    values: fields::values(fields, &summary.account.connection)?,
+                    provider: summary.account.connection.provider,
+                    kind: *kind,
+                    configured: summary.configured,
+                    identity: Some(identity(summary.account.identity)?),
+                }
             }
-        }
-        None => dto::GitlabConnection::default(),
-    };
-    let jira = match issue_tracker {
-        Some(summary) => {
-            let Connection::Jira {
-                site,
-                email,
-                token_type,
-            } = summary.account.connection
-            else {
-                return Err(Error::Internal);
-            };
-            let token_type = match token_type {
-                JiraTokenType::Scoped => dto::TokenType::Scoped,
-                JiraTokenType::Unscoped => dto::TokenType::Unscoped,
-            };
-            dto::JiraConnection {
-                site: Some(site),
-                email: Some(email),
-                token_type: Some(token_type),
-                configured: summary.configured,
-                identity: Some(identity(summary.account.identity)?),
+            None => {
+                let id = match kind {
+                    ConnectionKind::GitHosting => registries
+                        .git_hosting()
+                        .iter()
+                        .next()
+                        .map(|provider| provider.descriptor().id),
+                    ConnectionKind::IssueTracker => registries
+                        .issue_trackers()
+                        .iter()
+                        .next()
+                        .map(|provider| provider.descriptor().id),
+                };
+                let Some(id) = id else {
+                    continue;
+                };
+                dto::ConnectionView {
+                    provider: ProviderId::new(id).map_err(|_| Error::Internal)?,
+                    kind: *kind,
+                    values: BTreeMap::new(),
+                    configured: false,
+                    identity: None,
+                }
             }
-        }
-        None => dto::JiraConnection::default(),
-    };
+        };
+        connections.push(view);
+    }
+    let agents = registries.agents();
+    if scope
+        .repositories
+        .iter()
+        .flat_map(|repository| repository.default_skills.keys())
+        .any(|agent| agents.get(agent).is_err())
+    {
+        return Err(Error::Internal);
+    }
     Ok(Snapshot {
         value: dto::SettingsView {
             settings_revision: revision,
             mode,
-            connections: dto::Connections { gitlab, jira },
+            connections,
             boards: scope
                 .boards
                 .into_iter()
@@ -271,34 +296,29 @@ pub(super) fn resource(value: String) -> Result<ResourceId, Error> {
     ResourceId::new(&value).map_err(|_| Error::Internal)
 }
 
-pub(super) fn account(db: &Database, provider: Provider) -> Result<Option<VerifiedAccount>, Error> {
+/// The saved account of the connection of `kind`. Its fields are a JSON object of text values.
+pub(super) fn account(
+    db: &Database,
+    kind: ConnectionKind,
+) -> Result<Option<VerifiedAccount>, Error> {
     let mut query = db.prepare_cached(
-        "SELECT origin,json_extract(fields,'$.email'),json_extract(fields,'$.token_type'),tenant,
-            identity_id,identity_label,provider
+        "SELECT provider,origin,fields,tenant,identity_id,identity_label
          FROM connections WHERE kind=?1",
     )?;
-    let mut rows = query.query([kind(provider)])?;
+    let mut rows = query.query([kind.as_str()])?;
     let Some(row) = rows.next()? else {
         return Ok(None);
     };
-    if row.get_ref(6)?.as_str().map_err(|_| Error::Internal)? != label(provider) {
-        return Err(Error::Internal);
-    }
-    let origin = row.get(0)?;
-    let connection = match provider {
-        Provider::GitLab => Connection::GitLab { origin },
-        Provider::Jira => Connection::Jira {
-            site: origin,
-            email: row.get(1)?,
-            token_type: match row.get::<_, String>(2)?.as_str() {
-                "scoped" => JiraTokenType::Scoped,
-                "unscoped" => JiraTokenType::Unscoped,
-                _ => return Err(Error::Internal),
-            },
-        },
-    };
+    let provider = ProviderId::new(row.get_ref(0)?.as_str().map_err(|_| Error::Internal)?)
+        .map_err(|_| Error::Internal)?;
+    let fields = serde_json::from_str(row.get_ref(2)?.as_str().map_err(|_| Error::Internal)?)
+        .map_err(|_| Error::Internal)?;
     Ok(Some(VerifiedAccount {
-        connection,
+        connection: Connection {
+            provider,
+            origin: row.get(1)?,
+            fields,
+        },
         tenant: row.get(3)?,
         identity: Identity {
             id: row.get(4)?,
@@ -311,49 +331,43 @@ pub(super) fn account(db: &Database, provider: Provider) -> Result<Option<Verifi
 pub(super) fn stored_view(db: &Database) -> Result<Connections, Error> {
     Ok(Connections {
         revision: settings::revision(db)?,
-        by_kind: [summary(db, KINDS[0])?, summary(db, KINDS[1])?],
+        by_kind: [
+            summary(db, ConnectionKind::GitHosting)?,
+            summary(db, ConnectionKind::IssueTracker)?,
+        ],
         scope: workspace::read(db)?,
     })
 }
 
-pub(super) fn save(db: &Database, connection: SavedConnection) -> Result<(), Error> {
+/// Saves `connection` and its token as the connection of `kind`.
+pub(super) fn save(
+    db: &Database,
+    kind: ConnectionKind,
+    connection: SavedConnection,
+) -> Result<(), Error> {
     let account = connection.account;
     let token = connection.token.ok_or(Error::InvalidRequest)?;
-    let provider = account.connection.provider();
-    let (email, token_type) = match &account.connection {
-        Connection::GitLab { .. } => (None, None),
-        Connection::Jira {
-            email, token_type, ..
-        } => (
-            Some(email.as_str()),
-            Some(match token_type {
-                JiraTokenType::Scoped => "scoped",
-                JiraTokenType::Unscoped => "unscoped",
-            }),
-        ),
-    };
+    let fields = serde_json::to_string(&account.connection.fields).map_err(|_| Error::Internal)?;
     db.execute(
         "INSERT INTO connections(kind,provider,origin,identity_id,identity_label,tenant,fields)
-        VALUES(?1,?2,?3,?4,?5,?6,
-            CASE WHEN ?7 IS NULL THEN '{}' ELSE json_object('email',?7,'token_type',?8) END)
+        VALUES(?1,?2,?3,?4,?5,?6,?7)
         ON CONFLICT(kind) DO UPDATE SET provider=excluded.provider,origin=excluded.origin,
             identity_id=excluded.identity_id,identity_label=excluded.identity_label,
             tenant=excluded.tenant,fields=excluded.fields",
         params![
-            kind(provider),
-            label(provider),
-            account.connection.origin(),
+            kind.as_str(),
+            account.connection.provider.as_str(),
+            account.connection.origin,
             account.identity.id,
             account.identity.label,
             account.tenant,
-            email,
-            token_type
+            fields
         ],
     )?;
     db.execute(
         "INSERT INTO credentials(kind,token) VALUES(?1,?2)
         ON CONFLICT(kind) DO UPDATE SET token=excluded.token",
-        params![kind(provider), token.expose()],
+        params![kind.as_str(), token.expose()],
     )?;
     Ok(())
 }
@@ -366,22 +380,14 @@ pub(super) fn pinned(db: &Database) -> Result<bool, Error> {
     )
 }
 
-/// The connection kind a provider's row is saved under.
-pub(super) fn kind(provider: Provider) -> &'static str {
-    match provider {
-        Provider::GitLab => "git_hosting",
-        Provider::Jira => "issue_tracker",
-    }
-}
-
-fn saved(db: &Database, provider: Provider) -> Result<Option<SavedConnection>, Error> {
-    let Some(account) = account(db, provider)? else {
+fn saved(db: &Database, kind: ConnectionKind) -> Result<Option<SavedConnection>, Error> {
+    let Some(account) = account(db, kind)? else {
         return Ok(None);
     };
     let token = db
         .query_row(
             "SELECT token FROM credentials WHERE kind=?1",
-            [kind(provider)],
+            [kind.as_str()],
             |row| row.get::<_, String>(0),
         )
         .optional()?
@@ -391,13 +397,13 @@ fn saved(db: &Database, provider: Provider) -> Result<Option<SavedConnection>, E
     Ok(Some(SavedConnection { account, token }))
 }
 
-fn summary(db: &Database, provider: Provider) -> Result<Option<ConnectionSummary>, Error> {
-    let Some(account) = account(db, provider)? else {
+fn summary(db: &Database, kind: ConnectionKind) -> Result<Option<ConnectionSummary>, Error> {
+    let Some(account) = account(db, kind)? else {
         return Ok(None);
     };
     let configured = db.query_row(
         "SELECT EXISTS(SELECT 1 FROM credentials WHERE kind=?1)",
-        [kind(provider)],
+        [kind.as_str()],
         |row| row.get(0),
     )?;
     Ok(Some(ConnectionSummary {
@@ -406,18 +412,10 @@ fn summary(db: &Database, provider: Provider) -> Result<Option<ConnectionSummary
     }))
 }
 
-/// The provider name stored beside a connection's kind.
-fn label(provider: Provider) -> &'static str {
-    match provider {
-        Provider::GitLab => "gitlab",
-        Provider::Jira => "jira",
-    }
-}
-
-/// The place of a provider's connection kind in `by_kind`.
-fn slot(provider: Provider) -> usize {
-    match provider {
-        Provider::GitLab => 0,
-        Provider::Jira => 1,
+/// The place of a connection kind in `by_kind`.
+fn slot(kind: ConnectionKind) -> usize {
+    match kind {
+        ConnectionKind::GitHosting => 0,
+        ConnectionKind::IssueTracker => 1,
     }
 }

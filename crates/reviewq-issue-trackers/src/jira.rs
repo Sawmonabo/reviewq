@@ -5,7 +5,6 @@ use std::sync::Arc;
 
 use futures_util::future::BoxFuture;
 use reviewq_core::Error;
-use reviewq_core::access::JIRA;
 use reviewq_core::error::ProblemKind;
 use reviewq_core::providers::connections::{
     CatalogPage, CatalogQuery, Connection, ConnectionAuthority, FieldChoice, FieldInput,
@@ -31,6 +30,7 @@ mod client;
 mod issues;
 mod jql;
 mod keys;
+mod problems;
 mod sprints;
 mod tickets;
 mod wiki;
@@ -89,7 +89,7 @@ static DESCRIPTOR: IssueTrackerDescriptor = IssueTrackerDescriptor {
             default: Some("unscoped"),
         },
     ],
-    texts: &JIRA,
+    texts: &problems::TEXTS,
 };
 
 const NO_CHOICES: &[FieldChoice] = &[];
@@ -129,18 +129,16 @@ impl IssueTrackerProvider for JiraProvider {
     }
 
     fn normalize(&self, draft: Connection) -> Result<Connection, Error> {
-        let Connection::Jira {
-            site,
-            email,
-            token_type,
-        } = draft
-        else {
+        if draft.provider.as_str() != DESCRIPTOR.id {
             return Err(Error::InvalidRequest);
-        };
-        let origin = origin(&site, self.services.validation)
-            .map_err(|_| Error::Provider(JIRA.problem(ProblemKind::InvalidAddress, None)))?
+        }
+        let origin = origin(&draft.origin, self.services.validation)
+            .map_err(|_| {
+                Error::Provider(problems::TEXTS.problem(ProblemKind::InvalidAddress, None))
+            })?
             .origin()
             .ascii_serialization();
+        let email = draft.fields.get("email").ok_or(Error::InvalidRequest)?;
         let (local, domain) = email.split_once('@').ok_or(Error::InvalidRequest)?;
         if local.is_empty()
             || domain.is_empty()
@@ -152,11 +150,7 @@ impl IssueTrackerProvider for JiraProvider {
         {
             return Err(Error::InvalidRequest);
         }
-        Ok(Connection::Jira {
-            site: origin,
-            email,
-            token_type,
-        })
+        Ok(Connection { origin, ..draft })
     }
 
     fn verify(
@@ -204,7 +198,10 @@ impl IssueTrackerProvider for JiraProvider {
     }
 
     fn valid_board_fields(&self, board: &BoardSelectionDraft) -> bool {
-        board.jira_projects.iter().all(|key| valid_project(key))
+        board
+            .ticket_project_keys
+            .iter()
+            .all(|key| valid_project(key))
             && board
                 .estimate_field
                 .as_deref()

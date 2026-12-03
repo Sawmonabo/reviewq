@@ -4,7 +4,6 @@ use std::sync::Arc;
 
 use futures_util::future::BoxFuture;
 use reviewq_core::Error;
-use reviewq_core::access::GITLAB;
 use reviewq_core::changes::discussions::observations::DiscussionCache;
 use reviewq_core::error::ProblemKind;
 use reviewq_core::providers::connections::{
@@ -40,6 +39,7 @@ mod discussions;
 mod lookup;
 mod merge_requests;
 mod paths;
+mod problems;
 mod projects;
 mod remote;
 mod review_listing;
@@ -102,10 +102,18 @@ static DESCRIPTOR: GitHostingDescriptor = GitHostingDescriptor {
         path: "/{username}",
         username_pattern: r"^[\w][\w.-]*$",
     },
-    texts: &GITLAB,
+    texts: &problems::TEXTS,
 };
 
 const NO_CHOICES: &[FieldChoice] = &[];
+
+/// The GitLab address of `connection`; `InvalidRequest` when it is another provider's.
+fn address(connection: &Connection) -> Result<&str, Error> {
+    if connection.provider.as_str() != DESCRIPTOR.id {
+        return Err(Error::InvalidRequest);
+    }
+    Ok(&connection.origin)
+}
 
 /// GitLab, built once with the service's shared client.
 struct GitLabProvider {
@@ -115,9 +123,7 @@ struct GitLabProvider {
 impl GitLabProvider {
     /// A connection to the saved GitLab account; `missing_token` when no token is saved.
     fn open(&self, saved: &SavedConnection, missing_token: Error) -> Result<GitLab, Error> {
-        let Connection::GitLab { origin } = &saved.account.connection else {
-            return Err(Error::InvalidRequest);
-        };
+        let origin = address(&saved.account.connection)?;
         let token = saved.token.as_ref().ok_or(missing_token)?;
         GitLab::open(origin, token.expose(), &self.services)
     }
@@ -129,14 +135,14 @@ impl GitHostingProvider for GitLabProvider {
     }
 
     fn normalize(&self, draft: Connection) -> Result<Connection, Error> {
-        let Connection::GitLab { origin: entered } = draft else {
-            return Err(Error::InvalidRequest);
-        };
-        let origin = origin(&entered, self.services.validation)
-            .map_err(|_| Error::Provider(GITLAB.problem(ProblemKind::InvalidAddress, None)))?
+        let entered = address(&draft)?;
+        let origin = origin(entered, self.services.validation)
+            .map_err(|_| {
+                Error::Provider(problems::TEXTS.problem(ProblemKind::InvalidAddress, None))
+            })?
             .origin()
             .ascii_serialization();
-        Ok(Connection::GitLab { origin })
+        Ok(Connection { origin, ..draft })
     }
 
     fn verify(
@@ -149,10 +155,7 @@ impl GitHostingProvider for GitLabProvider {
                 token,
                 pinned_account,
             } = authority;
-            let Connection::GitLab { origin } = &connection else {
-                return Err(Error::InvalidRequest);
-            };
-            let gitlab = GitLab::open(origin, token.expose(), &self.services)?;
+            let gitlab = GitLab::open(address(&connection)?, token.expose(), &self.services)?;
             let identity = gitlab.current_user().await?;
             check_account(pinned_account.as_ref(), &identity.id)?;
             gitlab
@@ -183,10 +186,7 @@ impl GitHostingProvider for GitLabProvider {
                 token,
                 pinned_account,
             } = authority;
-            let Connection::GitLab { origin } = &connection else {
-                return Err(Error::InvalidRequest);
-            };
-            let gitlab = GitLab::open(origin, token.expose(), &self.services)?;
+            let gitlab = GitLab::open(address(&connection)?, token.expose(), &self.services)?;
             let reviewers = query.kind == CatalogKind::Reviewers;
             if reviewers || pinned_account.is_some() {
                 check_account(pinned_account.as_ref(), &gitlab.current_user().await?.id)?;
@@ -249,9 +249,7 @@ impl GitHostingProvider for GitLabProvider {
         lease: ConnectionLease,
         discussions: Arc<DiscussionCache>,
     ) -> Result<GitHostingConnection, Error> {
-        let Connection::GitLab { origin } = &connection.account.connection else {
-            return Err(Error::InvalidRequest);
-        };
+        let origin = address(&connection.account.connection)?;
         let token = connection.token.as_ref().ok_or(Error::Unauthorized)?;
         let account = canonical_number(&connection.account.identity.id)
             .and_then(|id| id.parse::<UserId>().ok())

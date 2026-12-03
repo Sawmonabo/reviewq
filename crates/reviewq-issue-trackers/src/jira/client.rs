@@ -7,18 +7,17 @@ use std::sync::Arc;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use reviewq_core::Error;
-use reviewq_core::access::JIRA;
 use reviewq_core::providers::connections::{Connection, Identity, SecretToken};
 use reviewq_core::providers::http::{AUTHORIZATION, HeaderMap, HeaderValue, HttpClient, Request};
 use reviewq_core::providers::issue_trackers::services::IssueTrackerServices;
 use reviewq_core::providers::{origin, safe_label};
 use reviewq_core::settings::ConnectionLease;
-use reviewq_core::settings::scope::JiraTokenType;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use url::Url;
 
-use super::tickets;
+use super::problems::TEXTS;
+use super::{DESCRIPTOR, tickets};
 
 pub(super) const METADATA_LIMIT: usize = 1024 * 1024;
 /// Atlassian's API gateway, which a scoped Jira token reads Jira through instead of the site.
@@ -54,14 +53,12 @@ impl Jira {
         } = site;
         let id = uuid::Uuid::parse_str(tenant).map_err(|_| Error::InvalidRequest)?;
         let api = match token_type {
-            JiraTokenType::Unscoped => site.clone(),
-            JiraTokenType::Scoped if services.validation => site
+            TokenType::Unscoped => site.clone(),
+            TokenType::Scoped if services.validation => site
                 .join(&format!("ex/jira/{id}/"))
                 .map_err(|_| Error::Internal)?,
-            JiraTokenType::Scoped => {
-                Url::parse(&format!("https://{ATLASSIAN_GATEWAY}/ex/jira/{id}/"))
-                    .map_err(|_| Error::Internal)?
-            }
+            TokenType::Scoped => Url::parse(&format!("https://{ATLASSIAN_GATEWAY}/ex/jira/{id}/"))
+                .map_err(|_| Error::Internal)?,
         };
         let secret = STANDARD.encode(format!("{email}:{}", token.expose()));
         let mut auth =
@@ -108,7 +105,7 @@ impl Jira {
             url.query_pairs_mut().extend_pairs(parameters);
         }
         let request = Request {
-            texts: &JIRA,
+            texts: &TEXTS,
             url,
             headers: self.headers.clone(),
             lease: self.lease.as_ref(),
@@ -123,24 +120,34 @@ impl Jira {
 pub(super) struct Site<'a> {
     url: Url,
     email: &'a str,
-    token_type: JiraTokenType,
+    token_type: TokenType,
+}
+
+/// How a Jira token reads Jira: on the site, or through Atlassian's gateway.
+#[derive(Clone, Copy)]
+enum TokenType {
+    Unscoped,
+    Scoped,
 }
 
 impl<'a> Site<'a> {
-    /// The values of a saved Jira `connection`, its site under the `validation` rule.
+    /// The values of a saved Jira `connection`, its site under the `validation` rule:
+    /// `InvalidRequest` for another provider's connection, `Internal` when its email or token
+    /// type is missing or the token type is not one Jira offers.
     pub(super) fn parse(connection: &'a Connection, validation: bool) -> Result<Self, Error> {
-        let Connection::Jira {
-            site,
-            email,
-            token_type,
-        } = connection
-        else {
+        if connection.provider.as_str() != DESCRIPTOR.id {
             return Err(Error::InvalidRequest);
+        }
+        let email = connection.fields.get("email").ok_or(Error::Internal)?;
+        let token_type = match connection.fields.get("token_type").map(String::as_str) {
+            Some("unscoped") => TokenType::Unscoped,
+            Some("scoped") => TokenType::Scoped,
+            _ => return Err(Error::Internal),
         };
         Ok(Self {
-            url: origin(site, validation)?,
+            url: origin(&connection.origin, validation)?,
             email,
-            token_type: *token_type,
+            token_type,
         })
     }
 
@@ -151,7 +158,7 @@ impl<'a> Site<'a> {
             .join("_edge/tenant_info")
             .map_err(|_| Error::Internal)?;
         let request = Request {
-            texts: &JIRA,
+            texts: &TEXTS,
             url,
             headers: HeaderMap::new(),
             lease: None,

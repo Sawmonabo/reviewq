@@ -6,7 +6,6 @@ import type {
   Preselect,
   ProviderLists,
 } from "./generated/providers";
-import type { DefaultSkills, Provider } from "./generated/settings";
 
 /** What every screen draws provider text from: the lists the page was served with. */
 export type Providers = {
@@ -61,22 +60,6 @@ export function preselectedAgent(lists: Providers, mode: Preselect): AgentProvid
   const first = lists.agents[0];
   if (!first) throw new Error(MISSING_LISTS);
   return lists.agents.find((agent) => agent.preselectedFor.includes(mode)) ?? first;
-}
-
-/**
- * A listed agent's ID as the repository default skills type it: their closed list holds exactly
- * the agents the service lists.
- */
-export function agentKey(agent: AgentProviderInfo): keyof DefaultSkills {
-  return agent.id as keyof DefaultSkills;
-}
-
-/**
- * A listed Git hosting service's or issue tracker's ID as today's settings requests type it: their
- * closed list holds exactly the connections the service lists.
- */
-export function connectionKey(info: GitHostingProviderInfo | IssueTrackerProviderInfo): Provider {
-  return info.id as Provider;
 }
 
 function read(): Providers {

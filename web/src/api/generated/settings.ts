@@ -22,21 +22,9 @@ export type BoardSelection = "selected" | "any";
 export type CatalogKind =
   "projects" | "reviewers" | "reviewerSuggestions" | "boards" | "board" | "statuses" | "filters" | "sprints";
 /**
- * This interface was referenced by `ApiSchema`'s JSON-Schema
- * via the `definition` "ConnectionDraft".
- */
-export type ConnectionDraft = GitlabDraft | JiraDraft;
-/**
- * This interface was referenced by `ApiSchema`'s JSON-Schema
- * via the `definition` "TokenType".
- */
-export type TokenType = "scoped" | "unscoped";
-/**
- * This interface was referenced by `ApiSchema`'s JSON-Schema
- * via the `definition` "Provider".
- */
-export type Provider = "gitlab" | "jira";
-/**
+ * This interface was referenced by `undefined`'s JSON-Schema definition
+ * via the `patternProperty` "^[a-z0-9-]{1,32}$".
+ *
  * This interface was referenced by `ApiSchema`'s JSON-Schema
  * via the `definition` "TokenInput".
  */
@@ -54,6 +42,13 @@ export type TokenInput =
  */
 export type ProjectView = "member" | "starred" | "all";
 /**
+ * The kind of service a connection reaches; settings keep one connection of each.
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "ConnectionKind".
+ */
+export type ConnectionKind = "git_hosting" | "issue_tracker";
+/**
  * This interface was referenced by `ApiSchema`'s JSON-Schema
  * via the `definition` "ConnectionsState".
  */
@@ -65,16 +60,22 @@ export type ConnectionsState = "setup" | "connected" | "disconnected";
 export interface BoardScope {
   boardId: ResourceId;
   enabled: boolean;
-  jiraProjectKeys: string[];
   name: string;
   projectIds: ProjectId[];
   reviewStatusIds: ResourceId[];
   scopeId: ResourceId;
   storyPointsField: string | null;
   teamFilterId: ResourceId | null;
+  ticketProjectKeys: string[];
   type: BoardType;
 }
 /**
+ * This interface was referenced by `undefined`'s JSON-Schema definition
+ * via the `patternProperty` "^[a-z0-9-]{1,32}$".
+ *
+ * This interface was referenced by `undefined`'s JSON-Schema definition
+ * via the `patternProperty` "^[a-z0-9-]{1,32}$".
+ *
  * This interface was referenced by `ApiSchema`'s JSON-Schema
  * via the `definition` "Skill".
  */
@@ -114,31 +115,17 @@ export interface CatalogReviewer {
  */
 export interface CatalogRequest {
   boardId?: ResourceId | null;
-  connection: ConnectionDraft;
   cursor?: PageCursor | null;
   expectedRevision: Revision;
   kind: CatalogKind;
-  provider: Provider;
+  provider: ProviderId;
   q?: string | null;
   states?: string[];
   token: TokenInput;
+  values: {
+    [k: string]: string;
+  };
   view?: ProjectView | null;
-}
-/**
- * This interface was referenced by `ApiSchema`'s JSON-Schema
- * via the `definition` "GitlabDraft".
- */
-export interface GitlabDraft {
-  origin: string;
-}
-/**
- * This interface was referenced by `ApiSchema`'s JSON-Schema
- * via the `definition` "JiraDraft".
- */
-export interface JiraDraft {
-  email: string;
-  site: string;
-  tokenType: TokenType;
 }
 /**
  * The resource and event head from the same authorized snapshot.
@@ -177,12 +164,25 @@ export interface CheckoutSkills {
  * via the `definition` "CheckoutSkillsRequest".
  */
 export interface CheckoutSkillsRequest {
+  agent: ProviderId;
   checkout: string;
+  connection: ConnectionDraft;
   expectedRevision: Revision;
-  gitlab: GitlabDraft;
   projectId: ProjectId;
-  provider: ProviderId;
   token: TokenInput;
+}
+/**
+ * A drafted connection: its provider, and the value of each field the provider declares, by
+ * the field's key, without the secret field.
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "ConnectionDraft".
+ */
+export interface ConnectionDraft {
+  provider: ProviderId;
+  values: {
+    [k: string]: string;
+  };
 }
 /**
  * The resource and event head from the same authorized snapshot.
@@ -196,22 +196,21 @@ export interface CheckoutSkillsResponse {
   [k: string]: unknown;
 }
 /**
+ * A connection as saved: its provider and kind, and the value of each field the provider
+ * declares, by the field's key, without the secret field. A kind with nothing saved names the
+ * provider of that kind and has no values.
+ *
  * This interface was referenced by `ApiSchema`'s JSON-Schema
- * via the `definition` "Connections".
+ * via the `definition` "ConnectionView".
  */
-export interface Connections {
-  gitlab: GitlabConnection;
-  jira: JiraConnection;
-  [k: string]: unknown;
-}
-/**
- * This interface was referenced by `ApiSchema`'s JSON-Schema
- * via the `definition` "GitlabConnection".
- */
-export interface GitlabConnection {
+export interface ConnectionView {
   configured: boolean;
   identity: Identity | null;
-  origin: string | null;
+  kind: ConnectionKind;
+  provider: ProviderId;
+  values: {
+    [k: string]: string;
+  };
   [k: string]: unknown;
 }
 /**
@@ -225,31 +224,11 @@ export interface Identity {
 }
 /**
  * This interface was referenced by `ApiSchema`'s JSON-Schema
- * via the `definition` "JiraConnection".
- */
-export interface JiraConnection {
-  configured: boolean;
-  email: string | null;
-  identity: Identity | null;
-  site: string | null;
-  tokenType: TokenType | null;
-  [k: string]: unknown;
-}
-/**
- * This interface was referenced by `ApiSchema`'s JSON-Schema
- * via the `definition` "DefaultSkills".
- */
-export interface DefaultSkills {
-  claude: Skill | null;
-  codex: Skill | null;
-}
-/**
- * This interface was referenced by `ApiSchema`'s JSON-Schema
  * via the `definition` "DisconnectSettings".
  */
 export interface DisconnectSettings {
   expectedRevision: Revision;
-  provider: Provider;
+  provider: ProviderId;
 }
 /**
  * This interface was referenced by `ApiSchema`'s JSON-Schema
@@ -258,7 +237,12 @@ export interface DisconnectSettings {
 export interface RepositoryBinding {
   boardSelection: BoardSelection;
   checkout: string | null;
-  defaultSkills: DefaultSkills;
+  /**
+   * The skill each agent's launches start with; an agent without a key chooses at launch.
+   */
+  defaultSkills: {
+    [k: string]: Skill;
+  };
   path: string;
   projectId: ProjectId;
 }
@@ -269,7 +253,12 @@ export interface RepositoryBinding {
 export interface SaveSettings {
   draft: SettingsDraft;
   expectedRevision: Revision;
-  tokens: TokenChanges;
+  /**
+   * Each drafted connection's token, by its provider.
+   */
+  tokens: {
+    [k: string]: TokenInput;
+  };
 }
 /**
  * This interface was referenced by `ApiSchema`'s JSON-Schema
@@ -278,8 +267,10 @@ export interface SaveSettings {
 export interface SettingsDraft {
   additionalReviewerIds: ResourceId[];
   boards: SaveSettingsBoardScope[];
-  gitlab: GitlabDraft;
-  jira: JiraDraft;
+  /**
+   * One connection of each kind.
+   */
+  connections: ConnectionDraft[];
   repositories: SaveSettingsRepositoryBinding[];
 }
 /**
@@ -289,13 +280,13 @@ export interface SettingsDraft {
 export interface SaveSettingsBoardScope {
   boardId: ResourceId;
   enabled: boolean;
-  jiraProjectKeys: string[];
   name: string;
   projectIds: ProjectId[];
   reviewStatusIds: ResourceId[];
   scopeId: ResourceId;
   storyPointsField?: string | null;
   teamFilterId?: ResourceId | null;
+  ticketProjectKeys: string[];
   type: BoardType;
 }
 /**
@@ -305,25 +296,14 @@ export interface SaveSettingsBoardScope {
 export interface SaveSettingsRepositoryBinding {
   boardSelection: BoardSelection;
   checkout?: string | null;
-  defaultSkills: SaveSettingsDefaultSkills;
+  /**
+   * The skill each agent's launches start with; an agent without a key chooses at launch.
+   */
+  defaultSkills: {
+    [k: string]: Skill;
+  };
   path: string;
   projectId: ProjectId;
-}
-/**
- * This interface was referenced by `ApiSchema`'s JSON-Schema
- * via the `definition` "SaveSettingsDefaultSkills".
- */
-export interface SaveSettingsDefaultSkills {
-  claude?: Skill | null;
-  codex?: Skill | null;
-}
-/**
- * This interface was referenced by `ApiSchema`'s JSON-Schema
- * via the `definition` "TokenChanges".
- */
-export interface TokenChanges {
-  gitlab: TokenInput;
-  jira: TokenInput;
 }
 /**
  * The resource and event head from the same authorized snapshot.
@@ -343,7 +323,10 @@ export interface SettingsResponse {
 export interface SettingsView {
   additionalReviewerIds: ResourceId[];
   boards: BoardScope[];
-  connections: Connections;
+  /**
+   * One connection of each kind, in kind order.
+   */
+  connections: ConnectionView[];
   mode: ConnectionsState;
   repositories: RepositoryBinding[];
   settingsRevision: Revision;
@@ -354,10 +337,12 @@ export interface SettingsView {
  * via the `definition` "TestConnection".
  */
 export interface TestConnection {
-  connection: ConnectionDraft;
   expectedRevision: Revision;
-  provider: Provider;
+  provider: ProviderId;
   token: TokenInput;
+  values: {
+    [k: string]: string;
+  };
 }
 /**
  * This interface was referenced by `ApiSchema`'s JSON-Schema
@@ -365,7 +350,7 @@ export interface TestConnection {
  */
 export interface VerifiedConnection {
   identity: Identity;
-  provider: Provider;
+  provider: ProviderId;
   [k: string]: unknown;
 }
 /**

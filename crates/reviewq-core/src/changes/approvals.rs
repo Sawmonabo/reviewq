@@ -80,7 +80,7 @@ impl Changes<'_> {
                 personal_approval: current.personal_approval,
                 approvals: current
                     .approvals
-                    .map(|value| facts(value, source.context.gitlab_account.as_ref()))
+                    .map(|value| facts(value, source.context.identity_id.as_ref()))
                     .transpose()?,
                 rules,
                 warnings,

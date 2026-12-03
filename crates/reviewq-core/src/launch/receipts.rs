@@ -24,7 +24,7 @@ use crate::actor::{Actor, ActorScope};
 use crate::events::{Snapshot, snapshot};
 use crate::rows::{parse, parsed, path as stored_path, text};
 use crate::sessions::ObservedInput;
-use crate::settings::NativeSkill;
+use crate::settings;
 
 const RECEIPT: &str = "review_id, submission_id, state, run_id,
      (SELECT r.lead_session_key FROM runs r WHERE r.run_id=launch_attempts.run_id),
@@ -126,7 +126,7 @@ pub(crate) fn run_launch_details(
         invocation: match selection.invocation {
             StoredInvocation::Custom { prompt } => Invocation::Custom { prompt },
             StoredInvocation::Skill { path, name, args } => Invocation::Skill {
-                skill: NativeSkill {
+                skill: settings::Skill {
                     name,
                     path: AbsolutePath::from_canonical(path).map_err(|_| Error::Internal)?,
                 },
@@ -306,7 +306,7 @@ pub(super) fn project_invocation(value: Invocation) -> Result<dto::Invocation, E
     })
 }
 
-pub(super) fn skill(value: NativeSkill) -> Result<Skill, Error> {
+pub(super) fn skill(value: settings::Skill) -> Result<Skill, Error> {
     Ok(Skill {
         name: value.name,
         path: path(&value.path)?,

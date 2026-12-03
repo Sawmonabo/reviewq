@@ -94,6 +94,20 @@ impl Registries {
         &self.issue_trackers
     }
 
+    /// The error sentences of the Git hosting or issue tracker provider whose ID is `provider`,
+    /// such as the ID a stored failure keeps; `None` when no such provider is built.
+    pub fn texts(&self, provider: &ProviderId) -> Option<&'static ProviderTexts> {
+        self.git_hosting
+            .get(provider)
+            .map(|found| found.descriptor().texts)
+            .or_else(|_| {
+                self.issue_trackers
+                    .get(provider)
+                    .map(|found| found.descriptor().texts)
+            })
+            .ok()
+    }
+
     /// The format of `agent`'s own transcript files, whether or not the agent is set up here.
     pub fn transcript_format(&self, agent: &ProviderId) -> Result<&'static dyn TranscriptFormat> {
         Ok(self.agents.get(agent)?.provider.transcript())

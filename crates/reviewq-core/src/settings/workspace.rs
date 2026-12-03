@@ -1,11 +1,11 @@
 //! The workspace a save asks for and the one it verified: repositories, boards and reviewers,
 //! how a draft is checked, reduced, read and replaced, and its form in the API.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::Hash;
 use std::os::unix::ffi::OsStrExt;
 
-use reviewq_protocol::api::settings::{self as dto, BoardSelection, BoardType};
+use reviewq_protocol::api::settings::{self as dto, BoardSelection, BoardType, ConnectionKind};
 use reviewq_protocol::ids::ProviderId;
 use reviewq_protocol::ids::ResourceId;
 use reviewq_protocol::ids::numbers::Revision;
@@ -16,13 +16,13 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use super::Settings;
-use super::active::{git_hosting, issue_tracker, normalize};
-use super::connections::{SavedConnections, TokenChange, resource};
-use super::scope::Provider;
-use super::skills::NativeSkill;
+use super::active::normalize;
+use super::connections::{SavedConnections, resource};
+use super::skills::Skill;
 use crate::actor::Actor;
 use crate::events::{Snapshot, snapshot};
-use crate::providers::connections::{DraftConnection, SavedConnection};
+use crate::providers::agents::registry::AgentRegistry;
+use crate::providers::connections::{DraftConnection, SavedConnection, TokenChange};
 use crate::providers::git_hosting::GitHostingOrigin;
 use crate::providers::git_hosting::provider::GitHostingIdKind;
 use crate::providers::git_hosting::reviews::ConfiguredProject;
@@ -70,7 +70,8 @@ pub struct RepositoryBinding {
     pub path: String,
     pub checkout: Option<CheckoutBinding>,
     pub board_selection: BoardSelection,
-    pub default_skills: DefaultSkills,
+    /// The skill each agent's launches start with when none is chosen, by the agent's ID.
+    pub default_skills: BTreeMap<ProviderId, Skill>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -78,7 +79,7 @@ pub struct RepositoryDraft {
     pub project: ProjectId,
     pub checkout: Option<AbsolutePath>,
     pub board_selection: BoardSelection,
-    pub default_skills: DefaultSkills,
+    pub default_skills: BTreeMap<ProviderId, Skill>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -94,43 +95,10 @@ pub struct BoardSelectionDraft {
     pub enabled: bool,
     pub projects: Vec<ProjectId>,
     pub statuses: Vec<StatusId>,
-    pub jira_projects: Vec<String>,
+    /// The issue tracker's project keys the board's tickets are limited to.
+    pub ticket_project_keys: Vec<String>,
     pub filter: Option<FilterId>,
     pub estimate_field: Option<String>,
-}
-
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub struct DefaultSkills {
-    pub codex: Option<NativeSkill>,
-    pub claude: Option<NativeSkill>,
-}
-
-impl DefaultSkills {
-    /// The skill `agent`'s launches start with when none is chosen.
-    pub fn get(&self, agent: &ProviderId) -> Option<&NativeSkill> {
-        self.slots()
-            .into_iter()
-            .find(|(id, _)| *id == agent.as_str())
-            .and_then(|(_, skill)| skill)
-    }
-
-    /// Each slot with the ID of the agent it is for. The settings keep one slot per agent by
-    /// name until they hold one entry per agent ID.
-    fn slots(&self) -> [(&'static str, Option<&NativeSkill>); 2] {
-        [
-            ("codex", self.codex.as_ref()),
-            ("claude", self.claude.as_ref()),
-        ]
-    }
-
-    /// The slot of the agent whose ID is `agent`.
-    fn slot_mut(&mut self, agent: &str) -> Option<&mut Option<NativeSkill>> {
-        match agent {
-            "codex" => Some(&mut self.codex),
-            "claude" => Some(&mut self.claude),
-            _ => None,
-        }
-    }
 }
 
 /// A subset of the already verified workspace. Only the local proof builds this value.
@@ -175,7 +143,7 @@ pub(super) fn path(value: String) -> Result<AbsolutePath, Error> {
     AbsolutePath::from_canonical(value.into()).map_err(|_| Error::InvalidRequest)
 }
 
-pub(super) fn skill(value: NativeSkill) -> Result<dto::Skill, Error> {
+pub(super) fn skill(value: Skill) -> Result<dto::Skill, Error> {
     Ok(dto::Skill {
         name: value.name,
         path: path_text(&value.path)?,
@@ -183,26 +151,26 @@ pub(super) fn skill(value: NativeSkill) -> Result<dto::Skill, Error> {
 }
 
 /// The narrowed workspace when the draft keeps both saved connections and tokens and only
-/// removes from the saved workspace; `None` when the draft must be verified.
+/// removes from the saved workspace; `None` when the draft must be verified. `connections` holds
+/// the Git hosting connection, then the issue tracker connection.
 pub(super) fn local_reduction(
     core: &Core,
     current: &SavedConnections,
     expected: Revision,
-    gitlab: &DraftConnection,
-    jira: &DraftConnection,
+    connections: &[DraftConnection; 2],
     draft: &WorkspaceDraft,
 ) -> Result<Option<ReducedWorkspace>, Error> {
     if current.revision != expected {
         return Err(Error::StaleRevision);
     }
-    for (provider, input) in [(Provider::GitLab, gitlab), (Provider::Jira, jira)] {
+    for (kind, input) in ConnectionKind::ALL.iter().zip(connections) {
         if !matches!(input.token, TokenChange::Keep) {
             return Ok(None);
         }
         let normalized = normalize(core, input.connection.clone())?;
         if current
-            .get(provider)
-            .is_none_or(|saved| saved.account.connection != normalized)
+            .get(*kind)
+            .is_none_or(|saved| !saved.account.connection.holds(&normalized))
         {
             return Ok(None);
         }
@@ -214,8 +182,8 @@ pub(super) fn local_reduction(
 /// Git hosting provider, then, when there are boards, each board with the issue tracker.
 pub(super) async fn verify_workspace(
     core: &Core,
-    gitlab: &SavedConnection,
-    jira: &SavedConnection,
+    git_hosting: &SavedConnection,
+    issue_tracker: &SavedConnection,
     draft: WorkspaceDraft,
 ) -> Result<WorkspaceScope, Error> {
     let WorkspaceDraft {
@@ -237,7 +205,10 @@ pub(super) async fn verify_workspace(
         .iter()
         .map(|repo| &repo.project)
         .collect::<HashSet<_>>();
-    let tracker = issue_tracker(core)?;
+    let registries = core.providers()?;
+    let tracker = registries
+        .issue_trackers()
+        .get(&issue_tracker.account.connection.provider)?;
     for board in boards {
         if board.scope_id.is_empty()
             || board.scope_id.len() > 512
@@ -249,15 +220,17 @@ pub(super) async fn verify_workspace(
             || !unique(board.projects.iter())
             || board.statuses.len() > 100
             || !unique(board.statuses.iter())
-            || board.jira_projects.len() > 100
+            || board.ticket_project_keys.len() > 100
             || !tracker.valid_board_fields(board)
-            || !unique(board.jira_projects.iter())
+            || !unique(board.ticket_project_keys.iter())
         {
             return Err(Error::InvalidRequest);
         }
     }
-    let verified = git_hosting(core)?
-        .verify_projects(gitlab, &draft, &skill_rule)
+    let verified = registries
+        .git_hosting()
+        .get(&git_hosting.account.connection.provider)?
+        .verify_projects(git_hosting, &draft, &skill_rule)
         .await?;
     let mut scope = WorkspaceScope {
         repositories: verified.repositories,
@@ -266,7 +239,10 @@ pub(super) async fn verify_workspace(
     if !draft.boards.is_empty() {
         let boards = {
             let rule = |board: &BoardScope| enabled_rule(&scope, board);
-            tracker.verify_boards(jira, &draft, &rule).await?.boards
+            tracker
+                .verify_boards(issue_tracker, &draft, &rule)
+                .await?
+                .boards
         };
         scope.boards = boards;
     }
@@ -274,9 +250,11 @@ pub(super) async fn verify_workspace(
     Ok(scope)
 }
 
-/// The workspace draft from the save request, each ID read by the provider that owns it.
+/// The workspace draft from the save request, each ID read by the provider that owns it, and
+/// each default skill's key an agent `agents` holds.
 pub(super) fn draft(
     ids: ProviderIds<'_>,
+    agents: &AgentRegistry,
     boards: Vec<dto::BoardScope>,
     repositories: Vec<dto::RepositoryBinding>,
     additional_reviewers: Vec<ResourceId>,
@@ -288,7 +266,7 @@ pub(super) fn draft(
             .collect::<Result<_, _>>()?,
         repositories: repositories
             .into_iter()
-            .map(|repo| repo_draft(ids, repo))
+            .map(|repo| repo_draft(ids, agents, repo))
             .collect::<Result<_, _>>()?,
         additional_reviewers: additional_reviewers
             .iter()
@@ -307,7 +285,7 @@ pub(super) fn board(value: BoardScope) -> Result<dto::BoardScope, Error> {
         enabled: selection.enabled,
         project_ids: selection.projects,
         review_status_ids: resource_ids(&selection.statuses)?,
-        jira_project_keys: selection.jira_projects,
+        ticket_project_keys: selection.ticket_project_keys,
         team_filter_id: selection
             .filter
             .map(|id| resource(id.to_string()))
@@ -325,10 +303,11 @@ pub(super) fn repo(value: RepositoryBinding) -> Result<dto::RepositoryBinding, E
             .map(|binding| path_text(&binding.root))
             .transpose()?,
         board_selection: value.board_selection,
-        default_skills: dto::DefaultSkills {
-            codex: value.default_skills.codex.map(skill).transpose()?,
-            claude: value.default_skills.claude.map(skill).transpose()?,
-        },
+        default_skills: value
+            .default_skills
+            .into_iter()
+            .map(|(agent, chosen)| Ok((agent, skill(chosen)?)))
+            .collect::<Result<_, Error>>()?,
     })
 }
 
@@ -360,7 +339,7 @@ pub(super) fn read(db: &Database) -> Result<WorkspaceScope, Error> {
             _ => return Err(Error::Internal),
         };
         let default_skills = skills.remove(&id).unwrap_or_default();
-        if checkout.is_none() && default_skills != DefaultSkills::default() {
+        if checkout.is_none() && !default_skills.is_empty() {
             return Err(Error::Internal);
         }
         repositories.push(RepositoryBinding {
@@ -395,7 +374,7 @@ pub(super) fn read(db: &Database) -> Result<WorkspaceScope, Error> {
                 enabled: row.get(4)?,
                 projects: decode(row, 5)?,
                 statuses: decode(row, 6)?,
-                jira_projects: decode(row, 7)?,
+                ticket_project_keys: decode(row, 7)?,
                 filter: parsed_optional(row, 8)?,
                 estimate_field: row.get(9)?,
             },
@@ -432,7 +411,7 @@ pub(super) fn replace(db: &Database, origin: &str, scope: WorkspaceScope) -> Res
         let (checkout, common) = repo.checkout.as_ref().map_or((None, None), |binding| {
             (Some(bytes(&binding.root)), Some(bytes(&binding.common_dir)))
         });
-        if repo.checkout.is_none() && repo.default_skills != DefaultSkills::default() {
+        if repo.checkout.is_none() && !repo.default_skills.is_empty() {
             return Err(Error::Internal);
         }
         let selection = match repo.board_selection {
@@ -444,14 +423,12 @@ pub(super) fn replace(db: &Database, origin: &str, scope: WorkspaceScope) -> Res
              VALUES (?1,?2,?3,?4,?5)",
             params![id, repo.path, checkout, common, selection],
         )?;
-        for (agent, skill) in repo.default_skills.slots() {
-            if let Some(skill) = skill {
-                db.execute(
-                    "INSERT INTO settings_repository_skills(project_id,provider,skill,skill_path)
-                     VALUES (?1,?2,?3,?4)",
-                    params![id, agent, skill.name, bytes(&skill.path)],
-                )?;
-            }
+        for (agent, skill) in &repo.default_skills {
+            db.execute(
+                "INSERT INTO settings_repository_skills(project_id,provider,skill,skill_path)
+                 VALUES (?1,?2,?3,?4)",
+                params![id, agent.as_str(), skill.name, bytes(&skill.path)],
+            )?;
         }
         db.execute(
             "INSERT INTO settings_projects(origin,project_id) VALUES (?1,?2)",
@@ -476,7 +453,7 @@ pub(super) fn replace(db: &Database, origin: &str, scope: WorkspaceScope) -> Res
                 selection.enabled,
                 encode(&selection.projects)?,
                 encode(&selection.statuses)?,
-                encode(&selection.jira_projects)?,
+                encode(&selection.ticket_project_keys)?,
                 selection.filter.as_ref().map(FilterId::as_str),
                 selection.estimate_field,
             ],
@@ -533,10 +510,10 @@ fn subset(current: &WorkspaceScope, draft: &WorkspaceDraft) -> Option<ReducedWor
                     return None;
                 }
             }
-            (None, prior) if selection.default_skills == DefaultSkills::default() => {
+            (None, prior) if selection.default_skills.is_empty() => {
                 changed |= prior.is_some();
                 existing.checkout = None;
-                existing.default_skills = DefaultSkills::default();
+                existing.default_skills = BTreeMap::new();
             }
             _ => return None,
         }
@@ -584,7 +561,7 @@ fn subset(current: &WorkspaceScope, draft: &WorkspaceDraft) -> Option<ReducedWor
 
 /// A repository without a checkout has no default skill: a skill runs in the checkout.
 fn skill_rule(repo: &RepositoryDraft) -> Result<(), Error> {
-    if repo.default_skills.codex.is_some() || repo.default_skills.claude.is_some() {
+    if !repo.default_skills.is_empty() {
         return Err(Error::InvalidRequest);
     }
     Ok(())
@@ -617,7 +594,7 @@ fn board_draft(ids: ProviderIds<'_>, value: dto::BoardScope) -> Result<BoardSele
             .iter()
             .map(|id| ids.tracker(IssueTrackerIdKind::Status, id.as_str()))
             .collect::<Result<_, _>>()?,
-        jira_projects: value.jira_project_keys,
+        ticket_project_keys: value.ticket_project_keys,
         filter: value
             .team_filter_id
             .map(|id| ids.tracker(IssueTrackerIdKind::Filter, id.as_str()))
@@ -628,6 +605,7 @@ fn board_draft(ids: ProviderIds<'_>, value: dto::BoardScope) -> Result<BoardSele
 
 fn repo_draft(
     ids: ProviderIds<'_>,
+    agents: &AgentRegistry,
     value: dto::RepositoryBinding,
 ) -> Result<RepositoryDraft, Error> {
     ids.exact_hosting(GitHostingIdKind::Project, value.project_id.as_str())?;
@@ -635,18 +613,22 @@ fn repo_draft(
         project: value.project_id,
         checkout: value.checkout.map(path).transpose()?,
         board_selection: value.board_selection,
-        default_skills: DefaultSkills {
-            codex: value.default_skills.codex.map(skill_draft).transpose()?,
-            claude: value.default_skills.claude.map(skill_draft).transpose()?,
-        },
+        default_skills: value
+            .default_skills
+            .into_iter()
+            .map(|(agent, chosen)| {
+                agents.get(&agent)?;
+                Ok((agent, skill_draft(chosen)?))
+            })
+            .collect::<Result<_, Error>>()?,
     })
 }
 
-fn skill_draft(value: dto::Skill) -> Result<NativeSkill, Error> {
+fn skill_draft(value: dto::Skill) -> Result<Skill, Error> {
     if value.name.is_empty() || value.name.len() > 256 || value.name.chars().any(char::is_control) {
         return Err(Error::InvalidRequest);
     }
-    Ok(NativeSkill {
+    Ok(Skill {
         name: value.name,
         path: path(value.path)?,
     })
@@ -691,7 +673,7 @@ fn discovery(scope: &WorkspaceScope) -> Vec<(BoardSelectionDraft, BoardType)> {
             terms.projects = scope.projects_for(board).cloned().collect();
             terms.projects.sort_unstable();
             terms.statuses.sort_unstable();
-            terms.jira_projects.sort_unstable();
+            terms.ticket_project_keys.sort_unstable();
             (terms, board.board_type)
         })
         .collect();
@@ -700,21 +682,22 @@ fn discovery(scope: &WorkspaceScope) -> Vec<(BoardSelectionDraft, BoardType)> {
 }
 
 /// Every repository's default skills by project, in one read for all repositories.
-fn read_skills(db: &Database) -> Result<HashMap<ProjectId, DefaultSkills>, Error> {
+fn read_skills(db: &Database) -> Result<HashMap<ProjectId, BTreeMap<ProviderId, Skill>>, Error> {
     let mut query = db.prepare_cached(
         "SELECT project_id,provider,skill,skill_path FROM settings_repository_skills",
     )?;
     let mut rows = query.query([])?;
-    let mut skills = HashMap::<ProjectId, DefaultSkills>::new();
+    let mut skills = HashMap::<ProjectId, BTreeMap<ProviderId, Skill>>::new();
     while let Some(row) = rows.next()? {
         let repository = skills.entry(parsed(row, 0)?).or_default();
-        let slot = repository
-            .slot_mut(rows::text(row, 1)?)
-            .ok_or(Error::Internal)?;
-        *slot = Some(NativeSkill {
-            name: row.get(2)?,
-            path: rows::path(row.get(3)?)?,
-        });
+        let agent = ProviderId::new(rows::text(row, 1)?).map_err(|_| Error::Internal)?;
+        repository.insert(
+            agent,
+            Skill {
+                name: row.get(2)?,
+                path: rows::path(row.get(3)?)?,
+            },
+        );
     }
     Ok(skills)
 }

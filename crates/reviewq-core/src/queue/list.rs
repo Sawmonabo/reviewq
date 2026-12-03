@@ -265,7 +265,7 @@ impl Queue<'_> {
                     hide_in_progress: SafeCount::new(facets.hide_in_progress)
                         .ok_or(Error::Internal)?,
                 },
-                sync: queue_sync(&active, page.value.sync),
+                sync: queue_sync(self.core.providers()?, &active, page.value.sync),
                 settings_revision: page.value.settings_revision,
             },
             cursor: page.cursor,

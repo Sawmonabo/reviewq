@@ -199,7 +199,8 @@ impl Jira {
             }
             let status_id = numeric_id(&fields["status"]["id"]).ok_or(Error::Unavailable)?;
             if !statuses.contains(&status_id)
-                || (!spec.jira_projects.is_empty() && !spec.jira_projects.contains(&project))
+                || (!spec.ticket_project_keys.is_empty()
+                    && !spec.ticket_project_keys.contains(&project))
             {
                 return Err(Error::Conflict);
             }

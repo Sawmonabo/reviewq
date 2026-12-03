@@ -10,12 +10,16 @@ use super::keys::valid_project;
 /// a filter. A bad key or filter ID is `InvalidRequest`.
 pub(super) fn scope_clauses(board: &BoardSelectionDraft) -> Result<Vec<String>, Error> {
     let mut clauses = Vec::new();
-    if !board.jira_projects.is_empty() {
-        if board.jira_projects.iter().any(|key| !valid_project(key)) {
+    if !board.ticket_project_keys.is_empty() {
+        if board
+            .ticket_project_keys
+            .iter()
+            .any(|key| !valid_project(key))
+        {
             return Err(Error::InvalidRequest);
         }
         let projects = board
-            .jira_projects
+            .ticket_project_keys
             .iter()
             .map(|key| format!("\"{key}\""))
             .collect::<Vec<_>>();

@@ -14,14 +14,13 @@ use reviewq_utils::fs::AbsolutePath;
 
 use super::queue::{Blocked, WaitCause};
 use super::receipts::{path, project_invocation};
-use crate::access::GITLAB;
 use crate::actor::Actor;
 use crate::error::ProblemKind;
 use crate::events::Snapshot;
 use crate::providers::agents::provider::{AgentLauncher, Model, SkillOption};
 use crate::providers::git_hosting::reviews::{ConfiguredProject, ReviewSource};
 use crate::reports::reminder::Rules;
-use crate::settings::NativeSkill;
+use crate::settings::Skill;
 use crate::settings::workspace::CheckoutBinding;
 use crate::{Core, Error};
 
@@ -47,13 +46,8 @@ pub enum InvocationDraft {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Invocation {
-    Skill {
-        skill: NativeSkill,
-        args: Option<String>,
-    },
-    Custom {
-        prompt: String,
-    },
+    Skill { skill: Skill, args: Option<String> },
+    Custom { prompt: String },
 }
 
 #[derive(Clone)]
@@ -109,7 +103,7 @@ pub struct LaunchPreparation {
     pub settings: Revision,
     pub provider: ProviderId,
     pub checkout: CheckoutBinding,
-    pub default_skill: Option<NativeSkill>,
+    pub default_skill: Option<Skill>,
     pub models: Vec<Model>,
     pub skills: Vec<SkillOption>,
     pub rules: Arc<Rules>,
@@ -206,11 +200,19 @@ impl Preparer {
             .connections()
             .await
             .on(WaitCause::ReviewQ)?;
-        let reader = active
-            .reader
-            .ok_or_else(|| Error::Provider(GITLAB.problem(ProblemKind::NotConnected, None)))
-            .on(git_hosting.clone())?
-            .reviews;
+        let reader = match active.reader {
+            Some(reader) => reader.reviews,
+            None => {
+                let texts = crate::settings::git_hosting(&self.core)
+                    .on(git_hosting.clone())?
+                    .descriptor()
+                    .texts;
+                return Err(Error::Provider(
+                    texts.problem(ProblemKind::NotConnected, None),
+                ))
+                .on(git_hosting);
+            }
+        };
         let stored = self
             .core
             .queue()

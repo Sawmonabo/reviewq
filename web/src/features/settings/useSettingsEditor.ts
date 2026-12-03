@@ -2,26 +2,29 @@ import { useEffect, useRef, useState } from "react";
 import type { RefObject } from "react";
 import { ApiResponseError } from "../../api/client";
 import { disconnectSettings, readSettings, saveSettings, testConnection } from "../../api/settings";
+import type { ProviderId } from "../../api/generated/ids";
 import type {
   CatalogItem,
   Identity,
-  Provider,
   SaveSettingsBoardScope,
   SaveSettingsRepositoryBinding,
   SettingsDraft,
   SettingsView,
 } from "../../api/generated/settings";
-import { connectionKey, providers } from "../../api/providers";
+import { providers } from "../../api/providers";
 import type { Providers } from "../../api/providers";
 import { describeError } from "../../lib/presentation";
 import {
   connectionInfo,
+  draftConnection,
+  draftValues,
+  savedConnection,
   savedDraft,
   savedDrafts,
-  savedValues,
   tokenChanges,
   tokenInput,
   urlField,
+  withConnection,
   withField,
 } from "./connection-values";
 import {
@@ -41,16 +44,16 @@ import { useAgentPreferences } from "./useAgentPreferences";
 type Editor = {
   readonly snapshot: SettingsView;
   readonly draft: SettingsDraft;
-  readonly tokens: Partial<Record<Provider, string>>;
+  readonly tokens: Partial<Record<ProviderId, string>>;
   readonly scopeOrigins: ScopeOrigins;
 };
 
 type Picker = "scope" | "repositories" | "reviewers";
 
-type ScopeReset = { readonly provider: Provider; readonly picker: Picker | undefined };
+type ScopeReset = { readonly provider: ProviderId; readonly picker: Picker | undefined };
 
 type Confirmation =
-  { readonly kind: "discard" } | { readonly kind: "disconnect"; readonly provider: Provider };
+  { readonly kind: "discard" } | { readonly kind: "disconnect"; readonly provider: ProviderId };
 
 // Which save the open page's button makes; pages without one save nothing.
 type SaveArea = "workspace" | "agents" | undefined;
@@ -72,47 +75,44 @@ export function useSettingsEditor(
   { errorSummary, form, scroller }: EditorElements,
 ) {
   const lists = providers();
-  const hostingKey = connectionKey(lists.gitHosting);
-  const trackerKey = connectionKey(lists.issueTracker);
+  const hostingKey = lists.gitHosting.id;
+  const trackerKey = lists.issueTracker.id;
   const [editor, setEditor] = useState(() => fromSaved(initial, lists));
   const page = useSettingsPage();
   const [busy, setBusy] = useState(false);
-  const [testing, setTesting] = useState<Provider>();
+  const [testing, setTesting] = useState<ProviderId>();
   const [confirm, setConfirm] = useState<Confirmation>();
-  const [verified, setVerified] = useState<Partial<Record<Provider, Identity>>>({});
-  const [errors, setErrors] = useState<Partial<Record<Provider, string>>>({});
+  const [verified, setVerified] = useState<Partial<Record<ProviderId, Identity>>>({});
+  const [errors, setErrors] = useState<Partial<Record<ProviderId, string>>>({});
   const [notice, setNotice] = useState<string>();
-  const [credentialEpoch, setCredentialEpoch] = useState<Partial<Record<Provider, number>>>({});
+  const [credentialEpoch, setCredentialEpoch] = useState<Partial<Record<ProviderId, number>>>({});
   const [conflict, setConflict] = useState<SettingsView>();
   const [saved, setSaved] = useState<Exclude<SaveArea, undefined>>();
   const [catalog, setCatalog] = useState<Picker>();
   const [scopeReset, setScopeReset] = useState<ScopeReset>();
   const [showScopeErrors, setShowScopeErrors] = useState(false);
   const preferences = useAgentPreferences();
-  const tests = useRef<Partial<Record<Provider, AbortController>>>({});
+  const tests = useRef<Partial<Record<ProviderId, AbortController>>>({});
   const positions = useRef<Partial<Record<Page, number>>>({});
   const pending = useRef(false);
   const { active } = page;
   const { snapshot, draft, tokens } = editor;
   const origins = draftOrigins(draft, lists);
   // A connection's scope is wrong once its address moved away from the one the scope was read from.
-  const wrongScope: Partial<Record<Provider, boolean>> = {
+  const wrongScope: Partial<Record<ProviderId, boolean>> = {
     [hostingKey]:
       Boolean(draft.repositories.length || draft.additionalReviewerIds.length) &&
       origins[hostingKey] !== editor.scopeOrigins[hostingKey],
     [trackerKey]:
       Boolean(draft.boards.length) && origins[trackerKey] !== editor.scopeOrigins[trackerKey],
   };
-  const hosting = snapshot.connections[hostingKey];
+  const hosting = savedConnection(snapshot.connections, hostingKey);
   const hostingAddress = urlField(lists.gitHosting);
   const savedGitHosting =
     hosting.configured &&
     !wrongScope[hostingKey] &&
     origins[hostingKey] ===
-      sourceOrigin(
-        (hostingAddress && savedValues(snapshot.connections, hostingKey)[hostingAddress.key]) ??
-          null,
-      );
+      sourceOrigin((hostingAddress && hosting.values[hostingAddress.key]) ?? null);
   const savedGitHostingToken = savedGitHosting && !tokens[hostingKey];
   const sameGitHostingAccount =
     savedGitHostingToken ||
@@ -123,7 +123,7 @@ export function useSettingsEditor(
     ? {
         expectedRevision: snapshot.settingsRevision,
         provider: hostingKey,
-        connection: savedDraft(snapshot.connections, lists.gitHosting),
+        values: savedDraft(snapshot.connections, lists.gitHosting).values,
         token: tokenInput(""),
       }
     : undefined;
@@ -157,7 +157,7 @@ export function useSettingsEditor(
   useEffect(() => {
     const activeTests = tests.current;
     return () => {
-      for (const controller of Object.values(activeTests)) controller.abort();
+      for (const controller of Object.values(activeTests)) controller?.abort();
     };
   }, []);
 
@@ -176,7 +176,7 @@ export function useSettingsEditor(
     else setCatalog(picker);
   }
 
-  function askScopeReset(provider: Provider, picker?: Picker) {
+  function askScopeReset(provider: ProviderId, picker?: Picker) {
     if (!origins[provider]) {
       select("connections");
       const info = connectionInfo(lists, provider);
@@ -187,7 +187,7 @@ export function useSettingsEditor(
     setScopeReset({ provider, picker });
   }
 
-  function edit(update: (current: SettingsDraft) => SettingsDraft, provider?: Provider) {
+  function edit(update: (current: SettingsDraft) => SettingsDraft, provider?: ProviderId) {
     setEditor((previous) => ({
       ...previous,
       draft: update(previous.draft),
@@ -199,13 +199,13 @@ export function useSettingsEditor(
   }
 
   function cancelTests() {
-    for (const controller of Object.values(tests.current)) controller.abort();
+    for (const controller of Object.values(tests.current)) controller?.abort();
     setTesting(undefined);
     setVerified({});
     setErrors({});
   }
 
-  function connectionChanged(provider: Provider) {
+  function connectionChanged(provider: ProviderId) {
     setCredentialEpoch((previous) => ({ ...previous, [provider]: (previous[provider] ?? 0) + 1 }));
     tests.current[provider]?.abort();
     setTesting((value) => (value === provider ? undefined : value));
@@ -213,16 +213,16 @@ export function useSettingsEditor(
     setErrors((previous) => ({ ...previous, [provider]: undefined }));
   }
 
-  function scoped(provider: Provider) {
+  function scoped(provider: ProviderId) {
     return {
       expectedRevision: snapshot.settingsRevision,
       provider,
-      connection: draft[provider],
+      values: draftValues(draft, provider),
       token: tokenInput(tokens[provider] ?? ""),
     };
   }
 
-  async function check(provider: Provider) {
+  async function check(provider: ProviderId) {
     tests.current[provider]?.abort();
     const controller = new AbortController();
     tests.current[provider] = controller;
@@ -248,7 +248,7 @@ export function useSettingsEditor(
       name: item.label,
       type: item.boardType,
       enabled: true,
-      jiraProjectKeys: [],
+      ticketProjectKeys: [],
       projectIds: [],
       reviewStatusIds: [],
       storyPointsField: null,
@@ -308,7 +308,7 @@ export function useSettingsEditor(
     }));
   }
 
-  async function save(disconnect?: Provider) {
+  async function save(disconnect?: ProviderId) {
     const saveWorkspace = Boolean(disconnect) || saveArea === "workspace";
     if (pending.current || (!disconnect && (!pageDirty || (saveWorkspace && (catalog || stale))))) {
       return;
@@ -368,7 +368,7 @@ export function useSettingsEditor(
         setEditor({
           ...next,
           scopeOrigins: editor.scopeOrigins,
-          draft: { ...draft, [disconnect]: next.draft[disconnect] },
+          draft: withConnection(draft, draftConnection(next.draft, disconnect)),
           tokens: { ...tokens, [disconnect]: "" },
         });
         onSave();
@@ -425,7 +425,7 @@ export function useSettingsEditor(
     setShowScopeErrors(false);
   }
 
-  function setToken(provider: Provider, value: string) {
+  function setToken(provider: ProviderId, value: string) {
     connectionChanged(provider);
     setEditor((previous) => ({
       ...previous,
@@ -434,7 +434,7 @@ export function useSettingsEditor(
     setSaved(undefined);
   }
 
-  function setField(provider: Provider, key: string, value: string) {
+  function setField(provider: ProviderId, key: string, value: string) {
     connectionChanged(provider);
     edit((current) => withField(current, provider, key, value));
   }
@@ -539,7 +539,7 @@ export function useSettingsEditor(
     cancelScopeReset: () => setScopeReset(undefined),
     confirmDialog,
     cancelDialog: () => setConfirm(undefined),
-    askDisconnect: (provider: Provider) => setConfirm({ kind: "disconnect", provider }),
+    askDisconnect: (provider: ProviderId) => setConfirm({ kind: "disconnect", provider }),
     changeBoard,
     removeBoard,
     setReviewerIds,
@@ -551,7 +551,7 @@ export function useSettingsEditor(
 // The editor as saved: no token typed, and each connection's fields as the reply holds them.
 function fromSaved(snapshot: SettingsView, lists: Providers): Editor {
   const draft: SettingsDraft = {
-    ...savedDrafts(snapshot.connections, lists),
+    connections: savedDrafts(snapshot.connections, lists),
     additionalReviewerIds: snapshot.additionalReviewerIds,
     boards: snapshot.boards,
     repositories: snapshot.repositories,

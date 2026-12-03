@@ -64,7 +64,7 @@ export async function checkoutSkills(body: CheckoutSkillsRequest, signal: AbortS
   );
   if (
     result.data.projectId !== body.projectId ||
-    result.data.provider !== body.provider ||
+    result.data.provider !== body.agent ||
     result.data.settingsRevision !== body.expectedRevision
   ) {
     throw new Error("The checkout skill catalog changed.");

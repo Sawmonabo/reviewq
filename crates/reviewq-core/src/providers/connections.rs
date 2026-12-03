@@ -1,13 +1,13 @@
 //! What a Git hosting or issue tracker connection is, and the values the connection contract
 //! takes and returns.
 
+use std::collections::BTreeMap;
 use std::fmt;
 
+use reviewq_protocol::ids::ProviderId;
 use reviewq_protocol::ids::provider::{BoardId, UserId};
 
 use crate::Error;
-use crate::settings::TokenChange;
-use crate::settings::scope::{JiraTokenType, Provider};
 
 pub use reviewq_protocol::providers::FieldInput;
 
@@ -31,31 +31,26 @@ pub struct FieldChoice {
     pub label: &'static str,
 }
 
+/// A connection's values: its provider, the address its URL field holds, and each other field
+/// it declares except the secret one, by the field's key written in snake case.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub enum Connection {
-    GitLab {
-        origin: String,
-    },
-    Jira {
-        site: String,
-        email: String,
-        token_type: JiraTokenType,
-    },
+pub struct Connection {
+    pub provider: ProviderId,
+    pub origin: String,
+    pub fields: BTreeMap<String, String>,
 }
 
 impl Connection {
-    pub fn provider(&self) -> Provider {
-        match self {
-            Self::GitLab { .. } => Provider::GitLab,
-            Self::Jira { .. } => Provider::Jira,
-        }
-    }
-
-    pub fn origin(&self) -> &str {
-        match self {
-            Self::GitLab { origin } => origin,
-            Self::Jira { site, .. } => site,
-        }
+    /// Whether this saved connection is the drafted one: the same provider and address, and the
+    /// draft's value for every field the draft holds. A saved field the provider no longer
+    /// declares is not compared; the next save drops it.
+    pub fn holds(&self, draft: &Self) -> bool {
+        self.provider == draft.provider
+            && self.origin == draft.origin
+            && draft
+                .fields
+                .iter()
+                .all(|(key, value)| self.fields.get(key) == Some(value))
     }
 }
 
@@ -76,8 +71,8 @@ pub struct VerifiedAccount {
 
 impl VerifiedAccount {
     pub fn same_authority(&self, other: &Self) -> bool {
-        self.connection.provider() == other.connection.provider()
-            && self.connection.origin() == other.connection.origin()
+        self.connection.provider == other.connection.provider
+            && self.connection.origin == other.connection.origin
             && self.identity.id == other.identity.id
             && self.tenant == other.tenant
     }
@@ -108,6 +103,12 @@ impl fmt::Debug for SecretToken {
 pub struct SavedConnection {
     pub account: VerifiedAccount,
     pub token: Option<SecretToken>,
+}
+
+/// The token a drafted connection goes on with: the saved one, or a new one.
+pub enum TokenChange {
+    Keep,
+    Replace(SecretToken),
 }
 
 pub struct DraftConnection {

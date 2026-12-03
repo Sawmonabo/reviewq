@@ -4,7 +4,7 @@
 
 use std::collections::HashSet;
 
-use reviewq_protocol::api::settings as dto;
+use reviewq_protocol::api::settings::{self as dto, ConnectionKind};
 use reviewq_protocol::ids::numbers::Revision;
 use reviewq_protocol::ids::provider::UserId;
 use reviewq_protocol::ids::{PageCursor, ResourceId};
@@ -14,6 +14,7 @@ use sha2::{Digest, Sha256};
 use super::Settings;
 use super::active;
 use super::connections::{draft, resource, source_authority};
+use super::fields;
 use crate::actor::Actor;
 use crate::events::Snapshot;
 use crate::providers::connections::{
@@ -37,6 +38,8 @@ impl Settings<'_> {
         request: dto::CatalogRequest,
     ) -> Result<Snapshot<dto::CatalogResult>, Error> {
         let expected = request.expected_revision;
+        let (connection_kind, connection) =
+            fields::connection(self.core.providers()?, request.provider, request.values)?;
         let saved = self.read_credentials(actor.clone()).await?;
         let kind = catalog_kind(
             active::provider_ids(self.core)?,
@@ -47,7 +50,7 @@ impl Settings<'_> {
         let reviewers = kind == CatalogKind::Reviewers;
         let suggestions = kind == CatalogKind::ReviewerSuggestions;
         let saved_reviewers = reviewers && request.q.is_none();
-        if (reviewers || suggestions) && !matches!(request.provider, dto::Provider::Gitlab)
+        if (reviewers || suggestions) && connection_kind != ConnectionKind::GitHosting
             || (saved_reviewers || suggestions) && !matches!(&request.token, dto::TokenInput::Keep)
             || suggestions
                 && (request.q.is_some() || request.cursor.is_some() || !request.states.is_empty())
@@ -74,7 +77,7 @@ impl Settings<'_> {
         {
             return Err(Error::InvalidRequest);
         }
-        let draft = draft(request.provider, request.connection, request.token)?;
+        let draft = draft(connection, request.token)?;
         let authority = source_authority(self.core, &saved.value, expected, draft)?;
         let fingerprint = Sha256::digest(authority.token.expose().as_bytes());
         let scope = serde_json::to_vec(&(
@@ -93,11 +96,7 @@ impl Settings<'_> {
         }
         let found = if suggestions {
             let authors = self
-                .reviewer_suggestions(
-                    actor.clone(),
-                    expected,
-                    authority.connection.origin().to_owned(),
-                )
+                .reviewer_suggestions(actor.clone(), expected, authority.connection.origin.clone())
                 .await?;
             CatalogPage {
                 items: authors

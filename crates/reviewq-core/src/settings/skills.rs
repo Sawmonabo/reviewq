@@ -1,13 +1,14 @@
 //! A repository's default skills: the skills an agent offers in a checkout the settings page
 //! drafts, and the check that each saved skill exists in its checkout.
 
-use reviewq_protocol::api::settings as dto;
+use reviewq_protocol::api::settings::{self as dto, ConnectionKind};
 use reviewq_protocol::ids::ProviderId;
 use reviewq_utils::fs::AbsolutePath;
 
 use super::Settings;
 use super::active::{provider_ids, verify_draft_checkout};
 use super::connections::{draft, verify_connection};
+use super::fields;
 use super::workspace::{self, WorkspaceScope};
 use crate::Error;
 use crate::actor::Actor;
@@ -21,7 +22,7 @@ const MAX_CHECKOUT_SKILLS: usize = 256;
 
 /// A skill an agent offers in a checkout: its name and the file that defines it.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct NativeSkill {
+pub struct Skill {
     pub name: String,
     pub path: AbsolutePath,
 }
@@ -35,21 +36,27 @@ impl Settings<'_> {
         actor: Actor,
         request: dto::CheckoutSkillsRequest,
     ) -> Result<Snapshot<dto::CheckoutSkills>, Error> {
+        let registries = self.core.providers()?;
+        registries.agents().get(&request.agent)?;
+        let (kind, connection) = fields::connection(
+            registries,
+            request.connection.provider,
+            request.connection.values,
+        )?;
+        if kind != ConnectionKind::GitHosting {
+            return Err(Error::InvalidRequest);
+        }
         provider_ids(self.core)?
             .exact_hosting(GitHostingIdKind::Project, request.project_id.as_str())?;
         let expected = request.expected_revision;
-        let agent = with_program(self.core.providers()?.agents(), &request.provider)?;
+        let agent = with_program(registries.agents(), &request.agent)?;
         let checkout = workspace::path(request.checkout)?;
         let project = request.project_id.clone();
         let saved = self.read_credentials(actor.clone()).await?;
-        let input = draft(
-            dto::Provider::Gitlab,
-            dto::ConnectionDraft::Gitlab(request.gitlab),
-            request.token,
-        )?;
-        let gitlab = verify_connection(self.core, &saved.value, expected, input).await?;
+        let input = draft(connection, request.token)?;
+        let hosting = verify_connection(self.core, &saved.value, expected, input).await?;
         self.revision_snapshot(actor.clone(), expected).await?;
-        let verified = verify_draft_checkout(self.core, &gitlab, project, checkout).await?;
+        let verified = verify_draft_checkout(self.core, &hosting, project, checkout).await?;
         let offered = agent.launcher().skills(verified.root.clone()).await?;
         if offered.len() > MAX_CHECKOUT_SKILLS {
             return Err(Error::PayloadTooLarge);
@@ -60,7 +67,7 @@ impl Settings<'_> {
                 settings_revision: request.expected_revision,
                 project_id: request.project_id,
                 checkout: workspace::path_text(&verified.root)?,
-                provider: request.provider,
+                provider: request.agent,
                 skills: offered
                     .into_iter()
                     .map(|option| workspace::skill(option.skill))
@@ -74,7 +81,7 @@ impl Settings<'_> {
 /// Refuses a workspace whose default skill is not offered in its repository's checkout:
 /// `InvalidRequest` when the repository has no checkout, `PreconditionFailed` when its agent
 /// lacks its program, `NotFound` when the agent does not offer the skill there. Repositories
-/// are checked in order, and each repository's agents in the registry's order.
+/// are checked in order, and each repository's agents in the registry's order, not the map's.
 pub(super) async fn verify_skills(
     agents: &AgentRegistry,
     scope: &WorkspaceScope,

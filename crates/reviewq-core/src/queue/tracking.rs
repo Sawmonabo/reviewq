@@ -11,7 +11,6 @@ use super::Queue;
 use super::reviews::{check_observation, configured, save_observations, source};
 use crate::Core;
 use crate::Error;
-use crate::access::JIRA;
 use crate::actor::Actor;
 use crate::error::ProblemKind;
 use crate::events::{Snapshot, snapshot};
@@ -57,9 +56,15 @@ impl Queue<'_> {
             .await?;
         let mut tickets = Vec::new();
         if !prospective.candidate_tickets.is_empty() {
-            let tracker = active.tickets.ok_or_else(|| {
-                Error::Provider(JIRA.problem(ProblemKind::TicketUnverified, None))
-            })?;
+            let tracker = match active.tickets {
+                Some(tracker) => tracker,
+                None => {
+                    let texts = settings::issue_tracker(self.core)?.descriptor().texts;
+                    return Err(Error::Provider(
+                        texts.problem(ProblemKind::TicketUnverified, None),
+                    ));
+                }
+            };
             for key in prospective.candidate_tickets {
                 // Text such as `UTF-8` or `SHA-256` reads like a key. A candidate the issue
                 // tracker answers no issue for, because none has that key or the saved account

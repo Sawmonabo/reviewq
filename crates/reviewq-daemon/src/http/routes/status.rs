@@ -79,7 +79,11 @@ pub(crate) async fn status(
             settings_revision: queue.value.settings,
             configured_projects: queue.value.projects,
             total_mrs: queue.value.total_mrs,
-            sync: reviewq_core::queue::queue_sync(&active, queue.value.sync),
+            sync: reviewq_core::queue::queue_sync(
+                entry.core.providers()?,
+                &active,
+                queue.value.sync,
+            ),
         },
         cursor: queue.cursor,
     };

@@ -44,6 +44,25 @@ export default defineConfig(
         "error",
         { functions: false, classes: true, variables: true, typedefs: true },
       ],
+      "no-restricted-syntax": [
+        "error",
+        {
+          selector: "Identifier[name=/(gitlab|jira|codex|claude)/i]",
+          message: "Read a provider's name from providers().",
+        },
+        {
+          selector: "Literal[raw=/(gitlab|jira|codex|claude)/i]",
+          message: "Read a provider's name from providers().",
+        },
+        {
+          selector: "TemplateElement[value.raw=/(gitlab|jira|codex|claude)/i]",
+          message: "Read a provider's name from providers().",
+        },
+        {
+          selector: "JSXText[value=/(gitlab|jira|codex|claude)/i]",
+          message: "Read a provider's name from providers().",
+        },
+      ],
       "no-restricted-imports": [
         "error",
         {

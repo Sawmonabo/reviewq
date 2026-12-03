@@ -4,6 +4,7 @@
 use reviewq_protocol::api::queue::{self as dto, QueueSync, RefreshState};
 use reviewq_protocol::api::settings::ConnectionsState;
 use reviewq_protocol::events::ResourceKey;
+use reviewq_protocol::ids::ProviderId;
 use reviewq_protocol::ids::numbers::{EventCursor, Revision, SafeCount};
 use reviewq_protocol::reply::{ErrorBody, ErrorCode, Success};
 use reviewq_protocol::timestamp::Timestamp;
@@ -11,10 +12,10 @@ use reviewq_store::WriteTransaction;
 use reviewq_utils::clock::unix_millis;
 use rusqlite::{Connection, OptionalExtension, params};
 
-use crate::access::{GITLAB, JIRA, provider_texts};
 use crate::actor::Actor;
 use crate::error::ProblemKind;
 use crate::events::{Snapshot, snapshot};
+use crate::providers::Registries;
 use crate::providers::git_hosting::MrIdentity;
 use crate::providers::git_hosting::provider::ReviewListing;
 use crate::providers::git_hosting::reviews::{ConfiguredProject, ReviewSource};
@@ -56,7 +57,7 @@ pub struct RefreshReceipt {
     pub error: Option<SourceFailure>,
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct SourceSync {
     pub active: bool,
     pub last_attempt_at_ms: Option<i64>,
@@ -64,7 +65,7 @@ pub struct SourceSync {
     pub error: Option<SourceFailure>,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum SourceFailure {
     Unavailable,
     TooLarge,
@@ -72,10 +73,11 @@ pub enum SourceFailure {
     /// The refresh read as many pages of a project's history as one refresh reads. What it read
     /// is saved, and the next refresh goes on from there.
     CatchingUp,
-    /// GitLab or Jira answered for a reason the queue names in that provider's sentence. A
-    /// stored wait keeps no length: the background refresh waits it out.
+    /// A provider answered for a reason the queue names in that provider's sentence, found by
+    /// its ID when the failure is shown. A stored wait keeps no length: the background refresh
+    /// waits it out.
     Source {
-        provider: &'static str,
+        provider: ProviderId,
         kind: ProblemKind,
     },
 }
@@ -93,9 +95,12 @@ impl SourceFailure {
                 | ProblemKind::BotCheck
                 | ProblemKind::RefusedPage
                 | ProblemKind::Refused
-                | ProblemKind::RateLimited => Self::Source {
-                    provider: problem.provider,
-                    kind: problem.kind,
+                | ProblemKind::RateLimited => match ProviderId::new(problem.provider) {
+                    Ok(provider) => Self::Source {
+                        provider,
+                        kind: problem.kind,
+                    },
+                    Err(_) => Self::Unavailable,
                 },
                 ProblemKind::InvalidAddress
                 | ProblemKind::Rejected
@@ -111,33 +116,34 @@ impl SourceFailure {
 
     /// The stored code and provider of each failure, in the schema's `CHECK` lists. A Settings
     /// address refusal never comes from a refresh, so it stores as `unavailable`, and so does a
-    /// reason the provider named never gives.
-    fn stored(self) -> (&'static str, Option<&'static str>) {
+    /// reason the provider named never gives. Only a read through a provider's API gateway is
+    /// answered by the gateway's page.
+    fn stored(&self) -> (&'static str, Option<&str>) {
         use ProblemKind::{BotCheck, GatewayPage, RateLimited, Refused, RefusedPage, WrongAddress};
-        let code = match self {
+        let (provider, kind) = match self {
             Self::Unavailable => return ("unavailable", None),
             Self::TooLarge => return ("too_large", None),
             Self::Interrupted => return ("interrupted", None),
             Self::CatchingUp => return ("catching_up", None),
-            Self::Source { provider, kind } => match (provider, kind) {
-                ("gitlab" | "jira", Refused) => "refused",
-                ("gitlab" | "jira", WrongAddress) => "wrong_address",
-                ("jira", GatewayPage) => "gateway_page",
-                ("gitlab" | "jira", BotCheck) => "bot_check",
-                ("gitlab" | "jira", RefusedPage) => "refused_page",
-                ("gitlab" | "jira", RateLimited) => "wait",
-                _ => return ("unavailable", None),
-            },
+            Self::Source { provider, kind } => (provider, kind),
         };
-        let Self::Source { provider, .. } = self else {
-            return (code, None);
+        let code = match kind {
+            Refused => "refused",
+            WrongAddress => "wrong_address",
+            GatewayPage => "gateway_page",
+            BotCheck => "bot_check",
+            RefusedPage => "refused_page",
+            RateLimited => "wait",
+            _ => return ("unavailable", None),
         };
-        (code, Some(provider))
+        (code, Some(provider.as_str()))
     }
 
+    /// The failure stored as `code` with `provider`, the ID of the provider whose sentence it
+    /// is shown in.
     fn read(code: &str, provider: Option<&str>) -> Result<Self, Error> {
         use ProblemKind::{BotCheck, GatewayPage, RateLimited, Refused, RefusedPage, WrongAddress};
-        let texts = match provider {
+        let provider = match provider {
             None => {
                 return match code {
                     "unavailable" => Ok(Self::Unavailable),
@@ -147,9 +153,7 @@ impl SourceFailure {
                     _ => Err(Error::Internal),
                 };
             }
-            Some("gitlab") => &GITLAB,
-            Some("jira") => &JIRA,
-            Some(_) => return Err(Error::Internal),
+            Some(provider) => ProviderId::new(provider).map_err(|_| Error::Internal)?,
         };
         let kind = match code {
             "refused" => Refused,
@@ -160,10 +164,7 @@ impl SourceFailure {
             "wait" => RateLimited,
             _ => return Err(Error::Internal),
         };
-        Ok(Self::Source {
-            provider: texts.provider,
-            kind,
-        })
+        Ok(Self::Source { provider, kind })
     }
 }
 
@@ -173,7 +174,7 @@ impl Queue<'_> {
         let active = self.core.settings().connections().await?;
         let state = self.refresh_sync(actor, active.revision).await?;
         Ok(Snapshot {
-            value: queue_sync(&active, state.value),
+            value: queue_sync(self.core.providers()?, &active, state.value),
             cursor: state.cursor,
         })
     }
@@ -205,12 +206,13 @@ impl Queue<'_> {
         })
         .await
         .map_err(|_| Error::Internal)??;
-        project(receipt)
+        project(self.core.providers()?, receipt)
     }
 
     /// The receipt of one refresh attempt.
     pub async fn refresh_receipt(&self, id: EventCursor) -> Result<dto::RefreshResponse, Error> {
-        project(self.read_receipt(Actor::local_operator(), id).await?)
+        let receipt = self.read_receipt(Actor::local_operator(), id).await?;
+        project(self.core.providers()?, receipt)
     }
 
     pub async fn refresh_sync(
@@ -361,9 +363,15 @@ impl Queue<'_> {
 }
 
 /// The sync state the queue page and the agent tools show, from the active settings and the
-/// stored attempts.
-pub fn queue_sync(active: &ActiveConnections, sync: SourceSync) -> QueueSync {
-    let error = sync.error.map(source_failure);
+/// stored attempts, a provider's failure in the sentence of the provider `registries` holds.
+pub fn queue_sync(
+    registries: &Registries,
+    active: &ActiveConnections,
+    sync: SourceSync,
+) -> QueueSync {
+    let error = sync
+        .error
+        .map(|failure| source_failure(registries, failure));
     QueueSync {
         mode: if active.collection_enabled {
             ConnectionsState::Connected
@@ -414,7 +422,7 @@ pub async fn refresh_queue(
                 )
                 .await
             }
-            None => scan(reader, workspace.projects)
+            None => scan(core, reader, workspace.projects)
                 .await
                 .map(SourceObservation::validation),
         }
@@ -544,7 +552,10 @@ fn finish(
             Some(rows) => (Some(rows), None),
             None => return supersede_refresh(tx, attempt, now),
         },
-        Err(error) => (None, Some(error.stored())),
+        Err(error) => {
+            let (code, provider) = error.stored();
+            (None, Some((code, provider.map(str::to_owned))))
+        }
     };
     let terminal = if error.is_some() {
         RefreshState::Failed
@@ -635,15 +646,17 @@ fn cursor(value: i64) -> Result<EventCursor, Error> {
 }
 
 async fn scan(
+    core: &Core,
     source: &dyn ReviewListing,
     projects: Vec<ConfiguredProject>,
 ) -> Result<Vec<ReviewSource>, Error> {
+    let texts = settings::git_hosting(core)?.descriptor().texts;
     let mut reviews = Vec::new();
     for project in projects {
         let records = source
             .reviews(project)
             .await
-            .map_err(|error| error.refused_by(&GITLAB))?;
+            .map_err(|error| error.refused_by(texts))?;
         if records.len() > MAX_PUBLICATION_REVIEWS - reviews.len() {
             return Err(Error::PayloadTooLarge);
         }
@@ -652,7 +665,10 @@ async fn scan(
     Ok(reviews)
 }
 
-fn project(stored: Snapshot<RefreshReceipt>) -> Result<dto::RefreshResponse, Error> {
+fn project(
+    registries: &Registries,
+    stored: Snapshot<RefreshReceipt>,
+) -> Result<dto::RefreshResponse, Error> {
     let value = stored.value;
     Ok(Success {
         data: dto::RefreshReceipt {
@@ -667,18 +683,21 @@ fn project(stored: Snapshot<RefreshReceipt>) -> Result<dto::RefreshResponse, Err
                 .total_rows
                 .map(|rows| SafeCount::new(rows).ok_or(Error::Internal))
                 .transpose()?,
-            error: value.error.map(source_failure),
+            error: value
+                .error
+                .map(|failure| source_failure(registries, failure)),
         },
         cursor: stored.cursor,
     })
 }
 
-/// The queue's sentence for the failure a refresh recorded.
-fn source_failure(failure: SourceFailure) -> ErrorBody {
-    if let SourceFailure::Source { provider, kind } = failure
-        && let Some(texts) = provider_texts(provider)
+/// The queue's sentence for the failure a refresh recorded: a provider's failure in the
+/// sentence of the provider whose ID it stored.
+fn source_failure(registries: &Registries, failure: SourceFailure) -> ErrorBody {
+    if let SourceFailure::Source { provider, kind } = &failure
+        && let Some(texts) = registries.texts(provider)
     {
-        return ErrorBody::from(&Error::Provider(texts.problem(kind, None)));
+        return ErrorBody::from(&Error::Provider(texts.problem(*kind, None)));
     }
     let (code, message, retryable) = match failure {
         SourceFailure::Unavailable | SourceFailure::Source { .. } => (
@@ -697,8 +716,16 @@ fn source_failure(failure: SourceFailure) -> ErrorBody {
             true,
         ),
         SourceFailure::CatchingUp => {
+            let texts = registries
+                .git_hosting()
+                .iter()
+                .next()
+                .map(|provider| provider.descriptor().texts);
+            let Some(texts) = texts else {
+                return ErrorBody::from(&Error::Unavailable);
+            };
             return ErrorBody::from(&Error::Provider(
-                GITLAB.problem(ProblemKind::CatchingUp, None),
+                texts.problem(ProblemKind::CatchingUp, None),
             ));
         }
     };

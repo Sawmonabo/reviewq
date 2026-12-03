@@ -3,13 +3,14 @@
 
 use std::sync::Arc;
 
+use reviewq_protocol::api::settings::ConnectionKind;
 use reviewq_protocol::ids::ProviderId;
 use reviewq_protocol::ids::numbers::Revision;
 use reviewq_protocol::ids::provider::{ProjectId, UserId};
 use reviewq_utils::fs::AbsolutePath;
 use tokio::sync::Mutex;
 
-use crate::access::{GITLAB, JIRA};
+use super::fields::declared;
 use crate::actor::Actor;
 use crate::changes::State as ChangeState;
 use crate::changes::discussions::observations::DiscussionCache;
@@ -35,7 +36,8 @@ pub struct ActiveConnections {
     pub scope: Arc<WorkspaceScope>,
     pub collection_enabled: bool,
     pub configured: bool,
-    pub gitlab_account: Option<UserId>,
+    /// The Git hosting connection's identity ID.
+    pub identity_id: Option<UserId>,
 }
 
 /// The revision of the actual verified credentials used for remote I/O. It reaches core without
@@ -79,19 +81,30 @@ impl Settings<'_> {
         };
         let [hosting, tracker] = saved.by_kind;
         let configured = hosting.is_some() || tracker.is_some();
-        let gitlab_account = hosting
+        let identity_id = hosting
             .as_ref()
             .and_then(|account| account.account.identity.id.parse().ok());
+        let registries = self.core.providers()?;
         let tickets = match tracker {
-            Some(saved) if saved.token.is_some() => {
-                Some(issue_tracker(self.core)?.connect(&saved, lease.clone())?)
-            }
+            Some(saved) if saved.token.is_some() => Some(
+                registries
+                    .issue_trackers()
+                    .get(&saved.account.connection.provider)
+                    .map_err(|_| Error::Internal)?
+                    .connect(&saved, lease.clone())?,
+            ),
             _ => None,
         };
         let discussions = Arc::new(DiscussionCache::default());
         let (reader, collection_enabled) = match hosting {
             Some(saved) if saved.token.is_some() => (
-                Some(git_hosting(self.core)?.connect(&saved, lease, discussions.clone())?),
+                Some(
+                    registries
+                        .git_hosting()
+                        .get(&saved.account.connection.provider)
+                        .map_err(|_| Error::Internal)?
+                        .connect(&saved, lease, discussions.clone())?,
+                ),
                 tickets.is_some(),
             ),
             Some(_) => (None, false),
@@ -111,13 +124,13 @@ impl Settings<'_> {
             scope: Arc::new(saved.scope),
             collection_enabled,
             configured,
-            gitlab_account,
+            identity_id,
         };
         *guard = Some(active.clone());
         Ok(active)
     }
 
-    /// The current GitLab reader, or `Unavailable` when none is connected.
+    /// The current Git hosting reader, or `Unavailable` when none is connected.
     pub async fn reader(&self) -> Result<Arc<dyn ReviewListing>, Error> {
         self.connections()
             .await?
@@ -127,16 +140,27 @@ impl Settings<'_> {
     }
 }
 
-/// The built Git hosting provider, from the registries start-up installed.
+/// The built Git hosting provider: the first the registry start-up installed lists.
 pub(crate) fn git_hosting(core: &Core) -> Result<&Arc<dyn GitHostingProvider>, Error> {
-    let id = ProviderId::new(GITLAB.provider).map_err(|_| Error::Internal)?;
-    core.providers()?.git_hosting().get(&id)
+    core.providers()?
+        .git_hosting()
+        .iter()
+        .next()
+        .ok_or(Error::Internal)
 }
 
-/// The built issue tracker provider, from the registries start-up installed.
-pub(super) fn issue_tracker(core: &Core) -> Result<&Arc<dyn IssueTrackerProvider>, Error> {
-    let id = ProviderId::new(JIRA.provider).map_err(|_| Error::Internal)?;
-    core.providers()?.issue_trackers().get(&id)
+/// The built issue tracker provider: the first the registry start-up installed lists.
+pub(crate) fn issue_tracker(core: &Core) -> Result<&Arc<dyn IssueTrackerProvider>, Error> {
+    core.providers()?
+        .issue_trackers()
+        .iter()
+        .next()
+        .ok_or(Error::Internal)
+}
+
+/// The kind of connection `provider` makes; `InvalidRequest` when no registry holds it.
+pub(super) fn kind_of(core: &Core, provider: &ProviderId) -> Result<ConnectionKind, Error> {
+    Ok(declared(core.providers()?, provider)?.0)
 }
 
 /// The built Git hosting and issue tracker providers, as the readers of their own IDs.
@@ -154,16 +178,25 @@ pub(super) async fn verify_draft_checkout(
     project: ProjectId,
     checkout: AbsolutePath,
 ) -> Result<CheckoutBinding, Error> {
-    git_hosting(core)?
+    core.providers()?
+        .git_hosting()
+        .get(&saved.account.connection.provider)?
         .verify_draft_checkout(saved, project, checkout)
         .await
 }
 
 /// The draft's syntactic form, from the provider it names, before a saved token is chosen.
 pub(super) fn normalize(core: &Core, draft: Connection) -> Result<Connection, Error> {
-    match draft {
-        Connection::GitLab { .. } => git_hosting(core)?.normalize(draft),
-        Connection::Jira { .. } => issue_tracker(core)?.normalize(draft),
+    let registries = core.providers()?;
+    match kind_of(core, &draft.provider)? {
+        ConnectionKind::GitHosting => registries
+            .git_hosting()
+            .get(&draft.provider)?
+            .normalize(draft),
+        ConnectionKind::IssueTracker => registries
+            .issue_trackers()
+            .get(&draft.provider)?
+            .normalize(draft),
     }
 }
 
@@ -172,9 +205,23 @@ pub(super) async fn verify(
     core: &Core,
     authority: ConnectionAuthority,
 ) -> Result<VerifiedAccount, Error> {
-    match authority.connection {
-        Connection::GitLab { .. } => git_hosting(core)?.verify(authority).await,
-        Connection::Jira { .. } => issue_tracker(core)?.verify(authority).await,
+    let registries = core.providers()?;
+    let provider = &authority.connection.provider;
+    match kind_of(core, provider)? {
+        ConnectionKind::GitHosting => {
+            registries
+                .git_hosting()
+                .get(provider)?
+                .verify(authority)
+                .await
+        }
+        ConnectionKind::IssueTracker => {
+            registries
+                .issue_trackers()
+                .get(provider)?
+                .verify(authority)
+                .await
+        }
     }
 }
 
@@ -190,8 +237,22 @@ pub(super) async fn catalog(
     }) {
         return Err(Error::InvalidRequest);
     }
-    match authority.connection {
-        Connection::GitLab { .. } => git_hosting(core)?.catalog(authority, query).await,
-        Connection::Jira { .. } => issue_tracker(core)?.catalog(authority, query).await,
+    let registries = core.providers()?;
+    let provider = &authority.connection.provider;
+    match kind_of(core, provider)? {
+        ConnectionKind::GitHosting => {
+            registries
+                .git_hosting()
+                .get(provider)?
+                .catalog(authority, query)
+                .await
+        }
+        ConnectionKind::IssueTracker => {
+            registries
+                .issue_trackers()
+                .get(provider)?
+                .catalog(authority, query)
+                .await
+        }
     }
 }

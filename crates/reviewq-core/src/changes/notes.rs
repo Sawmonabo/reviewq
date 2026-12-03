@@ -50,7 +50,7 @@ impl Scope {
             review: review.to_string(),
             revision,
             settings: source.context.revision.get(),
-            account: source.context.gitlab_account.clone(),
+            account: source.context.identity_id.clone(),
             epoch: epoch.get(),
             journal_head: source.cursor.max(epoch).get(),
             observation: None,
