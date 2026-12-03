@@ -39,7 +39,7 @@ The actual handler captures run, lead, draft and submission ID when the user sen
 
 **File order.** Imports; types (a union or an `as const` object, never `enum`); constants; the exported component the file is named for; its private helpers. One exported component per file, named after the file; small private helper components may sit below it. Never declare a component inside another component, and declare nothing inside a component that does not depend on its props or state. A file's main type comes first among its types. A type derived from a constant with `typeof` sits below that constant.
 
-**Checked by.** Review checks the order and that the exported component comes first. ESLint's React Hooks rules include `react-hooks/static-components`, which refuses a component declared inside another.
+**Checked by.** `@typescript-eslint/no-use-before-define` (types and constants above their users; a `function` helper may sit below), `react-refresh/only-export-components`, `react-hooks/static-components`, `no-restricted-imports` (no import of a file named for a kind of thing), and TypeScript's `erasableSyntaxOnly` (no `enum`, no parameter properties). Review checks that the exported component comes first.
 
 **Watch for.** A helper placed below the component is a `function` declaration, or is used only when the component renders, because a `const` is not there yet while the file loads. Import sorting stays off: stylesheet imports set which style wins.
 

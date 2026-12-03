@@ -2,6 +2,26 @@ import { decodeUtf8, readBoundedBytes } from "./bounded-bytes";
 import { UNAVAILABLE_TEXT } from "../lib/presentation";
 import type { Failure } from "./generated/reply";
 
+export class ApiResponseError extends Error {
+  readonly code: string;
+  readonly retryable: boolean;
+
+  constructor(code: string, message: string, retryable: boolean) {
+    super(message);
+    this.code = code;
+    this.retryable = retryable;
+  }
+}
+
+export class ApiTransportError extends Error {
+  readonly status: number | undefined;
+
+  constructor(message: string, status?: number) {
+    super(message);
+    this.status = status;
+  }
+}
+
 let browserProof: Promise<string> | undefined;
 
 export async function read<T>(
@@ -152,24 +172,4 @@ function failure(payload: unknown): Failure | undefined {
   if (typeof code !== "string" || typeof message !== "string" || typeof retryable !== "boolean")
     return undefined;
   return payload as Failure;
-}
-
-export class ApiResponseError extends Error {
-  readonly code: string;
-  readonly retryable: boolean;
-
-  constructor(code: string, message: string, retryable: boolean) {
-    super(message);
-    this.code = code;
-    this.retryable = retryable;
-  }
-}
-
-export class ApiTransportError extends Error {
-  readonly status: number | undefined;
-
-  constructor(message: string, status?: number) {
-    super(message);
-    this.status = status;
-  }
 }

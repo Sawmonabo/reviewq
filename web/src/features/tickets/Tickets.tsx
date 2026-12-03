@@ -42,6 +42,16 @@ export default function Tickets({ keys }: { readonly keys: readonly string[] }) 
   );
 }
 
+const TicketMarkdown = memo(function TicketMarkdown({
+  body,
+  base,
+}: {
+  readonly body: string;
+  readonly base?: string | undefined;
+}) {
+  return <MarkdownContent source={body} base={base} />;
+});
+
 function TicketDetail({ ticketKey }: { readonly ticketKey: string }) {
   const { ticket, order, trail, state, select, retry } = useTicket(ticketKey);
   if (!ticket)
@@ -198,16 +208,6 @@ function TicketDetail({ ticketKey }: { readonly ticketKey: string }) {
     </>
   );
 }
-
-const TicketMarkdown = memo(function TicketMarkdown({
-  body,
-  base,
-}: {
-  readonly body: string;
-  readonly base?: string | undefined;
-}) {
-  return <MarkdownContent source={body} base={base} />;
-});
 
 function CommentCard({
   comment,

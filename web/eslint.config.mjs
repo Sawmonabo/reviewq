@@ -1,6 +1,7 @@
 import js from "@eslint/js";
 import { defineConfig, globalIgnores } from "eslint/config";
 import reactHooks from "eslint-plugin-react-hooks";
+import { reactRefresh } from "eslint-plugin-react-refresh";
 import globals from "globals";
 import tseslint from "typescript-eslint";
 
@@ -27,6 +28,7 @@ export default defineConfig(
       tseslint.configs.recommendedTypeChecked,
       reactHooks.configs.flat.recommended,
     ],
+    plugins: { "react-refresh": reactRefresh.plugin },
     languageOptions: {
       globals: globals.browser,
       parserOptions: { projectService: true, tsconfigRootDir: import.meta.dirname },
@@ -37,6 +39,23 @@ export default defineConfig(
         "error",
         { selector: "typeLike", format: ["PascalCase"] },
       ],
+      // Functions are left alone: a component comes first and its helpers sit below it.
+      "@typescript-eslint/no-use-before-define": [
+        "error",
+        { functions: false, classes: true, variables: true, typedefs: true },
+      ],
+      "no-restricted-imports": [
+        "error",
+        {
+          patterns: [
+            {
+              group: ["**/utils", "**/helpers", "**/constants", "**/enums", "**/types", "**/index"],
+              message: "Name the file for what it holds.",
+            },
+          ],
+        },
+      ],
+      "react-refresh/only-export-components": "error",
     },
   },
   {

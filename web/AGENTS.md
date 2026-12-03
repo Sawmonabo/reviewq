@@ -11,6 +11,6 @@
 - Name a file for what it holds; never `types.ts`, `utils.ts`, `helpers.ts`, `constants.ts`, `enums.ts` or `index.ts`.
 - Order every file: imports; types (a union or an `as const` object, never `enum`); constants; the exported component the file is named for; its private helpers. One exported component per file; never declare a component inside another.
 - A helper below the component is a `function` declaration, or is used only while the component renders. Keep import order as written: stylesheet imports set which style wins.
-- Review checks the order and that the exported component comes first; ESLint's `react-hooks/static-components` refuses a component declared inside another.
+- ESLint checks the order (`@typescript-eslint/no-use-before-define`: types and constants above their users), that a component file exports only components (`react-refresh/only-export-components`), a component declared inside another (`react-hooks/static-components`) and an import of a file named for a kind of thing (`no-restricted-imports`). TypeScript's `erasableSyntaxOnly` refuses `enum` and parameter properties. Review checks that the exported component comes first.
 - Apply the order to every file you touch, in the same change.
 - Do not edit the type modules in `src/api/generated/`; run `make types`. Run `make web-check` for static checks (it also lints the Claude Code plugin's scripts), `make web-build` for the production bundle, and `make web-test` for browser tests.

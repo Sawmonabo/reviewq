@@ -50,13 +50,13 @@ export function openTranscriptStream(
 ): TranscriptStream {
   const { runId, sessionKey } = address;
   let initialized = false;
+  const firstRead = window.setTimeout(firstPage, 50);
   function firstPage() {
     if (initialized) return;
     initialized = true;
     window.clearTimeout(firstRead);
     handlers.start();
   }
-  const firstRead = window.setTimeout(firstPage, 50);
   let stream: EventSource | undefined;
   let pauseTimer: number | undefined;
   let interrupted = false;

@@ -29,6 +29,15 @@ type Selection = {
   readonly paragraph?: true;
 };
 
+const authored = { tbody: ThreadTableBody };
+const AuthoredContent = memo(function AuthoredContent({
+  nodes,
+}: {
+  readonly nodes: readonly RootContent[];
+}) {
+  return <MarkdownTree tree={{ type: "root", children: [...nodes] }} components={authored} />;
+});
+
 export function RichReport({
   historyAccess,
   document: reader,
@@ -599,15 +608,6 @@ export function RichReport({
     </section>
   );
 }
-
-const AuthoredContent = memo(function AuthoredContent({
-  nodes,
-}: {
-  readonly nodes: readonly RootContent[];
-}) {
-  return <MarkdownTree tree={{ type: "root", children: [...nodes] }} components={authored} />;
-});
-const authored = { tbody: ThreadTableBody };
 
 function takeFocus(card: HTMLElement | null) {
   card?.focus({ preventScroll: true });

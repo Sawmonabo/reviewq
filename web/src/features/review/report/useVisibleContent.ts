@@ -16,13 +16,6 @@ export function useVisibleContent(
     const visible = new Set<Element>();
     const observed = new Set<Element>();
     let finished = false;
-    function report() {
-      if (finished || !identity || !visible.size || document.visibilityState !== "visible") return;
-      finished = true;
-      notify(identity);
-      observer.disconnect();
-      mutation?.disconnect();
-    }
     const observer = new IntersectionObserver(
       (entries) => {
         for (const entry of entries) {
@@ -48,6 +41,13 @@ export function useVisibleContent(
         }
     }
     const mutation = selector ? new MutationObserver(synchronize) : undefined;
+    function report() {
+      if (finished || !identity || !visible.size || document.visibilityState !== "visible") return;
+      finished = true;
+      notify(identity);
+      observer.disconnect();
+      mutation?.disconnect();
+    }
     mutation?.observe(node, { childList: true, subtree: true });
     synchronize();
     document.addEventListener("visibilitychange", report);

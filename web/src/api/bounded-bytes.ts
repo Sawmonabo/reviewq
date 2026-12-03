@@ -1,3 +1,5 @@
+export class ResponseSizeLimit extends Error {}
+
 const UTF8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 const ENCODER = new TextEncoder();
 
@@ -45,5 +47,3 @@ export async function readBoundedBytes(response: Response, limit: number): Promi
     reader.releaseLock();
   }
 }
-
-export class ResponseSizeLimit extends Error {}
