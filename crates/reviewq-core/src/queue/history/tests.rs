@@ -17,7 +17,7 @@ fn key(text: &str) -> TicketKey {
 
 fn row(iid: u64, updated_at_ms: i64, closed: bool, ticket: &str) -> ProjectHistoryRow {
     ProjectHistoryRow {
-        iid: MergeRequestIid::try_from(iid).unwrap(),
+        iid: MergeRequestIid::new(&iid.to_string()).unwrap(),
         title: format!("{ticket} Retry the export"),
         branch: "feature/export".into(),
         updated_at_ms,
@@ -62,7 +62,7 @@ fn saved_pages_keep_the_newest_update_and_join_up() {
             .unwrap();
         let project = ConfiguredProject {
             origin: GitHostingOrigin::from_canonical("https://git.example").unwrap(),
-            project_id: ProjectId::try_from(1_u64).unwrap(),
+            project_id: ProjectId::new("1").unwrap(),
         };
         let start = store.project_history_start(project.clone()).await.unwrap();
         assert_eq!(start.watermark, None);
@@ -89,7 +89,7 @@ fn saved_pages_keep_the_newest_update_and_join_up() {
                     .unwrap()
                     .unwrap()
                     .into_iter()
-                    .map(|candidate| candidate.iid.get())
+                    .map(|candidate| candidate.iid.as_str().parse::<u64>().unwrap())
                     .collect::<Vec<_>>()
             }
         };

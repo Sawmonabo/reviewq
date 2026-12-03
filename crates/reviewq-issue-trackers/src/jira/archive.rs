@@ -11,7 +11,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::boards::numeric_id;
-use super::client::{Jira, METADATA_LIMIT};
+use super::client::{Jira, METADATA_LIMIT, jira_id, number};
 use super::issues::{next_page_agrees, validate_token};
 use super::jql::scope_clauses;
 use super::keys::{split_key, valid_issue_key};
@@ -39,7 +39,7 @@ impl Jira {
         if keys.len() > 8192 || keys.iter().any(|key| !valid_issue_key(key.as_str())) {
             return Err(Error::InvalidRequest);
         }
-        let id = board.selection.board_id;
+        let id = number(board.selection.board_id.as_str())?;
         let (_, kind) = self.board_kind(id).await?;
         if kind != board.board_type {
             return Err(Error::Unavailable);
@@ -71,8 +71,8 @@ impl Jira {
                         && let Some(id) = numeric_id(&sprint["id"]).filter(|id| known.contains(id))
                     {
                         membership.pairs.insert(SprintPair {
-                            board: board.selection.board_id,
-                            sprint: id,
+                            board: board.selection.board_id.clone(),
+                            sprint: jira_id(id)?,
                         });
                     }
                     if let Some(closed) = closed.filter(|value| !value.is_null()) {
@@ -85,8 +85,8 @@ impl Jira {
                                 numeric_id(&sprint["id"]).filter(|id| known.contains(id))
                             {
                                 membership.pairs.insert(SprintPair {
-                                    board: board.selection.board_id,
-                                    sprint: id,
+                                    board: board.selection.board_id.clone(),
+                                    sprint: jira_id(id)?,
                                 });
                             }
                         }
@@ -124,7 +124,9 @@ impl Jira {
         for _ in 0..2000 {
             let response = self.sprint_page(board, start, true).await?;
             for sprint in response.items {
-                if sprint.board != board || !known.insert(sprint.id) {
+                if number(sprint.board.as_str()) != Ok(board)
+                    || !known.insert(number(sprint.id.as_str())?)
+                {
                     return Err(Error::Conflict);
                 }
                 if known.len() > 8192 {

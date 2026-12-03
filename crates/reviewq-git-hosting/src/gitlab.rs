@@ -27,10 +27,10 @@ use reviewq_core::settings::workspace::{
     CheckoutBinding, RepositoryBinding, RepositoryDraft, WorkspaceDraft,
 };
 use reviewq_core::settings::{ConnectionLease, read_checkout};
-use reviewq_protocol::ids::provider::{IdForm, ProjectId};
+use reviewq_protocol::ids::provider::{IdForm, ProjectId, UserId};
 use reviewq_utils::fs::AbsolutePath;
 
-use client::{GitLab, canonical_number, valid_id};
+use client::{GitLab, canonical_number};
 
 mod approvals;
 mod change_reads;
@@ -221,10 +221,10 @@ impl GitHostingProvider for GitLabProvider {
             let gitlab = self.open(connection, Error::PreconditionFailed)?;
             let mut repositories = Vec::with_capacity(draft.repositories.len());
             for repo in &draft.repositories {
-                let path = gitlab.verify_project(repo.project).await?;
+                let path = gitlab.verify_project(&repo.project).await?;
                 let checkout = match &repo.checkout {
                     Some(checkout) => {
-                        Some(checked_checkout(&gitlab, repo.project, checkout).await?)
+                        Some(checked_checkout(&gitlab, repo.project.clone(), checkout).await?)
                     }
                     None => {
                         skill_rule(repo)?;
@@ -232,7 +232,7 @@ impl GitHostingProvider for GitLabProvider {
                     }
                 };
                 repositories.push(RepositoryBinding {
-                    project: repo.project,
+                    project: repo.project.clone(),
                     path,
                     checkout,
                     board_selection: repo.board_selection,
@@ -253,13 +253,8 @@ impl GitHostingProvider for GitLabProvider {
             return Err(Error::InvalidRequest);
         };
         let token = connection.token.as_ref().ok_or(Error::Unauthorized)?;
-        let account = connection
-            .account
-            .identity
-            .id
-            .parse::<u64>()
-            .ok()
-            .filter(|id| valid_id(*id))
+        let account = canonical_number(&connection.account.identity.id)
+            .and_then(|id| id.parse::<UserId>().ok())
             .ok_or(Error::Conflict)?;
         let mut gitlab = GitLab::open(origin, token.expose(), &self.services)?;
         gitlab.account = Some(account);

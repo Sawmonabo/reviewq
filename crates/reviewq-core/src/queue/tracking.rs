@@ -84,8 +84,8 @@ impl Queue<'_> {
         Ok(Success {
             data: dto::TrackedReview {
                 review_id: committed.value.id.clone(),
-                project_id: id.project_id(),
-                iid: id.iid(),
+                project_id: id.project_id().clone(),
+                iid: id.iid().clone(),
                 source_sha: committed.value.review.head_sha.clone(),
             },
             cursor: committed.cursor,

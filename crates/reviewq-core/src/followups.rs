@@ -36,6 +36,8 @@ mod completion;
 mod monitors;
 mod observations;
 mod polling;
+#[cfg(test)]
+mod tests;
 mod views;
 
 /// The follow-up tables: the monitors, their threads and observations, the batches and their

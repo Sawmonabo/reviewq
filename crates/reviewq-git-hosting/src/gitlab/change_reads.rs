@@ -13,6 +13,7 @@ use reviewq_core::providers::git_hosting::discussions::{
 use reviewq_core::providers::git_hosting::provider::ChangeReads;
 use reviewq_core::providers::http::ResponseReader;
 use reviewq_protocol::ids::GitSha;
+use reviewq_protocol::ids::provider::{NoteId, UserId};
 
 use super::client::GitLab;
 use super::diffs::reader;
@@ -26,7 +27,7 @@ impl ChangeReads for GitLab {
         &self,
         identity: MrIdentity,
         expected_head: Option<GitSha>,
-        additional_reviewers: Vec<u64>,
+        additional_reviewers: Vec<UserId>,
     ) -> BoxFuture<'_, Result<ApprovalView, Error>> {
         Box::pin(self.approval_view(identity, expected_head, additional_reviewers))
     }
@@ -56,8 +57,8 @@ impl ChangeReads for GitLab {
         &self,
         identity: MrIdentity,
         revision: DiffRevision,
-        id: u64,
-        account: u64,
+        id: NoteId,
+        account: UserId,
         author: String,
     ) -> BoxFuture<'_, Result<DiscussionDraft, Error>> {
         Box::pin(async move {

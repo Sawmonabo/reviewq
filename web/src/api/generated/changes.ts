@@ -3,9 +3,16 @@
  * Do not edit it by hand.
  */
 
-import type {EventCursor, GitSha, PageCursor, ReviewId, Revision, SafeCount, UpstreamIdDto} from "./ids";
+import type {EventCursor, GitSha, NoteId, PageCursor, ReviewId, Revision, SafeCount, UserId} from "./ids";
 import type {Timestamp} from "./timestamp";
 
+/**
+ * An approval rule of a merge request.
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "ApprovalRuleId".
+ */
+export type ApprovalRuleId = string;
 /**
  * This interface was referenced by `ApiSchema`'s JSON-Schema
  * via the `definition` "ApprovalWarning".
@@ -79,7 +86,7 @@ export interface ApprovalFacts {
  */
 export interface Approver {
   approvedAt: Timestamp | null;
-  id: UpstreamIdDto;
+  id: UserId;
   isYou: boolean | null;
   name: string | null;
   username: string | null;
@@ -92,7 +99,7 @@ export interface Approver {
 export interface ApprovalRule {
   approved: boolean;
   approvedCount: SafeCount | null;
-  id: UpstreamIdDto;
+  id: ApprovalRuleId;
   name: string;
   required: SafeCount;
   [k: string]: unknown;
@@ -214,14 +221,14 @@ export interface PatchDiscussionLine {
  */
 export interface PatchDiscussionNote {
   author: string;
-  authorId: UpstreamIdDto | null;
+  authorId: UserId | null;
   body: string;
   createdAt: Timestamp | null;
   noteId: string;
   ours: boolean;
   resolvable: boolean | null;
   resolved: boolean | null;
-  resolvedBy: UpstreamIdDto | null;
+  resolvedBy: UserId | null;
   webUrl: string;
   [k: string]: unknown;
 }
@@ -285,7 +292,7 @@ export interface DiscussionSearchResponse {
  * via the `definition` "PatchDiscussionText".
  */
 export interface PatchDiscussionText {
-  noteId: string;
+  noteId: NoteId;
   text: string;
   [k: string]: unknown;
 }

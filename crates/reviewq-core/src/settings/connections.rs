@@ -254,7 +254,7 @@ pub(super) fn view(snapshot: Snapshot<Connections>) -> Result<Snapshot<dto::Sett
                 .into_iter()
                 .map(workspace::repo)
                 .collect::<Result<_, _>>()?,
-            additional_reviewer_ids: workspace::number_dtos(scope.additional_reviewers)?,
+            additional_reviewer_ids: workspace::resource_ids(&scope.additional_reviewers)?,
         },
         cursor: snapshot.cursor,
     })

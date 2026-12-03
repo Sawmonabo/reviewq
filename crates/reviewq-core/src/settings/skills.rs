@@ -6,7 +6,7 @@ use reviewq_protocol::api::settings as dto;
 use reviewq_utils::fs::AbsolutePath;
 
 use super::Settings;
-use super::active::verify_draft_checkout;
+use super::active::{provider_ids, verify_draft_checkout};
 use super::connections::{draft, verify_connection};
 use super::workspace::{self, WorkspaceScope};
 use crate::Error;
@@ -14,6 +14,7 @@ use crate::actor::Actor;
 use crate::events::Snapshot;
 use crate::providers::agents::provider::AgentProvider;
 use crate::providers::agents::registry::AgentRegistry;
+use crate::providers::git_hosting::provider::GitHostingIdKind;
 use crate::sessions::identity::HostProvider;
 
 /// The most skills one agent may offer in a checkout the settings page drafts.
@@ -35,6 +36,8 @@ impl Settings<'_> {
         actor: Actor,
         request: dto::CheckoutSkillsRequest,
     ) -> Result<Snapshot<dto::CheckoutSkills>, Error> {
+        provider_ids(self.core)?
+            .exact_hosting(GitHostingIdKind::Project, request.project_id.as_str())?;
         let expected = request.expected_revision;
         let provider = match request.provider {
             HostProviderDto::Codex => HostProvider::Codex,
@@ -42,11 +45,7 @@ impl Settings<'_> {
         };
         let agent = with_program(self.core.providers()?.agents(), provider)?;
         let checkout = workspace::path(request.checkout)?;
-        let project = request
-            .project_id
-            .get()
-            .try_into()
-            .map_err(|_| Error::InvalidRequest)?;
+        let project = request.project_id.clone();
         let saved = self.read_credentials(actor.clone()).await?;
         let input = draft(
             dto::Provider::Gitlab,

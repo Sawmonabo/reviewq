@@ -2,7 +2,7 @@
 
 use reviewq_protocol::api::changes as dto;
 use reviewq_protocol::ids::numbers::SafeCount;
-use reviewq_protocol::ids::provider::UpstreamIdDto;
+use reviewq_protocol::ids::provider::UserId;
 use reviewq_protocol::ids::{GitSha, ReviewId};
 use reviewq_protocol::reply::Success;
 use reviewq_protocol::timestamp::Timestamp;
@@ -56,7 +56,7 @@ impl Changes<'_> {
                 rows.into_iter()
                     .map(|row| {
                         Ok(dto::approvals::ApprovalRule {
-                            id: UpstreamIdDto::try_from(row.id).map_err(|_| Error::Unavailable)?,
+                            id: row.id,
                             name: row.name,
                             approved: row.approved,
                             required: SafeCount::new(u64::from(row.required))
@@ -80,7 +80,7 @@ impl Changes<'_> {
                 personal_approval: current.personal_approval,
                 approvals: current
                     .approvals
-                    .map(|value| facts(value, source.context.gitlab_account))
+                    .map(|value| facts(value, source.context.gitlab_account.as_ref()))
                     .transpose()?,
                 rules,
                 warnings,
@@ -91,7 +91,7 @@ impl Changes<'_> {
 
 fn facts(
     facts: ApprovalFacts,
-    account: Option<u64>,
+    account: Option<&UserId>,
 ) -> Result<dto::approvals::ApprovalFacts, Error> {
     Ok(dto::approvals::ApprovalFacts {
         approved: facts.approved,
@@ -108,10 +108,10 @@ fn facts(
             .into_iter()
             .map(|person| {
                 Ok(dto::approvals::Approver {
-                    id: UpstreamIdDto::try_from(person.id).map_err(|_| Error::Unavailable)?,
+                    is_you: account.map(|id| *id == person.id),
+                    id: person.id,
                     username: person.username,
                     name: person.name,
-                    is_you: account.map(|id| id == person.id),
                     approved_at: person
                         .approved_at_ms
                         .map(|value| {

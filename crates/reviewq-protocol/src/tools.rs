@@ -187,7 +187,7 @@ impl Tool {
                 for definitions in ["$defs", "definitions"] {
                     if let Some(form) = schema
                         .get_mut(definitions)
-                        .and_then(|found| found.get_mut("UpstreamIdDto"))
+                        .and_then(|found| found.get_mut("NoteId"))
                         .and_then(Value::as_object_mut)
                     {
                         let note = names.note_id;

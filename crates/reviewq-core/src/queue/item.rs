@@ -5,7 +5,6 @@ use reviewq_protocol::api::queue as dto;
 use reviewq_protocol::api::reports::Coverage;
 use reviewq_protocol::api::sessions::HostProviderDto;
 use reviewq_protocol::ids::numbers::SafeCount;
-use reviewq_protocol::ids::provider::UpstreamIdDto;
 use reviewq_protocol::ids::{GitSha, ReviewId, RunId, SessionKey, TicketKey};
 use reviewq_protocol::timestamp::Timestamp;
 use rusqlite::Row;
@@ -158,9 +157,9 @@ pub fn project_review(item: &QueueItem) -> Result<dto::MergeRequestRow, Error> {
     };
     Ok(dto::MergeRequestRow {
         review_id: item.review_id.clone(),
-        project_id: source.identity.project_id(),
+        project_id: source.identity.project_id().clone(),
         project_path: source.project_path.clone(),
-        iid: source.identity.iid(),
+        iid: source.identity.iid().clone(),
         title: source.title.clone(),
         tickets: item
             .tickets
@@ -172,16 +171,10 @@ pub fn project_review(item: &QueueItem) -> Result<dto::MergeRequestRow, Error> {
                 })
             })
             .collect::<Result<_, Error>>()?,
-        author: source
-            .author
-            .as_ref()
-            .map(|author| {
-                Ok::<_, Error>(dto::NamedUpstreamId {
-                    id: UpstreamIdDto::try_from(author.id).map_err(|_| Error::Internal)?,
-                    label: author.username.clone(),
-                })
-            })
-            .transpose()?,
+        author: source.author.as_ref().map(|author| dto::Named {
+            id: author.id.clone(),
+            label: author.username.clone(),
+        }),
         source_sha: source.head_sha.clone(),
         mr_state,
         queue_state: match signals.queue_state.as_str() {

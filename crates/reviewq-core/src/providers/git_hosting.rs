@@ -68,11 +68,11 @@ impl MrIdentity {
         &self.origin
     }
 
-    pub fn project_id(&self) -> ProjectId {
-        self.project_id
+    pub fn project_id(&self) -> &ProjectId {
+        &self.project_id
     }
 
-    pub fn iid(&self) -> MergeRequestIid {
-        self.iid
+    pub fn iid(&self) -> &MergeRequestIid {
+        &self.iid
     }
 }

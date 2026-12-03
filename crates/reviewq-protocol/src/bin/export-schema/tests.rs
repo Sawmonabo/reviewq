@@ -14,7 +14,7 @@ use reviewq_protocol::api::transcripts::{
 };
 use reviewq_protocol::events::ResourceKey;
 use reviewq_protocol::ids::numbers::{DeliveryFence, EventCursor, Revision, SafeCount};
-use reviewq_protocol::ids::provider::{MergeRequestIid, NoteId, ProjectId, UpstreamIdDto};
+use reviewq_protocol::ids::provider::{MergeRequestIid, NoteId, ProjectId, UserId};
 use reviewq_protocol::ids::{
     ActionId, AgentSessionId, CheckpointId, DeliveryId, DiscussionId, FileId, FindingId, GitSha,
     InputId, MessageId, NotificationId, PageCursor, PatchETag, PatchRevision, ReceiptId,
@@ -65,9 +65,9 @@ fn every_schema_override_accepts_its_own_json() {
         reads(&Revision::try_from(0_u64).unwrap()),
         reads(&EventCursor::try_from(9_223_372_036_854_775_807_u64).unwrap()),
         reads(&DeliveryFence::try_from(7_u64).unwrap()),
-        reads(&ProjectId::try_from(42_u64).unwrap()),
-        reads(&MergeRequestIid::try_from(1_u64).unwrap()),
-        reads(&UpstreamIdDto::try_from(10_u64).unwrap()),
+        reads(&ProjectId::new("42").unwrap()),
+        reads(&MergeRequestIid::new("1").unwrap()),
+        reads(&UserId::new("R_kgDOJx0aBQ").unwrap()),
         reads(&NoteId::new("123456").unwrap()),
         reads(&SafeCount::new(9_007_199_254_740_991).unwrap()),
     ];

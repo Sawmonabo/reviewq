@@ -70,7 +70,7 @@ mr_rows AS (
 ),
 unmatched AS (
     SELECT i.ticket_key AS id,1 AS kind,i.ticket_key AS key,0 AS updated_at_ms,NULL AS author_username,
-       min(i.board_id) AS board_id,0 AS hide_reviewed,0 AS hide_in_progress
+       substr(min(printf('%010d',length(i.board_id))||i.board_id),11) AS board_id,0 AS hide_reviewed,0 AS hide_in_progress
     FROM tickets i
     WHERE :scope_code=0 AND :empty_scope=0 AND :owner<>'mine' AND :author IS NULL
       AND :phase IN ('all_open','needs_review')

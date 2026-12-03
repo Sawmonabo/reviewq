@@ -443,8 +443,8 @@ mod tests {
         let selection = Selection {
             source: MrIdentity::new(
                 GitHostingOrigin::from_canonical("https://git.example.com").unwrap(),
-                ProjectId::try_from(7_u64).unwrap(),
-                MergeRequestIid::try_from(3_u64).unwrap(),
+                ProjectId::new("7").unwrap(),
+                MergeRequestIid::new("3").unwrap(),
             ),
             revision: "r".into(),
             preferred: None,

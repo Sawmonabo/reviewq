@@ -8,7 +8,7 @@ use std::time::Duration;
 use futures_util::future::BoxFuture;
 use reviewq_protocol::api::changes::DiscussionResolution;
 use reviewq_protocol::api::queue::MergeRequestState;
-use reviewq_protocol::ids::provider::{MergeRequestIid, ProjectId};
+use reviewq_protocol::ids::provider::{MergeRequestIid, NoteId, ProjectId, UserId};
 use reviewq_protocol::ids::{GitSha, ReportHash, TicketKey};
 use reviewq_utils::fs::AbsolutePath;
 
@@ -184,7 +184,7 @@ pub trait ChangeReads: Send + Sync {
         &self,
         identity: MrIdentity,
         expected_head: Option<GitSha>,
-        additional_reviewers: Vec<u64>,
+        additional_reviewers: Vec<UserId>,
     ) -> BoxFuture<'_, Result<ApprovalView>>;
 
     fn discussions(
@@ -207,8 +207,8 @@ pub trait ChangeReads: Send + Sync {
         &self,
         identity: MrIdentity,
         revision: DiffRevision,
-        id: u64,
-        account: u64,
+        id: NoteId,
+        account: UserId,
         author: String,
     ) -> BoxFuture<'_, Result<DiscussionDraft>>;
 
@@ -306,15 +306,15 @@ pub struct AuthenticatedReviewHead {
     pub identity: MrIdentity,
     pub head_sha: GitSha,
     pub state: MergeRequestState,
-    pub authenticated_actor: u64,
+    pub authenticated_actor: UserId,
 }
 
 /// One full authorized observation of a merge request, pinned to its head.
 pub struct WorkflowSnapshot {
     pub review: ReviewSource,
-    pub authenticated_actor: u64,
+    pub authenticated_actor: UserId,
     pub personal_approval: Option<bool>,
-    pub approved_reviewers: Option<Vec<u64>>,
+    pub approved_reviewers: Option<Vec<UserId>>,
     pub observed_at_ms: i64,
     pub discussions: Vec<WorkflowDiscussion>,
     pub discussion_fingerprint: [u8; 32],
@@ -322,8 +322,8 @@ pub struct WorkflowSnapshot {
 
 pub struct DiscoveryEvidence {
     pub review: ReviewSource,
-    pub authenticated_actor: u64,
-    pub approved_reviewers: Option<Vec<u64>>,
+    pub authenticated_actor: UserId,
+    pub approved_reviewers: Option<Vec<UserId>>,
     pub discussions: Option<Vec<DiscoveryDiscussion>>,
     pub discussion_fingerprint: Option<[u8; 32]>,
     pub observed_at_ms: i64,
@@ -335,21 +335,21 @@ pub struct DiscoveryDiscussion {
 }
 
 pub struct DiscussionNoteTime {
-    pub author: u64,
+    pub author: UserId,
     pub created_at_ms: i64,
 }
 
 impl From<&WorkflowNote> for DiscussionNoteTime {
     fn from(note: &WorkflowNote) -> Self {
         Self {
-            author: note.author,
+            author: note.author.clone(),
             created_at_ms: note.created_at_ms,
         }
     }
 }
 
 impl WorkflowSnapshot {
-    pub fn reviewer_approval(&self, reviewers: &BTreeSet<u64>) -> Option<bool> {
+    pub fn reviewer_approval(&self, reviewers: &BTreeSet<UserId>) -> Option<bool> {
         self.approved_reviewers
             .as_ref()
             .map(|approved| approved.iter().any(|actor| reviewers.contains(actor)))
@@ -358,15 +358,15 @@ impl WorkflowSnapshot {
 
 pub struct WorkflowDiscussion {
     pub id: String,
-    pub root_note_id: Option<u64>,
-    pub resolved_by: Option<u64>,
+    pub root_note_id: Option<NoteId>,
+    pub resolved_by: Option<UserId>,
     pub resolution: DiscussionResolution,
     pub notes: Vec<WorkflowNote>,
 }
 
 pub struct WorkflowNote {
-    pub id: u64,
-    pub author: u64,
+    pub id: NoteId,
+    pub author: UserId,
     pub body_hash: ReportHash,
     pub positioned_head: Option<GitSha>,
     pub created_at_ms: i64,

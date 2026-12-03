@@ -6,12 +6,11 @@ use reviewq_core::changes::{
 };
 use reviewq_core::providers::git_hosting::MrIdentity;
 use reviewq_core::providers::git_hosting::diffs::{PatchPathCursor, PatchPathPage};
-use reviewq_protocol::ids::provider::MergeRequestIid;
 use serde::Deserialize;
 use serde::de::IgnoredAny;
 use serde_json::json;
 
-use super::client::GitLab;
+use super::client::{GitLab, number};
 use super::diffs::{DiffRefs, git_sha};
 
 const PATHS_PER_PAGE: u32 = 100;
@@ -123,8 +122,8 @@ impl GitLab {
             .project
             .and_then(|project| project.merge_request)
             .ok_or(Error::NotFound)?;
-        if mr.iid.parse::<MergeRequestIid>().ok() != Some(source.iid())
-            || mr.project_id != source.project_id().get()
+        if mr.iid != source.iid().as_str()
+            || number(source.project_id().as_str()) != Ok(mr.project_id)
         {
             return Err(Error::NotFound);
         }

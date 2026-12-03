@@ -93,7 +93,7 @@ impl ReviewListing for GitLab {
             if project.origin != self.identity {
                 return Err(Error::NotFound);
             }
-            self.list_reviews(project.project_id).await
+            self.list_reviews(&project.project_id).await
         })
     }
 
@@ -124,7 +124,7 @@ impl ReviewListing for GitLab {
                 return Err(Error::InvalidRequest);
             }
             let page = self
-                .merge_request_page(project.project_id, 1, 1, "all", Listing::Updated)
+                .merge_request_page(&project.project_id, 1, 1, "all", Listing::Updated)
                 .await?;
             page.rows
                 .first()

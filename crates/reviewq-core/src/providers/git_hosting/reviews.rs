@@ -3,7 +3,7 @@
 
 use reviewq_protocol::api::queue::MergeRequestState;
 use reviewq_protocol::ids::GitSha;
-use reviewq_protocol::ids::provider::ProjectId;
+use reviewq_protocol::ids::provider::{ProjectId, UserId};
 
 use super::{GitHostingOrigin, MrIdentity};
 
@@ -22,7 +22,7 @@ pub struct ReviewSource {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ReviewAuthor {
-    pub id: u64,
+    pub id: UserId,
     pub username: String,
 }
 

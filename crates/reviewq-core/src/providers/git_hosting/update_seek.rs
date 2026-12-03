@@ -17,7 +17,7 @@ use crate::Error;
 /// Each such repeat needs a row to leave the moment, which a row does once as its update time
 /// only grows, or to join it, which only an update the Git host stamped then and is still saving
 /// does, so the repeats end.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct UpdateSeek {
     since: Option<i64>,
     skip: u32,
@@ -65,14 +65,14 @@ impl UpdateSeek {
 
     /// The offset of the row the reader reads after its page in counted mode, and the IID that
     /// row must have.
-    pub fn boundary(&self) -> Option<(u32, MergeRequestIid)> {
-        let last = self.last?;
+    pub fn boundary(&self) -> Option<(u32, &MergeRequestIid)> {
+        let last = self.last.as_ref()?;
         Some((self.skip.checked_sub(1)?, last))
     }
 
     /// Whether `at_boundary`, the IID read at [`Self::boundary`] after the page, shows the rows
     /// counted have moved: the moment is then read again, so the read is not at its end yet.
-    pub fn moved(&self, at_boundary: Option<MergeRequestIid>) -> bool {
+    pub fn moved(&self, at_boundary: Option<&MergeRequestIid>) -> bool {
         self.boundary()
             .is_some_and(|(_, iid)| at_boundary != Some(iid))
     }
@@ -105,7 +105,7 @@ impl UpdateSeek {
             }
         }
         let smaller = smaller.map(|(size, left)| (size, left.saturating_sub(fresh)));
-        if self.moved(at_boundary) {
+        if self.moved(at_boundary.as_ref()) {
             return Ok(Self {
                 smaller,
                 ..Self::new(self.since)

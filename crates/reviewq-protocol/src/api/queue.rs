@@ -10,7 +10,7 @@ use crate::api::sessions::HostProviderDto;
 use crate::api::settings::ConnectionsState;
 use crate::ids::numbers::EventCursor;
 use crate::ids::numbers::{Revision, SafeCount};
-use crate::ids::provider::{MergeRequestIid, ProjectId, UpstreamIdDto};
+use crate::ids::provider::{BoardId, MergeRequestIid, ProjectId, SprintId, UserId};
 use crate::ids::{CheckpointId, GitSha, ReviewId, RunId, SessionKey, TicketKey};
 use crate::labelled;
 use crate::reply::{ErrorBody, Page, Success};
@@ -93,7 +93,7 @@ pub struct MergeRequestRow {
     pub iid: MergeRequestIid,
     pub title: String,
     pub tickets: Vec<CompactTicket>,
-    pub author: Option<NamedUpstreamId>,
+    pub author: Option<Named<UserId>>,
     pub source_sha: GitSha,
     pub mr_state: MergeRequestState,
     pub queue_state: QueueStatus,
@@ -161,17 +161,18 @@ pub struct UnmatchedTicket {
 #[serde(rename_all = "camelCase")]
 #[derive(schemars::JsonSchema)]
 pub struct QueueFacets {
-    pub boards: Vec<NamedUpstreamId>,
-    pub projects: Vec<NamedUpstreamId>,
+    pub boards: Vec<Named<BoardId>>,
+    pub projects: Vec<Named<ProjectId>>,
     pub sprints: Vec<SprintFacet>,
-    pub authors: Vec<NamedUpstreamId>,
+    pub authors: Vec<Named<UserId>>,
     pub hide_reviewed: SafeCount,
     pub hide_in_progress: SafeCount,
 }
 
 #[derive(Debug, Serialize, schemars::JsonSchema)]
-pub struct NamedUpstreamId {
-    pub id: UpstreamIdDto,
+#[schemars(rename = "Named{Id}")]
+pub struct Named<Id> {
+    pub id: Id,
     pub label: String,
 }
 
@@ -179,8 +180,8 @@ pub struct NamedUpstreamId {
 #[serde(rename_all = "camelCase")]
 #[derive(schemars::JsonSchema)]
 pub struct SprintFacet {
-    pub board_id: UpstreamIdDto,
-    pub id: UpstreamIdDto,
+    pub board_id: BoardId,
+    pub id: SprintId,
     pub label: String,
 }
 

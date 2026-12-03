@@ -607,8 +607,8 @@ fn input() -> LaunchInput {
     let source = ReviewSource {
         identity: MrIdentity::new(
             GitHostingOrigin::from_canonical("https://gitlab.example.com").unwrap(),
-            ProjectId::try_from(1_u64).unwrap(),
-            MergeRequestIid::try_from(1_u64).unwrap(),
+            ProjectId::new("1").unwrap(),
+            MergeRequestIid::new("1").unwrap(),
         ),
         project_path: "group/project".into(),
         title: "Change".into(),

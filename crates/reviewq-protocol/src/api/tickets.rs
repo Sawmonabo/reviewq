@@ -3,7 +3,7 @@
 use serde::Serialize;
 
 use crate::ids::numbers::SafeCount;
-use crate::ids::provider::UpstreamIdDto;
+use crate::ids::provider::CommentId;
 use crate::ids::{PageCursor, TicketKey};
 use crate::timestamp::Timestamp;
 use crate::{Page, Success};
@@ -52,7 +52,7 @@ pub struct TicketComments {
 #[serde(rename_all = "camelCase")]
 #[derive(schemars::JsonSchema)]
 pub struct TicketComment {
-    pub id: UpstreamIdDto,
+    pub id: CommentId,
     pub url: String,
     pub author: Option<String>,
     pub author_id: Option<String>,

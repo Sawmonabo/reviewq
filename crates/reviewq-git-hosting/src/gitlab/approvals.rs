@@ -9,9 +9,10 @@ use reviewq_core::providers::git_hosting::discussions::{
 };
 use reviewq_core::providers::safe_label;
 use reviewq_protocol::ids::GitSha;
+use reviewq_protocol::ids::provider::{ApprovalRuleId, UserId};
 use serde::Deserialize;
 
-use super::client::{GitLab, User, valid_id};
+use super::client::{GitLab, User, gitlab_id, number, valid_id};
 
 const MAX_APPROVAL_BYTES: usize = 512 * 1024;
 const MAX_ITEMS: usize = 1_000;
@@ -53,7 +54,7 @@ impl GitLab {
         &self,
         source: MrIdentity,
         expected: Option<GitSha>,
-        additional_reviewers: Vec<u64>,
+        additional_reviewers: Vec<UserId>,
     ) -> Result<ApprovalView, Error> {
         if source.origin() != &self.identity {
             return Err(Error::NotFound);
@@ -81,7 +82,7 @@ impl GitLab {
         }
         let personal_approval = approvals.as_ref().and_then(|facts| {
             if facts.approvers.iter().any(|person| {
-                account == Some(person.id) || additional_reviewers.contains(&person.id)
+                account.as_ref() == Some(&person.id) || additional_reviewers.contains(&person.id)
             }) {
                 Some(true)
             } else if account.is_some() {
@@ -99,15 +100,15 @@ impl GitLab {
         })
     }
 
-    pub(super) async fn approval_account(&self) -> Result<u64, Error> {
-        if let Some(account) = self.account {
-            return Ok(account);
+    pub(super) async fn approval_account(&self) -> Result<UserId, Error> {
+        if let Some(account) = &self.account {
+            return Ok(account.clone());
         }
         self.observe_authenticated_actor().await
     }
 
-    pub(super) async fn observe_authenticated_actor(&self) -> Result<u64, Error> {
-        checked_id(self.user(ACTOR_BYTES).await?.id)
+    pub(super) async fn observe_authenticated_actor(&self) -> Result<UserId, Error> {
+        gitlab_id(self.user(ACTOR_BYTES).await?.id)
     }
 
     pub(super) async fn read_approval_facts(
@@ -118,10 +119,9 @@ impl GitLab {
             return Ok(None);
         };
         let state: ApprovalState = serde_json::from_slice(&body).map_err(|_| Error::Unavailable)?;
-        if state
-            .project_id
-            .is_some_and(|id| id != source.project_id().get())
-            || state.iid.is_some_and(|id| id != source.iid().get())
+        let project = number(source.project_id().as_str())?;
+        let iid = number(source.iid().as_str())?;
+        if state.project_id.is_some_and(|id| id != project) || state.iid.is_some_and(|id| id != iid)
         {
             return Err(Error::Conflict);
         }
@@ -131,12 +131,11 @@ impl GitLab {
         let mut ids = BTreeSet::new();
         let mut approvers = Vec::with_capacity(state.approved_by.len());
         for row in state.approved_by {
-            let id = checked_id(row.user.id)?;
-            if !ids.insert(id) {
+            if !ids.insert(row.user.id) {
                 return Err(Error::Unavailable);
             }
             approvers.push(Approver {
-                id,
+                id: gitlab_id(row.user.id)?,
                 username: row
                     .user
                     .username
@@ -182,8 +181,8 @@ impl GitLab {
         let mut ids = BTreeSet::new();
         let mut rules = Vec::with_capacity(state.rules.len());
         for rule in state.rules {
-            let id = checked_id(rule.id)?;
-            if !ids.insert(id) {
+            let id: ApprovalRuleId = gitlab_id(rule.id)?;
+            if !ids.insert(rule.id) {
                 return Err(Error::Unavailable);
             }
             rules.push(ApprovalRule {
@@ -202,7 +201,7 @@ impl GitLab {
         source: &MrIdentity,
         leaf: &str,
     ) -> Result<Option<Vec<u8>>, Error> {
-        let url = self.mr_url(&source.project_id().to_string(), source.iid(), &[leaf])?;
+        let url = self.mr_url(source.project_id().as_str(), source.iid(), &[leaf])?;
         tolerate_unavailable(
             self.get(url, MAX_APPROVAL_BYTES)
                 .await
@@ -217,7 +216,11 @@ fn approved_count(users: Vec<User>) -> Result<usize, Error> {
     }
     let distinct = users
         .into_iter()
-        .map(|user| checked_id(user.id))
+        .map(|user| {
+            valid_id(user.id)
+                .then_some(user.id)
+                .ok_or(Error::Unavailable)
+        })
         .collect::<Result<BTreeSet<_>, _>>()?;
     Ok(distinct.len())
 }
@@ -228,8 +231,4 @@ fn tolerate_unavailable<T>(result: Result<T, Error>) -> Result<Option<T>, Error>
         Err(error) if error.source_unreadable() => Ok(None),
         Err(error) => Err(error),
     }
-}
-
-fn checked_id(id: u64) -> Result<u64, Error> {
-    valid_id(id).then_some(id).ok_or(Error::Unavailable)
 }

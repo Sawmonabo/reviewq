@@ -78,11 +78,11 @@ async fn a_page_past_the_body_limit_is_read_in_smaller_pages() {
         is_key: Arc::new(|_| false),
     };
     let gitlab = GitLab::open(&origin, "test-token", &services).unwrap();
-    let project = ProjectId::try_from(7_u64).unwrap();
+    let project = ProjectId::new("7").unwrap();
     let mut seek = UpdateSeek::new(None);
     let mut first = None;
     loop {
-        let (page, next) = gitlab.seek_rows(project, "all", seek).await.unwrap();
+        let (page, next) = gitlab.seek_rows(&project, "all", seek).await.unwrap();
         first.get_or_insert(page.answered_at_ms);
         seek = next;
         if !page.more {

@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use reviewq_protocol::ids::ProviderId;
 use reviewq_protocol::ids::numbers::Revision;
-use reviewq_protocol::ids::provider::ProjectId;
+use reviewq_protocol::ids::provider::{ProjectId, UserId};
 use reviewq_utils::fs::AbsolutePath;
 use tokio::sync::Mutex;
 
@@ -19,6 +19,7 @@ use crate::providers::connections::{
 use crate::providers::git_hosting::provider::{
     GitHostingConnection, GitHostingProvider, ReviewListing,
 };
+use crate::providers::ids::ProviderIds;
 use crate::providers::issue_trackers::provider::{IssueTrackerConnection, IssueTrackerProvider};
 use crate::settings::Settings;
 use crate::settings::workspace::{CheckoutBinding, WorkspaceScope};
@@ -34,7 +35,7 @@ pub struct ActiveConnections {
     pub scope: Arc<WorkspaceScope>,
     pub collection_enabled: bool,
     pub configured: bool,
-    pub gitlab_account: Option<u64>,
+    pub gitlab_account: Option<UserId>,
 }
 
 /// The revision of the actual verified credentials used for remote I/O. It reaches core without
@@ -136,6 +137,14 @@ pub(crate) fn git_hosting(core: &Core) -> Result<&Arc<dyn GitHostingProvider>, E
 pub(super) fn issue_tracker(core: &Core) -> Result<&Arc<dyn IssueTrackerProvider>, Error> {
     let id = ProviderId::new(JIRA.provider).map_err(|_| Error::Internal)?;
     core.providers()?.issue_trackers().get(&id)
+}
+
+/// The built Git hosting and issue tracker providers, as the readers of their own IDs.
+pub fn provider_ids(core: &Core) -> Result<ProviderIds<'_>, Error> {
+    Ok(ProviderIds::new(
+        git_hosting(core)?.as_ref(),
+        issue_tracker(core)?.as_ref(),
+    ))
 }
 
 /// Checks a drafted checkout against the project with the Git hosting provider.

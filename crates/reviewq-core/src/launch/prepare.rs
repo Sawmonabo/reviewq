@@ -226,7 +226,7 @@ impl Preparer {
             .scope
             .repositories
             .iter()
-            .find(|repo| repo.project == identity.project_id())
+            .find(|repo| repo.project == *identity.project_id())
             .ok_or(Error::NotFound)
             .on(WaitCause::ReviewQ)?;
         let checkout = repository
@@ -236,7 +236,7 @@ impl Preparer {
             .on(WaitCause::ReviewQ)?;
         let project = ConfiguredProject {
             origin: identity.origin().clone(),
-            project_id: identity.project_id(),
+            project_id: identity.project_id().clone(),
         };
         let agent = &self
             .core

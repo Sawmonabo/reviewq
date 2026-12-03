@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use reviewq_protocol::ids::numbers::EventCursor;
+use reviewq_protocol::ids::provider::MergeRequestId;
 use reviewq_utils::slot_cache::{SlotCache, claim};
 use reviewq_utils::wait::{Place, Places, Turn};
 use tokio::sync::{OnceCell, OwnedSemaphorePermit};
@@ -41,7 +42,7 @@ impl DiscussionCache {
     pub async fn observe(
         &self,
         source: &MrIdentity,
-        mr_id: Option<u64>,
+        mr_id: Option<&MergeRequestId>,
         scope: &DiscussionScope,
         deadline: Deadline,
     ) -> Result<(Place, Arc<Observation>), Error> {
@@ -58,7 +59,7 @@ impl DiscussionCache {
     fn find_or_open(
         &self,
         source: &MrIdentity,
-        mr_id: Option<u64>,
+        mr_id: Option<&MergeRequestId>,
         scope: &DiscussionScope,
         turn: &mut Turn<'_>,
     ) -> Result<Option<(Place, Arc<Observation>)>, Error> {
@@ -68,7 +69,7 @@ impl DiscussionCache {
         if let Some(index) = entries.iter().position(|entry| entry.source == *source) {
             let existing = &entries[index];
             let same = existing.epoch == scope.epoch
-                && existing.mr_id == mr_id
+                && existing.mr_id.as_ref() == mr_id
                 && existing.revision == scope.revision;
             if (!same && existing.journal_head > scope.journal_head)
                 || (existing.epoch > scope.epoch && scope.journal_head <= existing.journal_head)
@@ -120,7 +121,7 @@ impl DiscussionCache {
         });
         entries.push_back(Entry {
             source: source.clone(),
-            mr_id,
+            mr_id: mr_id.cloned(),
             revision: scope.revision.clone(),
             epoch: scope.epoch,
             journal_head: scope.journal_head,
@@ -204,7 +205,7 @@ impl Default for DiscussionCache {
 
 struct Entry {
     source: MrIdentity,
-    mr_id: Option<u64>,
+    mr_id: Option<MergeRequestId>,
     revision: String,
     epoch: EventCursor,
     journal_head: EventCursor,

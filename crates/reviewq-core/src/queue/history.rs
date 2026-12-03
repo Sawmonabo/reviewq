@@ -21,7 +21,7 @@ use crate::providers::git_hosting::provider::{
 use crate::providers::git_hosting::reviews::ConfiguredProject;
 use crate::providers::git_hosting::update_seek::UpdateSeek;
 use crate::queue::refresh::{MAX_PUBLICATION_REVIEWS, MatchedReview};
-use crate::rows::{parse, text};
+use crate::rows::{parse, parsed, text};
 use crate::settings;
 use crate::{Core, Error};
 
@@ -200,8 +200,10 @@ impl<'a> Changes<'a> {
         project: &ConfiguredProject,
         seek: &mut UpdateSeek,
     ) -> Result<ProjectHistoryPage, Error> {
-        let observed = source.project_history_page(project.clone(), *seek).await?;
-        *seek = observed.next;
+        let observed = source
+            .project_history_page(project.clone(), seek.clone())
+            .await?;
+        seek.clone_from(&observed.next);
         for row in &observed.rows {
             let named: Vec<_> = row
                 .keys
@@ -214,9 +216,9 @@ impl<'a> Changes<'a> {
                 self.open.remove(&row.iid);
             } else {
                 self.open.insert(
-                    row.iid,
+                    row.iid.clone(),
                     HistoryCandidate {
-                        iid: row.iid,
+                        iid: row.iid.clone(),
                         keys: named,
                         updated_at_ms: row.updated_at_ms,
                     },
@@ -265,7 +267,7 @@ pub(super) async fn open_matches(
     for _ in 0..HISTORY_PAGES {
         if !changes.read(source, project, &mut seek).await?.more {
             for listed in &open {
-                changes.open.remove(&listed.review.identity.iid());
+                changes.open.remove(listed.review.identity.iid());
             }
             // One closed since is not open now; the saved scan before the closed pass holds it.
             open.extend(
@@ -311,7 +313,7 @@ pub(super) async fn closed_matches(
         {
             eprintln!(
                 "The refresh left the history of GitLab project {} as it stood. {}",
-                project.project_id.get(),
+                project.project_id,
                 with_full_stop(&error.to_string())
             );
         }
@@ -335,7 +337,7 @@ pub(super) async fn closed_matches(
         .filter(|candidate| {
             found
                 .iter()
-                .all(|known| known.review.identity.iid() != candidate.iid)
+                .all(|known| *known.review.identity.iid() != candidate.iid)
         })
         .collect();
     found.extend(
@@ -513,8 +515,8 @@ fn unchanged(
         .query_row(
             params![
                 project.origin.as_str(),
-                project.project_id.as_sqlite_integer(),
-                row.iid.as_sqlite_integer()
+                project.project_id.as_str(),
+                row.iid.as_str()
             ],
             |stored| {
                 Ok((
@@ -553,10 +555,7 @@ fn advance(
     page: &HistoryPage,
 ) -> Result<Option<i64>, Error> {
     let prior = position(db, project)?.map(|(known, _)| known);
-    let args = params![
-        project.origin.as_str(),
-        project.project_id.as_sqlite_integer()
-    ];
+    let args = params![project.origin.as_str(), project.project_id.as_str()];
     if prior.is_none() {
         db.execute(
             "DELETE FROM project_history WHERE (origin,project_id)=(?1,?2)",
@@ -574,7 +573,7 @@ fn advance(
          DO UPDATE SET watermark_ms=excluded.watermark_ms,resume_ms=excluded.resume_ms",
         params![
             project.origin.as_str(),
-            project.project_id.as_sqlite_integer(),
+            project.project_id.as_str(),
             watermark,
             page.resume
         ],
@@ -591,8 +590,8 @@ fn apply(
 ) -> Result<(), Error> {
     let args = params![
         project.origin.as_str(),
-        project.project_id.as_sqlite_integer(),
-        row.iid.as_sqlite_integer()
+        project.project_id.as_str(),
+        row.iid.as_str()
     ];
     db.prepare_cached("DELETE FROM project_history_rows WHERE (origin,project_id,iid)=(?1,?2,?3)")?
         .execute(args)?;
@@ -602,8 +601,8 @@ fn apply(
     db.prepare_cached("INSERT INTO project_history_rows VALUES (?1,?2,?3,?4,?5,?6)")?
         .execute(params![
             project.origin.as_str(),
-            project.project_id.as_sqlite_integer(),
-            row.iid.as_sqlite_integer(),
+            project.project_id.as_str(),
+            row.iid.as_str(),
             row.title,
             row.branch,
             row.updated_at_ms
@@ -614,8 +613,8 @@ fn apply(
     for ticket in &row.keys {
         key.execute(params![
             project.origin.as_str(),
-            project.project_id.as_sqlite_integer(),
-            row.iid.as_sqlite_integer(),
+            project.project_id.as_str(),
+            row.iid.as_str(),
             ticket.as_str()
         ])?;
     }
@@ -634,11 +633,11 @@ fn candidates(
          FROM json_each(?3) q JOIN project_history_keys m ON m.ticket_key=q.value
          JOIN project_history_rows r USING(origin,project_id,iid)
          WHERE (m.origin,m.project_id)=(?1,?2)
-         GROUP BY m.iid ORDER BY m.iid LIMIT ?4",
+         GROUP BY length(m.iid),m.iid ORDER BY length(m.iid),m.iid LIMIT ?4",
     )?;
     let mut rows = query.query(params![
         project.origin.as_str(),
-        project.project_id.as_sqlite_integer(),
+        project.project_id.as_str(),
         wanted,
         MAX_PUBLICATION_REVIEWS as i64 + 1
     ])?;
@@ -649,7 +648,7 @@ fn candidates(
         }
         let keys: Vec<String> = serde_json::from_str(text(row, 1)?).map_err(|_| Error::Internal)?;
         matching.push(HistoryCandidate {
-            iid: MergeRequestIid::try_from(row.get::<_, i64>(0)?).map_err(|_| Error::Internal)?,
+            iid: parsed(row, 0)?,
             keys: keys
                 .iter()
                 .map(|key| parse(key))
@@ -670,10 +669,7 @@ fn position(
         .query_row(
             "SELECT watermark_ms,resume_ms FROM project_history
          WHERE (origin,project_id,valid)=(?1,?2,1)",
-            params![
-                project.origin.as_str(),
-                project.project_id.as_sqlite_integer(),
-            ],
+            params![project.origin.as_str(), project.project_id.as_str(),],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .optional()?)
@@ -683,10 +679,7 @@ fn position(
 fn check(db: &Connection, settings: Revision, project: &ConfiguredProject) -> Result<(), Error> {
     let configured = db.query_row(
         "SELECT EXISTS(SELECT 1 FROM settings_projects WHERE (origin,project_id)=(?1,?2))",
-        params![
-            project.origin.as_str(),
-            project.project_id.as_sqlite_integer()
-        ],
+        params![project.origin.as_str(), project.project_id.as_str()],
         |row| row.get::<_, bool>(0),
     )?;
     if !configured || settings::revision(db)? != settings {

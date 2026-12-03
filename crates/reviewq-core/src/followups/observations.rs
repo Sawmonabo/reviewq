@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use reviewq_protocol::api::notifications::NotificationKind;
 use reviewq_protocol::ids::numbers::Revision;
+use reviewq_protocol::ids::provider::{NoteId, UserId};
 use reviewq_protocol::ids::{ReportHash, ReviewId, RunId};
 use reviewq_utils::hash::update_framed;
 use rusqlite::{Connection, OptionalExtension, params};
@@ -74,7 +75,7 @@ pub(crate) struct VerifiedThread<'a> {
 pub(crate) fn verified_threads<'a>(
     snapshot: &'a WorkflowSnapshot,
     selections: &'a [Selection],
-    reviewers: &BTreeSet<u64>,
+    reviewers: &BTreeSet<UserId>,
 ) -> Result<Vec<VerifiedThread<'a>>, Error> {
     let mut output = Vec::new();
     for selection in selections {
@@ -101,27 +102,28 @@ pub(crate) fn verified_threads<'a>(
 
 pub(crate) fn monitored_reviewers(
     db: &Connection,
-    authenticated: u64,
-) -> Result<BTreeSet<u64>, Error> {
+    authenticated: &UserId,
+) -> Result<BTreeSet<UserId>, Error> {
     let mut statement = db.prepare_cached("SELECT reviewer_id FROM settings_reviewers")?;
-    let reviewers = statement.query_map([], |row| row.get::<_, i64>(0))?;
-    let mut output = reviewers
-        .map(|value| u64::try_from(value?).map_err(|_| Error::Internal))
-        .collect::<Result<BTreeSet<_>, Error>>()?;
-    output.insert(authenticated);
+    let mut rows = statement.query([])?;
+    let mut output = BTreeSet::new();
+    while let Some(row) = rows.next()? {
+        output.insert(crate::rows::parsed(row, 0)?);
+    }
+    output.insert(authenticated.clone());
     Ok(output)
 }
 
 fn reviewer_threads<'a>(
     snapshot: &'a WorkflowSnapshot,
-    reviewers: &'a BTreeSet<u64>,
+    reviewers: &'a BTreeSet<UserId>,
 ) -> impl Iterator<Item = VerifiedThread<'a>> {
     snapshot.discussions.iter().filter_map(|discussion| {
-        let root = discussion.root_note_id?;
+        let root = discussion.root_note_id.as_ref()?;
         let note = discussion
             .notes
             .iter()
-            .find(|note| note.id == root && reviewers.contains(&note.author))?;
+            .find(|note| note.id == *root && reviewers.contains(&note.author))?;
         Some(VerifiedThread {
             note,
             discussion,
@@ -157,7 +159,10 @@ pub(crate) fn stored_selection(
     )?;
     let mut output: Vec<Selection> = Vec::new();
     for row in selected(db, review, generation)? {
-        let id = row.original.parse::<u64>().map_err(|_| Error::Internal)?;
+        let id = row
+            .original
+            .parse::<NoteId>()
+            .map_err(|_| Error::Internal)?;
         let discussion = snapshot
             .discussions
             .iter()
@@ -203,7 +208,7 @@ pub(crate) fn add_reviewer_threads(
     review: &ReviewId,
     generation: Revision,
     snapshot: &WorkflowSnapshot,
-    reviewers: &BTreeSet<u64>,
+    reviewers: &BTreeSet<UserId>,
     previous_complete_at: Option<i64>,
     selected: bool,
 ) -> Result<bool, Error> {
@@ -217,7 +222,7 @@ pub(crate) fn add_reviewer_threads(
     for thread in &threads {
         let exists: bool = db.query_row(
             "SELECT EXISTS(SELECT 1 FROM followup_threads WHERE review_id=?1 AND generation=?2 AND original_note_id=?3)",
-            params![review.as_str(), generation.as_sqlite_integer(), thread.note.id.to_string()],
+            params![review.as_str(), generation.as_sqlite_integer(), thread.note.id.as_str()],
             |row| row.get(0),
         )?;
         if exists {
@@ -248,7 +253,7 @@ fn save_thread(
     selected: bool,
     previous_complete_at: Option<i64>,
 ) -> Result<(), Error> {
-    let original = thread.note.id.to_string();
+    let original = thread.note.id.as_str();
     let through = previous_complete_at.map(|previous| previous.max(thread.note.created_at_ms));
     let fingerprint = through.is_none().then(|| fingerprint(thread.discussion));
     db.prepare_cached(
@@ -261,7 +266,7 @@ fn save_thread(
         generation.as_sqlite_integer(),
         original,
         thread.discussion.id,
-        thread.note.author.to_string(),
+        thread.note.author.as_str(),
         selected,
         fingerprint.as_ref().map(ReportHash::as_str),
         thread.discussion.resolution.resolved()
@@ -279,14 +284,7 @@ fn save_thread(
         ])?;
     }
     if selected {
-        save_notes(
-            db,
-            review,
-            generation,
-            &original,
-            thread.discussion,
-            through,
-        )?;
+        save_notes(db, review, generation, original, thread.discussion, through)?;
     }
     Ok(())
 }
@@ -314,22 +312,22 @@ fn save_notes(
             review.as_str(),
             generation.as_sqlite_integer(),
             original,
-            note.id.to_string(),
+            note.id.as_str(),
             note.body_hash.as_str(),
         ])?;
     }
     Ok(())
 }
 
-fn fingerprint(discussion: &WorkflowDiscussion) -> ReportHash {
+pub(super) fn fingerprint(discussion: &WorkflowDiscussion) -> ReportHash {
     let mut notes: Vec<_> = discussion.notes.iter().collect();
-    notes.sort_unstable_by_key(|note| note.id);
+    notes.sort_unstable_by(|left, right| left.id.cmp(&right.id));
     let mut digest = Sha256::new();
     update_framed(&mut digest, discussion.id.as_bytes());
     digest.update([discussion.resolution.resolved().map_or(2, u8::from)]);
     for note in notes {
-        digest.update(note.id.to_be_bytes());
-        digest.update(note.author.to_be_bytes());
+        note.id.hash_input(|bytes| digest.update(bytes));
+        note.author.hash_input(|bytes| digest.update(bytes));
         update_framed(&mut digest, note.body_hash.as_str().as_bytes());
     }
     ReportHash::from_sha256(digest.finalize().into())
@@ -365,8 +363,14 @@ fn exact_discussion<'a>(
     row: &SelectionRow,
     snapshot: &'a WorkflowSnapshot,
 ) -> Result<&'a WorkflowDiscussion, Error> {
-    let id = row.original.parse::<u64>().map_err(|_| Error::Internal)?;
-    let reviewer = row.reviewer.parse::<u64>().map_err(|_| Error::Internal)?;
+    let id = row
+        .original
+        .parse::<NoteId>()
+        .map_err(|_| Error::Internal)?;
+    let reviewer = row
+        .reviewer
+        .parse::<UserId>()
+        .map_err(|_| Error::Internal)?;
     snapshot
         .discussions
         .iter()
@@ -384,12 +388,12 @@ pub(crate) fn require_known_threads(
     review: &ReviewId,
     generation: Revision,
     snapshot: &WorkflowSnapshot,
-    reviewers: &BTreeSet<u64>,
+    reviewers: &BTreeSet<UserId>,
 ) -> Result<(), Error> {
     for row in selected(db, review, generation)? {
         if !row
             .reviewer
-            .parse::<u64>()
+            .parse::<UserId>()
             .is_ok_and(|actor| reviewers.contains(&actor))
         {
             return Err(Error::Conflict);
@@ -579,12 +583,13 @@ pub(crate) fn adopt_remote(
     db: &Connection,
     target: &MonitoredReview,
     snapshot: &WorkflowSnapshot,
-    reviewers: &BTreeSet<u64>,
+    reviewers: &BTreeSet<UserId>,
     time: i64,
 ) -> Result<bool, Error> {
     let mut changed = false;
     let mut batch_id = None;
-    let mut occurrences: HashMap<(&String, ObservationKind, Option<u64>), String> = HashMap::new();
+    let mut occurrences: HashMap<(&String, ObservationKind, Option<&NoteId>), String> =
+        HashMap::new();
     for row in selected(db, &target.review, target.generation)? {
         let Ok(discussion) = exact_discussion(&row, snapshot) else {
             continue;
@@ -614,21 +619,22 @@ pub(crate) fn adopt_remote(
             && prior != resolved
             && !discussion
                 .resolved_by
-                .is_some_and(|actor| reviewers.contains(&actor))
+                .as_ref()
+                .is_some_and(|actor| reviewers.contains(actor))
         {
             observed.push(if resolved {
                 (
                     ObservationKind::Resolved,
                     NotificationKind::Resolved,
                     None,
-                    discussion.resolved_by,
+                    discussion.resolved_by.as_ref(),
                 )
             } else {
                 (
                     ObservationKind::Reopened,
                     NotificationKind::Reopened,
                     None,
-                    discussion.resolved_by,
+                    discussion.resolved_by.as_ref(),
                 )
             });
         }
@@ -656,14 +662,14 @@ pub(crate) fn adopt_remote(
                 Some(_) => observed.push((
                     ObservationKind::Edit,
                     NotificationKind::EditedReply,
-                    Some(note.id),
-                    Some(note.author),
+                    Some(&note.id),
+                    Some(&note.author),
                 )),
                 None => observed.push((
                     ObservationKind::Reply,
                     NotificationKind::Reply,
-                    Some(note.id),
-                    Some(note.author),
+                    Some(&note.id),
+                    Some(&note.author),
                 )),
             }
         }
@@ -702,9 +708,13 @@ pub(crate) fn adopt_remote(
                 continue;
             }
             let id = Uuid::new_v4().to_string();
-            let provenance = format!("{}:{version}:{}", kind.as_str(), note.unwrap_or(0));
+            let provenance = format!(
+                "{}:{version}:{}",
+                kind.as_str(),
+                note.map_or("0", NoteId::as_str)
+            );
             let hash = note
-                .and_then(|id| discussion.notes.iter().find(|note| note.id == id))
+                .and_then(|id| discussion.notes.iter().find(|note| note.id == *id))
                 .map(|note| note.body_hash.as_str());
             let notification = crate::notifications::occurrence_for(
                 db,

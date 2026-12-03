@@ -13,7 +13,7 @@ use uuid::Uuid;
 use crate::Error;
 use crate::providers::git_hosting::reviews::{ReviewAuthor, ReviewSource};
 use crate::providers::git_hosting::{GitHostingOrigin, MrIdentity};
-use crate::rows::{parse, parsed, text};
+use crate::rows::{parse, parsed, parsed_optional, text};
 use crate::sessions::ReadScope;
 
 impl ReviewSource {
@@ -23,7 +23,7 @@ impl ReviewSource {
         url.path_segments_mut()
             .map_err(|_| Error::Internal)?
             .extend(self.project_path.split('/'))
-            .extend(["-", "merge_requests", &self.identity.iid().to_string()]);
+            .extend(["-", "merge_requests", self.identity.iid().as_str()]);
         Ok(url.into())
     }
 }
@@ -69,10 +69,7 @@ pub(crate) fn configured(connection: &Connection, identity: &MrIdentity) -> Resu
     Ok(connection
         .query_row(
             "SELECT 1 FROM settings_projects WHERE origin=?1 AND project_id=?2",
-            params![
-                identity.origin().as_str(),
-                identity.project_id().as_sqlite_integer()
-            ],
+            params![identity.origin().as_str(), identity.project_id().as_str()],
             |_| Ok(()),
         )
         .optional()?
@@ -144,8 +141,8 @@ pub(crate) fn find_review_id(
             "SELECT review_id FROM reviews WHERE origin=?1 AND project_id=?2 AND iid=?3",
             params![
                 source.origin().as_str(),
-                source.project_id().as_sqlite_integer(),
-                source.iid().as_sqlite_integer()
+                source.project_id().as_str(),
+                source.iid().as_str()
             ],
             |row| row.get::<_, String>(0),
         )
@@ -165,7 +162,7 @@ pub(crate) fn save_review(
         return Err(Error::InvalidRequest);
     }
     let id = find_review_id(connection, &source.identity)?;
-    let author_id = author_number(source)?;
+    let author_id = author_id(source);
     let author_name = source
         .author
         .as_ref()
@@ -189,8 +186,8 @@ pub(crate) fn save_review(
           updated_at_ms, author_id,author_username,draft,observation_cursor)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9,?10,?11,?12,
            (SELECT event_head+1 FROM store_meta WHERE singleton=1))",
-        params![review_id.as_str(), source.identity.origin().as_str(), source.identity.project_id().as_sqlite_integer(),
-                source.identity.iid().as_sqlite_integer(), source.project_path, source.title, source.head_sha.as_str(),
+        params![review_id.as_str(), source.identity.origin().as_str(), source.identity.project_id().as_str(),
+                source.identity.iid().as_str(), source.project_path, source.title, source.head_sha.as_str(),
                 source.state.as_str(), source.updated_at_ms,author_id,author_name,source.draft],
     )?;
     Ok((review_id, true))
@@ -211,15 +208,15 @@ pub(crate) fn check_observation(
         .query_row(
             params![
                 item.identity.origin().as_str(),
-                item.identity.project_id().as_sqlite_integer(),
-                item.identity.iid().as_sqlite_integer(),
+                item.identity.project_id().as_str(),
+                item.identity.iid().as_str(),
                 before.as_sqlite_integer(),
                 item.project_path,
                 item.title,
                 item.head_sha.as_str(),
                 item.state.as_str(),
                 item.updated_at_ms,
-                author_number(item)?,
+                author_id(item),
                 item.author.as_ref().map(|author| author.username.as_str()),
                 item.draft,
             ],
@@ -231,34 +228,27 @@ pub(crate) fn check_observation(
     Ok(())
 }
 
-pub(crate) fn author_number(review: &ReviewSource) -> Result<Option<i64>, Error> {
-    review
-        .author
-        .as_ref()
-        .map(|author| i64::try_from(author.id))
-        .transpose()
-        .map_err(|_| Error::InvalidRequest)
+pub(crate) fn author_id(review: &ReviewSource) -> Option<&str> {
+    review.author.as_ref().map(|author| author.id.as_str())
 }
 
 pub(crate) fn row_identity(row: &Row<'_>, offset: usize) -> Result<MrIdentity, Error> {
     let origin =
         GitHostingOrigin::from_canonical(text(row, offset)?).map_err(|_| Error::Internal)?;
-    let project =
-        ProjectId::try_from(row.get::<_, i64>(offset + 1)?).map_err(|_| Error::Internal)?;
-    let iid =
-        MergeRequestIid::try_from(row.get::<_, i64>(offset + 2)?).map_err(|_| Error::Internal)?;
+    let project: ProjectId = parsed(row, offset + 1)?;
+    let iid: MergeRequestIid = parsed(row, offset + 2)?;
     Ok(MrIdentity::new(origin, project, iid))
 }
 
 pub(super) fn read_author(row: &Row<'_>, offset: usize) -> Result<Option<ReviewAuthor>, Error> {
-    let id: Option<i64> = row.get(offset)?;
-    id.map(|id| {
-        Ok(ReviewAuthor {
-            id: u64::try_from(id).map_err(|_| Error::Internal)?,
-            username: row.get(offset + 1)?,
+    parsed_optional(row, offset)?
+        .map(|id| {
+            Ok(ReviewAuthor {
+                id,
+                username: row.get(offset + 1)?,
+            })
         })
-    })
-    .transpose()
+        .transpose()
 }
 
 /// What ends when the merge request of `review` is no longer open, in this order: its passes,

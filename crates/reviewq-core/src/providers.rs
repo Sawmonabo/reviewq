@@ -26,6 +26,7 @@ pub mod agents;
 pub mod connections;
 pub mod git_hosting;
 pub mod http;
+pub mod ids;
 pub mod issue_trackers;
 
 /// The built providers of all three kinds, which core features look a provider up in, and what

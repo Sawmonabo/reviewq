@@ -20,7 +20,7 @@ use crate::settings::workspace::{
 };
 use crate::{Core, Error, queue};
 
-pub use active::{ActiveConnections, ConnectionLease};
+pub use active::{ActiveConnections, ConnectionLease, provider_ids};
 pub(crate) use active::{State, git_hosting};
 pub use checkout::read_checkout;
 pub use connections::{ConnectionSummary, Connections, SavedConnections, TokenChange};
@@ -99,6 +99,7 @@ impl Settings<'_> {
     pub async fn save(&self, actor: Actor, request: dto::SaveSettings) -> Result<Saved, Error> {
         let expected = request.expected_revision;
         let workspace = workspace::draft(
+            provider_ids(self.core)?,
             request.draft.boards,
             request.draft.repositories,
             request.draft.additional_reviewer_ids,

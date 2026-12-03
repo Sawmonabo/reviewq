@@ -119,7 +119,7 @@ fn known_review(
     let mut rows = statement.query(params![
         address.origin.as_str(),
         address.project_path,
-        address.iid.as_sqlite_integer()
+        address.iid.as_str()
     ])?;
     let mut found = Vec::new();
     while let Some(row) = rows.next()? {
@@ -190,7 +190,7 @@ mod tests {
                     iid: iid.parse().unwrap(),
                 };
                 let found = store.queue().known_review(address).await.unwrap();
-                found.map(|review| review.identity.iid().get())
+                found.map(|review| review.identity.iid().as_str().parse::<u64>().unwrap())
             };
             assert_eq!(known("billing/api", "7").await, Some(7));
             assert_eq!(known("billing/old", "7").await, None);

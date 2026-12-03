@@ -122,7 +122,7 @@ impl Sessions<'_> {
             .scope
             .repositories
             .iter()
-            .find(|repository| repository.project == review.identity.project_id())
+            .find(|repository| repository.project == *review.identity.project_id())
             .and_then(|repository| repository.checkout.as_ref())
             .map(|checkout| checkout.root.as_path().to_string_lossy().into_owned());
         let agent = &self.core.providers()?.agents().get(provider)?.provider;
@@ -302,7 +302,7 @@ async fn authorize_registration(
     if !workspace
         .projects
         .iter()
-        .any(|project| project.origin == *mr.origin() && project.project_id == mr.project_id())
+        .any(|project| project.origin == *mr.origin() && project.project_id == *mr.project_id())
     {
         return Err(Error::NotFound);
     }

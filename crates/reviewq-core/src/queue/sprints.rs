@@ -7,7 +7,7 @@ use reviewq_protocol::api::settings::BoardType;
 use reviewq_protocol::events::ResourceKey;
 use reviewq_protocol::ids::TicketKey;
 use reviewq_protocol::ids::numbers::Revision;
-use reviewq_protocol::ids::provider::UpstreamIdDto;
+use reviewq_protocol::ids::provider::{BoardId, SprintId};
 use reviewq_protocol::reply::Success;
 use reviewq_utils::wait;
 use rusqlite::{Connection, params};
@@ -18,7 +18,10 @@ use crate::Core;
 use crate::Error;
 use crate::actor::Actor;
 use crate::events::{Snapshot, snapshot};
-use crate::providers::issue_trackers::provider::{IssueTrackerConnection, ScopedSprint};
+use crate::providers::issue_trackers::provider::{
+    IssueTrackerConnection, IssueTrackerIdKind, ScopedSprint,
+};
+use crate::rows::parsed;
 use crate::settings;
 use crate::settings::workspace::WorkspaceScope;
 
@@ -38,6 +41,21 @@ impl Queue<'_> {
         if query.pairs.is_empty() || query.pairs.len() > 32 {
             return Err(Error::InvalidRequest);
         }
+        let pairs = {
+            let ids = settings::provider_ids(self.core)?;
+            query
+                .pairs
+                .into_iter()
+                .map(|pair| {
+                    ids.exact_tracker(IssueTrackerIdKind::Board, pair.board_id.as_str())?;
+                    ids.exact_tracker(IssueTrackerIdKind::Sprint, pair.sprint_id.as_str())?;
+                    Ok(SprintPair {
+                        board: pair.board_id,
+                        sprint: pair.sprint_id,
+                    })
+                })
+                .collect::<Result<Vec<_>, Error>>()?
+        };
         let expected = query.expected_revision;
         let _permit = wait::until(
             tokio::time::Instant::now() + LOCK_WAIT,
@@ -49,14 +67,6 @@ impl Queue<'_> {
         if active.revision != expected {
             return Err(Error::StaleRevision);
         }
-        let pairs = query
-            .pairs
-            .into_iter()
-            .map(|pair| SprintPair {
-                board: pair.board_id.get(),
-                sprint: pair.sprint_id.get(),
-            })
-            .collect();
         let missing = unloaded_sprints(self.core, actor.clone(), expected, pairs)
             .await?
             .value;
@@ -67,11 +77,7 @@ impl Queue<'_> {
             collect_sprint_pairs(source.as_ref(), &active.scope, missing).await?
         };
         let saved = publish_sprints(self.core, actor, expected, loaded).await?;
-        let loaded_pairs = saved
-            .value
-            .into_iter()
-            .map(project)
-            .collect::<Result<_, _>>()?;
+        let loaded_pairs = saved.value.into_iter().map(project).collect();
         Ok(Success {
             data: dto::sprints::LoadedSprints {
                 settings_revision: expected,
@@ -83,11 +89,11 @@ impl Queue<'_> {
 }
 
 /// A sprint pair as the API names it.
-pub(super) fn project(pair: SprintPair) -> Result<dto::sprints::SprintPair, Error> {
-    Ok(dto::sprints::SprintPair {
-        board_id: UpstreamIdDto::try_from(pair.board).map_err(|_| Error::Internal)?,
-        sprint_id: UpstreamIdDto::try_from(pair.sprint).map_err(|_| Error::Internal)?,
-    })
+pub(super) fn project(pair: SprintPair) -> dto::sprints::SprintPair {
+    dto::sprints::SprintPair {
+        board_id: pair.board,
+        sprint_id: pair.sprint,
+    }
 }
 
 async fn unloaded_sprints(
@@ -114,8 +120,8 @@ async fn publish_sprints(
             let pairs = loaded
                 .iter()
                 .map(|entry| SprintPair {
-                    board: entry.sprint.board,
-                    sprint: entry.sprint.id,
+                    board: entry.sprint.board.clone(),
+                    sprint: entry.sprint.id.clone(),
                 })
                 .collect::<Vec<_>>();
             let missing = unloaded(tx, settings, pairs)?
@@ -136,7 +142,7 @@ async fn collect_sprint_pairs(
     scope: &WorkspaceScope,
     pairs: Vec<SprintPair>,
 ) -> Result<Vec<LoadedSprint>, Error> {
-    let mut requested = BTreeMap::<u64, BTreeSet<u64>>::new();
+    let mut requested = BTreeMap::<BoardId, BTreeSet<SprintId>>::new();
     for pair in pairs {
         requested.entry(pair.board).or_default().insert(pair.sprint);
     }
@@ -154,7 +160,7 @@ async fn collect_sprint_pairs(
             .ok_or(Error::NotFound)?;
         let mut offset = 0;
         for _ in 0..2000 {
-            let page = source.sprints(board, offset, true).await?;
+            let page = source.sprints(board.clone(), offset, true).await?;
             for sprint in page.items {
                 if sprint.board != board {
                     return Err(Error::Conflict);
@@ -162,7 +168,7 @@ async fn collect_sprint_pairs(
                 if !ids.remove(&sprint.id) {
                     continue;
                 }
-                let keys = super::refresh::scoped_issues(source, binding, Some(sprint.id))
+                let keys = super::refresh::scoped_issues(source, binding, Some(sprint.id.clone()))
                     .await?
                     .into_keys()
                     .collect::<BTreeSet<_>>();
@@ -218,7 +224,7 @@ fn insert(
         if members > 16_384 {
             return Err(Error::PayloadTooLarge);
         }
-        let (board, id) = numbers(pair)?;
+        let (board, id) = (pair.board.as_str(), pair.sprint.as_str());
         add.execute(params![board, id, entry.sprint.label])?;
         for ticket in entry.tickets {
             link.execute(params![board, id, ticket.as_str()])?;
@@ -242,11 +248,10 @@ fn unloaded(
     let mut exists=db.prepare_cached("SELECT EXISTS(SELECT 1 FROM settings_boards WHERE board_id=?1 AND enabled=1 AND kind='scrum')")?;
     let mut missing = Vec::new();
     for pair in pairs {
-        let (board, _) = numbers(pair)?;
-        if !exists.query_row([board], |row| row.get::<_, bool>(0))? {
+        if !exists.query_row([pair.board.as_str()], |row| row.get::<_, bool>(0))? {
             return Err(Error::NotFound);
         }
-        if current.insert(pair) {
+        if current.insert(pair.clone()) {
             missing.push(pair);
         }
     }
@@ -258,31 +263,16 @@ fn unloaded(
 
 fn loaded_pairs(db: &Connection) -> Result<Vec<SprintPair>, Error> {
     let mut statement = db.prepare_cached(
-        "SELECT board_id,sprint_id FROM loaded_sprints ORDER BY board_id,sprint_id",
+        "SELECT board_id,sprint_id FROM loaded_sprints
+         ORDER BY length(board_id),board_id,length(sprint_id),sprint_id",
     )?;
     let mut rows = statement.query([])?;
     let mut pairs = Vec::new();
     while let Some(row) = rows.next()? {
         pairs.push(SprintPair {
-            board: row
-                .get::<_, i64>(0)?
-                .try_into()
-                .map_err(|_| Error::Internal)?,
-            sprint: row
-                .get::<_, i64>(1)?
-                .try_into()
-                .map_err(|_| Error::Internal)?,
+            board: parsed(row, 0)?,
+            sprint: parsed(row, 1)?,
         });
     }
     Ok(pairs)
-}
-
-fn numbers(pair: SprintPair) -> Result<(i64, i64), Error> {
-    if pair.board == 0 || pair.sprint == 0 {
-        return Err(Error::InvalidRequest);
-    }
-    Ok((
-        pair.board.try_into().map_err(|_| Error::InvalidRequest)?,
-        pair.sprint.try_into().map_err(|_| Error::InvalidRequest)?,
-    ))
 }

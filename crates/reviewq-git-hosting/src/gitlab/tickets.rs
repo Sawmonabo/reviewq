@@ -17,7 +17,7 @@ use reviewq_protocol::api::queue::MergeRequestState;
 use reviewq_protocol::ids::TicketKey;
 use reviewq_protocol::ids::provider::ProjectId;
 
-use super::client::GitLab;
+use super::client::{GitLab, gitlab_id};
 use super::lookup::{key_boundaries, project_path};
 use super::merge_requests::merge_request_state;
 
@@ -109,7 +109,7 @@ impl GitLab {
             .ascii_case_insensitive(true)
             .build(keys.iter().map(TicketKey::as_str))
             .map_err(|_| Error::PayloadTooLarge)?;
-        let id = project.project_id;
+        let id = &project.project_id;
         let path = self.project(id).await?.path_with_namespace;
         // While GitLab merges a merge request it lists it as `locked`, in neither the open
         // list nor yet merged, so both lists are read, at the same time. One that moves from
@@ -148,7 +148,7 @@ impl GitLab {
     /// the open pass reads after.
     async fn listed_matches(
         &self,
-        id: ProjectId,
+        id: &ProjectId,
         path: &str,
         state: &str,
         matcher: &AhoCorasick,
@@ -207,13 +207,13 @@ impl GitLab {
         if project.origin != self.identity {
             return Err(Error::InvalidRequest);
         }
-        let (page, next) = self.seek_rows(project.project_id, "all", seek).await?;
+        let (page, next) = self.seek_rows(&project.project_id, "all", seek).await?;
         let rows = page
             .rows
             .into_iter()
             .map(|row| {
                 Ok::<_, Error>(ProjectHistoryRow {
-                    iid: row.iid.try_into().map_err(|_| Error::Unavailable)?,
+                    iid: gitlab_id(row.iid)?,
                     closed: merge_request_state(&row.state)? != MergeRequestState::Open,
                     updated_at_ms: row.updated_at_ms()?,
                     // An open one's keys too, so a lookup sees one its open pass missed.
@@ -242,26 +242,26 @@ impl GitLab {
         if project.origin != self.identity || candidates.len() > MAX_PUBLICATION_REVIEWS {
             return Err(Error::InvalidRequest);
         }
-        let id = project.project_id;
+        let id = &project.project_id;
+        let (iids, keys): (Vec<_>, Vec<_>) = candidates
+            .into_iter()
+            .map(|candidate| (candidate.iid, candidate.keys))
+            .unzip();
         // Read as many at a time as GitLab requests are sent at once, in their order. Built
         // first and only then polled, so the future stays one that may move between threads.
-        let reads: Vec<_> = candidates
-            .iter()
-            .map(|candidate| self.merge_request(id, candidate.iid))
-            .collect();
+        let reads: Vec<_> = iids.iter().map(|iid| self.merge_request(id, iid)).collect();
         let mut rows = stream::iter(reads)
             .buffered(CANDIDATE_READS)
-            .zip(stream::iter(candidates));
+            .zip(stream::iter(keys));
         let mut verified = Vec::new();
-        while let Some((row, candidate)) = rows.next().await {
+        while let Some((row, keys)) = rows.next().await {
             let row = match row {
                 Ok(row) => row,
                 Err(Error::NotFound) => continue,
                 // The first failure answers at once and drops the reads not started yet.
                 Err(error) => return Err(error),
             };
-            let exact: Vec<_> = candidate
-                .keys
+            let exact: Vec<_> = keys
                 .into_iter()
                 .filter(|key| self.names_key(&row.title, &row.source_branch, key))
                 .collect();

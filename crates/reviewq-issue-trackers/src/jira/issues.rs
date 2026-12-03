@@ -14,12 +14,13 @@ use reviewq_core::providers::safe_label;
 use reviewq_core::queue::ArchiveMembership;
 use reviewq_protocol::api::settings::BoardType;
 use reviewq_protocol::ids::TicketKey;
+use reviewq_protocol::ids::provider::{BoardId, IssueId, SprintId, StatusId};
 use reviewq_utils::text::bounded_line;
 use serde::Deserialize;
 use serde_json::Value;
 
 use super::boards::{numeric_id, valid_estimate_field};
-use super::client::{Jira, METADATA_LIMIT, valid_id};
+use super::client::{Jira, METADATA_LIMIT, jira_id, number, valid_id};
 use super::jql::scope_clauses;
 use super::keys::{split_key, valid_issue_key};
 use super::tickets::estimate;
@@ -76,7 +77,7 @@ impl IssueTrackerConnection for Jira {
     fn issue_comments(
         &self,
         key: TicketKey,
-        expected_issue: u64,
+        expected_issue: IssueId,
         offset: u32,
         limit: u16,
         order: CommentOrder,
@@ -93,17 +94,20 @@ impl IssueTrackerConnection for Jira {
 
     fn sprints(
         &self,
-        board: u64,
+        board: BoardId,
         offset: u32,
         include_closed: bool,
     ) -> BoxFuture<'_, Result<SprintPage, Error>> {
-        Box::pin(self.sprint_page(board, offset, include_closed))
+        Box::pin(async move {
+            self.sprint_page(number(board.as_str())?, offset, include_closed)
+                .await
+        })
     }
 
     fn issues(
         &self,
         board: BoardScope,
-        sprint: Option<u64>,
+        sprint: Option<SprintId>,
         continuation: Option<String>,
         limit: u16,
     ) -> BoxFuture<'_, Result<TicketPage, Error>> {
@@ -120,7 +124,7 @@ impl Jira {
     pub(super) async fn issue_page(
         &self,
         board: &BoardScope,
-        sprint: Option<u64>,
+        sprint: Option<SprintId>,
         continuation: Option<String>,
         limit: u16,
     ) -> Result<TicketPage, Error> {
@@ -128,17 +132,19 @@ impl Jira {
             return Err(Error::InvalidRequest);
         }
         let spec = &board.selection;
+        let board_id = number(spec.board_id.as_str()).map_err(|_| Error::InvalidRequest)?;
+        let sprint = sprint
+            .map(|id| number(id.as_str()).map_err(|_| Error::InvalidRequest))
+            .transpose()?;
         let route = match sprint {
-            Some(id) if board.board_type == BoardType::Scrum && valid_id(id) => {
-                format!(
-                    "rest/software/1.0/board/{}/sprint/{id}/issue",
-                    spec.board_id
-                )
+            Some(id) if board.board_type == BoardType::Scrum => {
+                format!("rest/software/1.0/board/{board_id}/sprint/{id}/issue")
             }
             Some(_) => return Err(Error::InvalidRequest),
-            None => format!("rest/software/1.0/board/{}/issue", spec.board_id),
+            None => format!("rest/software/1.0/board/{board_id}/issue"),
         };
-        let mut clauses = vec![format!("status IN ({})", join_ids(&spec.statuses)?)];
+        let statuses = status_numbers(&spec.statuses)?;
+        let mut clauses = vec![format!("status IN ({})", join_ids(&statuses)?)];
         clauses.extend(scope_clauses(spec)?);
         let mut fields = "summary,project,status,assignee,priority".to_owned();
         if let Some(estimate) = &spec.estimate_field {
@@ -192,7 +198,7 @@ impl Jira {
                 return Err(Error::Unavailable);
             }
             let status_id = numeric_id(&fields["status"]["id"]).ok_or(Error::Unavailable)?;
-            if !spec.statuses.contains(&status_id)
+            if !statuses.contains(&status_id)
                 || (!spec.jira_projects.is_empty() && !spec.jira_projects.contains(&project))
             {
                 return Err(Error::Conflict);
@@ -201,7 +207,7 @@ impl Jira {
             items.push(ScopedTicket {
                 key,
                 project,
-                status_id,
+                status_id: jira_id(status_id)?,
                 estimate,
                 estimate_warning: estimate_warning.map(str::to_owned),
                 title: safe_label(fields["summary"].as_str().ok_or(Error::Unavailable)?, 4096)?,
@@ -268,4 +274,12 @@ fn join_ids(ids: &[u64]) -> Result<String, Error> {
         return Err(Error::InvalidRequest);
     }
     Ok(ids.iter().map(u64::to_string).collect::<Vec<_>>().join(","))
+}
+
+/// The numbers of a board's saved statuses; `InvalidRequest` when one is not written as Jira
+/// writes its IDs.
+fn status_numbers(ids: &[StatusId]) -> Result<Vec<u64>, Error> {
+    ids.iter()
+        .map(|id| number(id.as_str()).map_err(|_| Error::InvalidRequest))
+        .collect()
 }

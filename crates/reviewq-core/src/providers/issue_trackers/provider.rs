@@ -7,6 +7,7 @@ use std::time::Duration;
 use futures_util::future::BoxFuture;
 use reviewq_protocol::api::settings::BoardType;
 use reviewq_protocol::ids::TicketKey;
+use reviewq_protocol::ids::provider::{BoardId, CommentId, IssueId, SprintId, StatusId};
 
 use super::descriptor::IssueTrackerDescriptor;
 use crate::Result;
@@ -69,7 +70,7 @@ pub struct ScopedTicket {
     pub key: TicketKey,
     pub title: String,
     pub project: String,
-    pub status_id: u64,
+    pub status_id: StatusId,
     pub status: String,
     pub assignee: Option<String>,
     pub priority: Option<String>,
@@ -100,7 +101,7 @@ pub trait IssueTrackerConnection: Send + Sync {
     fn issue_comments(
         &self,
         key: TicketKey,
-        expected_issue: u64,
+        expected_issue: IssueId,
         offset: u32,
         limit: u16,
         order: CommentOrder,
@@ -108,14 +109,14 @@ pub trait IssueTrackerConnection: Send + Sync {
     fn invalidate_issue_details(&self, key: Option<&TicketKey>);
     fn sprints(
         &self,
-        board: u64,
+        board: BoardId,
         offset: u32,
         include_closed: bool,
     ) -> BoxFuture<'_, Result<SprintPage>>;
     fn issues(
         &self,
         board: BoardScope,
-        sprint: Option<u64>,
+        sprint: Option<SprintId>,
         continuation: Option<String>,
         limit: u16,
     ) -> BoxFuture<'_, Result<TicketPage>>;
@@ -138,8 +139,8 @@ pub struct VerifiedBoards {
 }
 
 pub struct ScopedSprint {
-    pub board: u64,
-    pub id: u64,
+    pub board: BoardId,
+    pub id: SprintId,
     pub label: String,
     pub active: bool,
 }
@@ -187,7 +188,7 @@ pub struct TicketDetail {
 
 #[derive(Clone)]
 pub struct TicketCommentPage {
-    pub issue: u64,
+    pub issue: IssueId,
     pub url: String,
     pub fetched_at_ms: i64,
     pub items: Vec<TicketComment>,
@@ -197,7 +198,7 @@ pub struct TicketCommentPage {
 
 #[derive(Clone)]
 pub struct TicketComment {
-    pub id: u64,
+    pub id: CommentId,
     pub author: Option<String>,
     pub author_id: Option<String>,
     /// The comment's web link.

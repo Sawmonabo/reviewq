@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use struson::reader::{JsonReader, JsonStreamReader};
 use url::Url;
 
-use super::client::{GitLab, next_page};
+use super::client::{GitLab, gitlab_id, next_page};
 
 /// The three SHAs of a merge request's diff, as GitLab's replies write them.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -146,7 +146,8 @@ impl GitLab {
         Ok(DiffRevision {
             refs,
             changes_count,
-            upstream_id: row.id,
+            // A row ID GitLab does not keep is left out, so only a read that needs it fails.
+            upstream_id: row.id.and_then(|id| gitlab_id(id).ok()),
         })
     }
 
@@ -188,7 +189,7 @@ impl GitLab {
         page: u32,
         limit: u16,
     ) -> Result<Url, Error> {
-        let mut url = self.mr_url(&identity.project_id().to_string(), identity.iid(), &[leaf])?;
+        let mut url = self.mr_url(identity.project_id().as_str(), identity.iid(), &[leaf])?;
         url.query_pairs_mut()
             .append_pair("page", &page.to_string())
             .append_pair("per_page", &limit.to_string());

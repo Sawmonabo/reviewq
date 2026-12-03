@@ -3,7 +3,7 @@
 use reviewq_core::Error;
 use reviewq_core::settings::workspace::BoardSelectionDraft;
 
-use super::client::valid_id;
+use super::client::number;
 use super::keys::valid_project;
 
 /// `project IN ("A","B")` when the board names project keys, then `filter = N` when it names
@@ -21,10 +21,8 @@ pub(super) fn scope_clauses(board: &BoardSelectionDraft) -> Result<Vec<String>, 
             .collect::<Vec<_>>();
         clauses.push(format!("project IN ({})", projects.join(",")));
     }
-    if let Some(filter) = board.filter {
-        if !valid_id(filter) {
-            return Err(Error::InvalidRequest);
-        }
+    if let Some(filter) = &board.filter {
+        let filter = number(filter.as_str()).map_err(|_| Error::InvalidRequest)?;
         clauses.push(format!("filter = {filter}"));
     }
     Ok(clauses)

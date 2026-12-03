@@ -2,7 +2,7 @@ use serde::Serialize;
 
 use crate::api::changes::ApprovalWarning;
 use crate::ids::numbers::SafeCount;
-use crate::ids::provider::UpstreamIdDto;
+use crate::ids::provider::{ApprovalRuleId, UserId};
 use crate::ids::{GitSha, ReviewId};
 use crate::reply::Success;
 use crate::timestamp::Timestamp;
@@ -34,7 +34,7 @@ pub struct ApprovalFacts {
 #[serde(rename_all = "camelCase")]
 #[derive(schemars::JsonSchema)]
 pub struct Approver {
-    pub id: UpstreamIdDto,
+    pub id: UserId,
     pub username: Option<String>,
     pub name: Option<String>,
     pub is_you: Option<bool>,
@@ -45,7 +45,7 @@ pub struct Approver {
 #[serde(rename_all = "camelCase")]
 #[derive(schemars::JsonSchema)]
 pub struct ApprovalRule {
-    pub id: UpstreamIdDto,
+    pub id: ApprovalRuleId,
     pub name: String,
     pub approved: bool,
     pub required: SafeCount,

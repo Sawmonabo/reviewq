@@ -1,10 +1,12 @@
 //! The queue page: its filter, order and facets, and the page of listed reviews and unmatched
 //! tickets.
 
+use std::str::FromStr;
+
 use reviewq_protocol::api::queue as dto;
 use reviewq_protocol::ids::PageCursor;
 use reviewq_protocol::ids::numbers::{Revision, SafeCount};
-use reviewq_protocol::ids::provider::UpstreamIdDto;
+use reviewq_protocol::ids::provider::{BoardId, ProjectId, SprintId, UserId};
 use reviewq_protocol::reply::{Page, Success};
 use rusqlite::{Connection, ToSql, named_params};
 use serde::{Deserialize, Serialize};
@@ -17,7 +19,7 @@ use super::runs::{MR_SEARCH, read_scope, signature};
 use super::{PageContext, Queue, make_context, projection};
 use crate::Error;
 use crate::actor::Actor;
-use crate::rows::{parse, text};
+use crate::rows::{parse, parsed, text};
 use crate::sessions::scope;
 use crate::settings;
 use crate::settings::workspace::{MAX_CONFIGURED_BOARDS, MAX_CONFIGURED_REPOSITORIES};
@@ -55,10 +57,10 @@ pub struct QueuePage {
     pub sync: SourceSync,
 }
 
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub struct SprintPair {
-    pub board: u64,
-    pub sprint: u64,
+    pub board: BoardId,
+    pub sprint: SprintId,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -101,12 +103,12 @@ pub enum QueueOrder {
 #[derive(Default)]
 pub struct QueueFilter {
     pub empty_scope: bool,
-    pub boards: Vec<u64>,
-    pub projects: Vec<u64>,
+    pub boards: Vec<BoardId>,
+    pub projects: Vec<ProjectId>,
     pub sprint: SprintFilter,
     pub pairs: Vec<SprintPair>,
     pub ownership: QueueOwnership,
-    pub author: Option<u64>,
+    pub author: Option<UserId>,
     pub phase: QueuePhase,
     pub hide_reviewed: bool,
     pub hide_in_progress: bool,
@@ -137,17 +139,17 @@ pub struct QueueSortKey {
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct QueueFacets {
-    pub boards: Vec<QueueFacet>,
-    pub projects: Vec<QueueFacet>,
+    pub boards: Vec<QueueFacet<BoardId>>,
+    pub projects: Vec<QueueFacet<ProjectId>>,
     pub sprints: Vec<(SprintPair, String)>,
-    pub authors: Vec<QueueFacet>,
+    pub authors: Vec<QueueFacet<UserId>>,
     pub hide_reviewed: u64,
     pub hide_in_progress: u64,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct QueueFacet {
-    pub id: u64,
+pub struct QueueFacet<Id> {
+    pub id: Id,
     pub label: String,
 }
 
@@ -176,10 +178,10 @@ impl Queue<'_> {
             query
                 .pairs
                 .iter()
-                .map(|pair| (pair.board, pair.sprint))
+                .map(|pair| (&pair.board, &pair.sprint))
                 .collect::<Vec<_>>(),
             query.ownership as u8,
-            query.author,
+            &query.author,
             query.phase as u8,
             query.hide_reviewed,
             query.hide_in_progress,
@@ -253,23 +255,21 @@ impl Queue<'_> {
         let sprints = facets
             .sprints
             .into_iter()
-            .map(|(pair, label)| {
-                Ok(dto::SprintFacet {
-                    board_id: upstream(pair.board)?,
-                    id: upstream(pair.sprint)?,
-                    label,
-                })
+            .map(|(pair, label)| dto::SprintFacet {
+                board_id: pair.board,
+                id: pair.sprint,
+                label,
             })
-            .collect::<Result<_, Error>>()?;
+            .collect();
         Ok(Success {
             data: dto::QueuePage {
                 page: Page::new(items, next).ok_or(Error::Internal)?,
                 total_rows: SafeCount::new(page.value.total).ok_or(Error::Internal)?,
                 total_mrs: SafeCount::new(page.value.total_mrs).ok_or(Error::Internal)?,
                 facets: dto::QueueFacets {
-                    boards: labels(facets.boards)?,
-                    projects: labels(facets.projects)?,
-                    authors: labels(facets.authors)?,
+                    boards: labels(facets.boards),
+                    projects: labels(facets.projects),
+                    authors: labels(facets.authors),
                     sprints,
                     hide_reviewed: SafeCount::new(facets.hide_reviewed).ok_or(Error::Internal)?,
                     hide_in_progress: SafeCount::new(facets.hide_in_progress)
@@ -312,15 +312,11 @@ pub(super) fn queue(
     let sprint_pairs = filter
         .pairs
         .iter()
-        .map(|pair| [pair.board, pair.sprint])
+        .map(|pair| [pair.board.as_str(), pair.sprint.as_str()])
         .collect::<Vec<_>>();
     let pairs = serde_json::to_string(&sprint_pairs).map_err(|_| Error::Internal)?;
     let default_scope = filter.boards.is_empty();
-    let author = filter
-        .author
-        .map(i64::try_from)
-        .transpose()
-        .map_err(|_| Error::InvalidRequest)?;
+    let author = filter.author.as_ref().map(UserId::as_str);
     let search = filter.search.to_lowercase();
     let sprint = match filter.sprint {
         SprintFilter::Active => "active",
@@ -476,30 +472,44 @@ fn read_facets(
 ) -> Result<QueueFacets, Error> {
     let boards = facets(
         db,
-        "SELECT board_id,label FROM settings_boards WHERE enabled=1 ORDER BY label,board_id",
+        "SELECT board_id,label FROM settings_boards WHERE enabled=1
+         ORDER BY label,length(board_id),board_id",
         &[],
     )?;
-    let projects=facets(db,"SELECT p.project_id,coalesce(s.path,
-        (SELECT r.project_path FROM reviews r WHERE (r.origin,r.project_id)=(p.origin,p.project_id) LIMIT 1),
-        CAST(p.project_id AS TEXT))
+    let projects = facets(
+        db,
+        "SELECT p.project_id,coalesce(s.path,
+        (SELECT r.project_path FROM reviews r WHERE (r.origin,r.project_id)=(p.origin,p.project_id)
+         ORDER BY r.updated_at_ms DESC,r.review_id DESC LIMIT 1),
+        p.project_id)
         FROM settings_projects p LEFT JOIN settings_repositories s USING(project_id)
-        ORDER BY 2,p.project_id",&[])?;
-    let authors=facets(db,&format!("{shape} SELECT author_id,min(author_username)
-        FROM base WHERE author_id IS NOT NULL GROUP BY author_id ORDER BY reviewq_fold(min(author_username)),author_id"),args)?;
+        ORDER BY 2,length(p.project_id),p.project_id",
+        &[],
+    )?;
+    let authors = facets(
+        db,
+        &format!(
+            "{shape} SELECT author_id,min(author_username)
+        FROM base WHERE author_id IS NOT NULL GROUP BY author_id
+        ORDER BY reviewq_fold(min(author_username)),length(author_id),author_id"
+        ),
+        args,
+    )?;
     let mut query = db.prepare_cached(
         "SELECT s.board_id,s.sprint_id,s.label FROM (
            SELECT board_id,sprint_id,label FROM scoped_sprints
            UNION ALL SELECT l.board_id,l.sprint_id,l.label FROM loaded_sprints l WHERE NOT EXISTS (
              SELECT 1 FROM scoped_sprints s WHERE (s.board_id,s.sprint_id)=(l.board_id,l.sprint_id))
          ) s JOIN settings_boards b USING(board_id)
-         WHERE b.enabled=1 ORDER BY b.label,s.label,s.board_id,s.sprint_id",
+         WHERE b.enabled=1
+         ORDER BY b.label,s.label,length(s.board_id),s.board_id,length(s.sprint_id),s.sprint_id",
     )?;
     let mut rows = query.query([])?;
     let mut sprints = Vec::new();
     while let Some(row) = rows.next()? {
         let pair = SprintPair {
-            board: positive(row.get(0)?)?,
-            sprint: positive(row.get(1)?)?,
+            board: parsed(row, 0)?,
+            sprint: parsed(row, 1)?,
         };
         sprints.push((pair, row.get(2)?));
     }
@@ -513,37 +523,31 @@ fn read_facets(
     })
 }
 
-fn facets(
+fn facets<Id: FromStr>(
     db: &Connection,
     sql: &str,
     args: &[(&str, &dyn ToSql)],
-) -> Result<Vec<QueueFacet>, Error> {
+) -> Result<Vec<QueueFacet<Id>>, Error> {
     let mut query = db.prepare_cached(sql)?;
     let mut rows = query.query(args)?;
     let mut values = Vec::new();
     while let Some(row) = rows.next()? {
         values.push(QueueFacet {
-            id: positive(row.get(0)?)?,
+            id: parsed(row, 0)?,
             label: text(row, 1)?.to_owned(),
         });
     }
     Ok(values)
 }
 
-fn labels(values: Vec<QueueFacet>) -> Result<Vec<dto::NamedUpstreamId>, Error> {
+fn labels<Id>(values: Vec<QueueFacet<Id>>) -> Vec<dto::Named<Id>> {
     values
         .into_iter()
-        .map(|item| {
-            Ok(dto::NamedUpstreamId {
-                id: upstream(item.id)?,
-                label: item.label,
-            })
+        .map(|item| dto::Named {
+            id: item.id,
+            label: item.label,
         })
         .collect()
-}
-
-fn upstream(value: u64) -> Result<UpstreamIdDto, Error> {
-    UpstreamIdDto::try_from(value).map_err(|_| Error::Internal)
 }
 
 fn positive(value: i64) -> Result<u64, Error> {

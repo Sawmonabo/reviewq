@@ -3,9 +3,16 @@
  * Do not edit it by hand.
  */
 
-import type {EventCursor, PageCursor, SafeCount, TicketKey, UpstreamIdDto} from "./ids";
+import type {EventCursor, PageCursor, SafeCount, TicketKey} from "./ids";
 import type {Timestamp} from "./timestamp";
 
+/**
+ * A comment on an issue of the issue tracker.
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "CommentId".
+ */
+export type CommentId = string;
 /**
  * This interface was referenced by `ApiSchema`'s JSON-Schema
  * via the `definition` "TicketComment".
@@ -15,7 +22,7 @@ export interface TicketComment {
   authorId: string | null;
   body: string;
   createdAt: Timestamp;
-  id: UpstreamIdDto;
+  id: CommentId;
   /**
    * The length of the text the issue tracker sent, before it became Markdown, in UTF-16
    * units.

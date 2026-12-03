@@ -326,12 +326,12 @@ fn assert_slices(span: &Span, expected: std::ops::Range<usize>, what: &str) {
 
 #[test]
 fn composed_worked_set_matches() {
-    let iid = MergeRequestIid::try_from(42_u64).expect("an MR IID");
+    let iid = MergeRequestIid::new("42").expect("an MR IID");
     let cover = CoverFacts {
         links: ReportLinks::new(
             "https://git.example.com",
             "acme/billing",
-            iid,
+            &iid,
             Some("https://example.atlassian.net"),
         )
         .expect("valid origins"),

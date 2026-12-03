@@ -30,6 +30,7 @@ fn read(list: &[(u64, i64)], seek: UpdateSeek) -> (Vec<(u64, i64)>, bool, Update
     let at_boundary = seek
         .boundary()
         .and_then(|(offset, _)| rows.get(offset as usize).map(|(iid, _)| number(*iid)));
+    let moved = seek.moved(at_boundary.as_ref());
     let next = seek
         .next(
             page.iter().map(|(iid, at)| (*at, number(*iid))),
@@ -37,7 +38,7 @@ fn read(list: &[(u64, i64)], seek: UpdateSeek) -> (Vec<(u64, i64)>, bool, Update
             None,
         )
         .unwrap();
-    (page, end < rows.len() || seek.moved(at_boundary), next)
+    (page, end < rows.len() || moved, next)
 }
 
 /// !2 is updated after the first page is read, so it leaves its place and every later row
@@ -55,7 +56,7 @@ fn a_scan_reads_every_row_while_the_list_moves() {
     let mut again = false;
     loop {
         let counting = seek.skip() > 0;
-        let (rows, more, next) = read(&list, seek);
+        let (rows, more, next) = read(&list, seek.clone());
         again |= counting && next.skip() == 0 && next.since() == seek.since();
         seek = next;
         seen.extend(rows.iter().map(|(iid, _)| *iid));
@@ -78,5 +79,5 @@ fn a_scan_reads_every_row_while_the_list_moves() {
 }
 
 fn number(iid: u64) -> MergeRequestIid {
-    MergeRequestIid::try_from(iid).unwrap()
+    MergeRequestIid::new(&iid.to_string()).unwrap()
 }

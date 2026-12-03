@@ -10,6 +10,7 @@ use reviewq_protocol::api::changes::notes::{
 use reviewq_protocol::api::changes::{NoteKind, PatchSearchCoverage};
 use reviewq_protocol::ids::ReviewId;
 use reviewq_protocol::ids::numbers::SafeCount;
+use reviewq_protocol::ids::provider::NoteId;
 use reviewq_protocol::reply::{Page, Success};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -65,7 +66,7 @@ struct Point {
 
 struct Candidate<'a> {
     thread_id: Option<&'a str>,
-    note_id: u64,
+    note_id: &'a NoteId,
     fingerprint: [u8; 32],
     author: &'a str,
     body: &'a str,
@@ -78,9 +79,11 @@ impl Candidate<'_> {
         let address = match self.thread_id {
             Some(thread) => Address::Published {
                 thread: thread.to_owned(),
-                note: self.note_id,
+                note: self.note_id.clone(),
             },
-            None => Address::Draft { note: self.note_id },
+            None => Address::Draft {
+                note: self.note_id.clone(),
+            },
         };
         let kind = self.thread_id.map_or(NoteKind::Draft, |_| {
             note_kind(self.outdated, self.anchor.is_some())
@@ -207,7 +210,7 @@ impl Changes<'_> {
                         read.items.iter().flat_map(|thread| {
                             thread.notes.iter().map(|note| Candidate {
                                 thread_id: Some(&thread.id),
-                                note_id: note.id,
+                                note_id: &note.id,
                                 fingerprint: thread.fingerprint,
                                 author: &note.author,
                                 body: &note.body,
@@ -264,7 +267,7 @@ impl Changes<'_> {
                             scan(
                                 read.items.iter().map(|draft| Candidate {
                                     thread_id: None,
-                                    note_id: draft.id,
+                                    note_id: &draft.id,
                                     fingerprint: draft.fingerprint,
                                     author: &draft.author,
                                     body: &draft.body,

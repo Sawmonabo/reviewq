@@ -11,11 +11,12 @@ use reviewq_core::providers::git_hosting::diffs::DiffRevision;
 use reviewq_core::providers::git_hosting::discussions::{
     DiscussionDraft, DiscussionTarget, DraftRows, NoteAddress,
 };
+use reviewq_protocol::ids::provider::{NoteId, UserId};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::super::client::{GitLab, valid_id};
+use super::super::client::{GitLab, gitlab_id, number};
 use super::{
     MAX_DISCUSSION_BYTES, Position, UpstreamDiscussion, content_fingerprint, outdated, project,
     valid_discussion_id,
@@ -57,7 +58,7 @@ impl GitLab {
             if !seen.insert(row.id) {
                 return Err(Error::Unavailable);
             }
-            match draft(row, mr_id, account, &user.label, revision) {
+            match draft(row, mr_id, &account, &user.label, revision) {
                 Ok(item) => items.push(item),
                 Err(Error::PayloadTooLarge) => limited = true,
                 Err(error) => return Err(error),
@@ -75,15 +76,15 @@ impl GitLab {
         &self,
         identity: &MrIdentity,
         revision: &DiffRevision,
-        id: u64,
-        account: u64,
+        id: NoteId,
+        account: UserId,
         author: &str,
     ) -> Result<DiscussionDraft, Error> {
         let mr_id = upstream_id(revision)?;
         let wire: Draft = self
-            .read_note(identity, "draft_notes", Some(&id.to_string()))
+            .read_note(identity, "draft_notes", Some(id.as_str()))
             .await?;
-        draft(wire, mr_id, account, author, revision)
+        draft(wire, mr_id, &account, author, revision)
     }
 
     /// The fingerprint [`Self::draft_rows`] gives the merge request's draft notes, read without
@@ -122,13 +123,13 @@ impl GitLab {
                 let (account, user) = self.draft_account().await?;
                 let mr_id = upstream_id(revision)?;
                 let row: Draft = self
-                    .read_note(identity, "draft_notes", Some(&id.to_string()))
+                    .read_note(identity, "draft_notes", Some(id.as_str()))
                     .await?;
-                if row.id != id {
+                if number(id.as_str()) != Ok(row.id) {
                     return Err(Error::CursorExpired);
                 }
                 let mut personal =
-                    draft(row, mr_id, account, &user.label, revision).map_err(lost_observation)?;
+                    draft(row, mr_id, &account, &user.label, revision).map_err(lost_observation)?;
                 if personal.anchor.is_none()
                     && let Some(parent) = &personal.parent
                 {
@@ -152,10 +153,10 @@ impl GitLab {
         })
     }
 
-    async fn draft_account(&self) -> Result<(u64, Identity), Error> {
-        let account = self.account.ok_or(Error::Forbidden)?;
+    async fn draft_account(&self) -> Result<(UserId, Identity), Error> {
+        let account = self.account.clone().ok_or(Error::Forbidden)?;
         let user = self.current_user().await?;
-        if user.id.parse::<u64>().ok() != Some(account) {
+        if user.id != account.as_str() {
             return Err(Error::Forbidden);
         }
         Ok((account, user))
@@ -167,10 +168,10 @@ impl GitLab {
         collection: &str,
         id: Option<&str>,
     ) -> Result<T, Error> {
-        let project = identity.project_id().to_string();
+        let project = identity.project_id().as_str();
         let url = match id {
-            Some(id) => self.mr_url(&project, identity.iid(), &[collection, id])?,
-            None => self.mr_url(&project, identity.iid(), &[collection])?,
+            Some(id) => self.mr_url(project, identity.iid(), &[collection, id])?,
+            None => self.mr_url(project, identity.iid(), &[collection])?,
         };
         self.get_json(url, MAX_DISCUSSION_BYTES).await
     }
@@ -179,18 +180,18 @@ impl GitLab {
 fn draft(
     wire: Draft,
     mr_id: u64,
-    account: u64,
+    account: &UserId,
     author: &str,
     revision: &DiffRevision,
 ) -> Result<DiscussionDraft, Error> {
-    if wire.author_id != account || wire.merge_request_id != mr_id {
+    if number(account.as_str()) != Ok(wire.author_id) || wire.merge_request_id != mr_id {
         return Err(Error::Forbidden);
     }
-    if !valid_id(wire.id)
-        || wire
-            .discussion_id
-            .as_deref()
-            .is_some_and(|id| !valid_discussion_id(id))
+    let id: NoteId = gitlab_id(wire.id)?;
+    if wire
+        .discussion_id
+        .as_deref()
+        .is_some_and(|id| !valid_discussion_id(id))
     {
         return Err(Error::Unavailable);
     }
@@ -228,9 +229,9 @@ fn draft(
         )
     });
     Ok(DiscussionDraft {
-        id: wire.id,
+        id,
         fingerprint,
-        account,
+        account: account.clone(),
         author: author.to_owned(),
         body: wire.note,
         parent: wire.discussion_id,
@@ -243,6 +244,7 @@ fn draft(
 fn upstream_id(revision: &DiffRevision) -> Result<u64, Error> {
     revision
         .upstream_id
-        .filter(|id| valid_id(*id))
+        .as_ref()
+        .and_then(|id| number(id.as_str()).ok())
         .ok_or(Error::Unavailable)
 }

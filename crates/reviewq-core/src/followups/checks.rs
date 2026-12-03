@@ -9,6 +9,7 @@ use reviewq_protocol::api::queue::MergeRequestState;
 use reviewq_protocol::api::reports::ReportReference;
 use reviewq_protocol::events::ResourceKey;
 use reviewq_protocol::ids::numbers::Revision;
+use reviewq_protocol::ids::provider::{NoteId, UserId};
 use reviewq_protocol::ids::{GitSha, ReviewId, RunId, TurnId};
 use reviewq_protocol::tools::Tool;
 use reviewq_store::WriteTransaction;
@@ -85,8 +86,8 @@ pub(crate) struct PendingCheck {
     pub(crate) batch_id: String,
     pub(crate) monitor: MonitoredReview,
     pub(crate) lead: LeadTarget,
-    pub(crate) authenticated_reviewer: u64,
-    pub(crate) configured_reviewers: BTreeSet<u64>,
+    pub(crate) authenticated_reviewer: UserId,
+    pub(crate) configured_reviewers: BTreeSet<UserId>,
     pub(crate) members: Vec<CheckMember>,
     pub(crate) base: Option<ReportReference>,
     pub(crate) disposition_version: Revision,
@@ -138,8 +139,8 @@ pub(crate) struct FrozenMember {
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct FrozenOriginal {
-    pub(crate) note_id: u64,
-    pub(crate) reviewer_id: u64,
+    pub(crate) note_id: NoteId,
+    pub(crate) reviewer_id: UserId,
 }
 
 impl Followups<'_> {
@@ -462,12 +463,12 @@ fn due(db: &Connection, limit: u16) -> Result<Vec<PendingCheck>, Error> {
         if members.is_empty() {
             continue;
         }
-        let authenticated_reviewer = text(row, 5)?.parse().map_err(|_| Error::Internal)?;
+        let authenticated_reviewer: UserId = text(row, 5)?.parse().map_err(|_| Error::Internal)?;
         result.push(PendingCheck {
             batch_id,
             lead,
+            configured_reviewers: monitored_reviewers(db, &authenticated_reviewer)?,
             authenticated_reviewer,
-            configured_reviewers: monitored_reviewers(db, authenticated_reviewer)?,
             monitor: MonitoredReview {
                 identity: queue::identity(db, &review)?,
                 review,

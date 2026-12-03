@@ -7,7 +7,7 @@ use reviewq_core::providers::connections::{
 };
 use reviewq_core::providers::safe_label;
 
-use super::client::{GitLab, METADATA_LIMIT, User, next_page, valid_id};
+use super::client::{GitLab, METADATA_LIMIT, User, next_page, number, valid_id};
 
 const PAGE_SIZE: usize = 20;
 const MAX_PAGES: u32 = 100;
@@ -20,8 +20,14 @@ impl GitLab {
         let Some(term) = query.text.as_deref().map(str::trim) else {
             let start = query.offset as usize * PAGE_SIZE;
             let count = query.saved_reviewer_ids.len();
-            let ids = query.saved_reviewer_ids.into_iter().skip(start);
-            let items = stream::iter(ids.take(PAGE_SIZE).map(|id| self.reviewer(id)))
+            let ids = query
+                .saved_reviewer_ids
+                .iter()
+                .skip(start)
+                .take(PAGE_SIZE)
+                .map(|id| number(id.as_str()).map_err(|_| Error::Unavailable))
+                .collect::<Result<Vec<_>, _>>()?;
+            let items = stream::iter(ids.into_iter().map(|id| self.reviewer(id)))
                 .buffered(4)
                 .try_filter_map(|item| async move { Ok(item) })
                 .try_collect::<Vec<_>>()

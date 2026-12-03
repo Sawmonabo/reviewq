@@ -5,6 +5,7 @@
 use std::collections::BTreeSet;
 
 use reviewq_protocol::api::notifications::{NotificationKind, NotificationSource};
+use reviewq_protocol::ids::provider::{NoteId, UserId};
 use reviewq_protocol::ids::{GitSha, NotificationId, ReviewId};
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -16,7 +17,7 @@ use crate::rows::parse;
 struct Compare<'a> {
     db: &'a Connection,
     review: &'a ReviewId,
-    reviewers: &'a BTreeSet<u64>,
+    reviewers: &'a BTreeSet<UserId>,
     observed: i64,
     last: Option<i64>,
     events: &'a mut Vec<NotificationId>,
@@ -31,14 +32,14 @@ impl Compare<'_> {
         else {
             return Ok(());
         };
-        let Some(root) = discussion.root_note_id.map(|id| id.to_string()) else {
+        let Some(root) = discussion.root_note_id.as_ref().map(NoteId::as_str) else {
             return Ok(());
         };
         let prior: Option<(bool, i64)> = self.db.query_row(
             "SELECT resolved,version FROM notification_threads WHERE review_id=?1 AND root_note_id=?2",
             params![self.review.as_str(),root], |row| Ok((row.get(0)?,row.get(1)?)),
         ).optional()?;
-        self.resolution(discussion, &root, prior)?;
+        self.resolution(discussion, root, prior)?;
         let mut lookup = self.db.prepare_cached(
             "SELECT actor_id,sha256,version FROM notification_notes WHERE review_id=?1 AND note_id=?2"
         )?;
@@ -50,8 +51,8 @@ impl Compare<'_> {
             if self.reviewers.contains(&note.author) {
                 continue;
             }
-            let id = note.id.to_string();
-            let author = note.author.to_string();
+            let id = note.id.as_str();
+            let author = note.author.as_str();
             let hash = note.body_hash.as_str();
             let previous: Option<(String, String, i64)> = lookup
                 .query_row(params![self.review.as_str(), id], |row| {
@@ -60,7 +61,7 @@ impl Compare<'_> {
                 .optional()?;
             if previous
                 .as_ref()
-                .is_some_and(|(actor, body, _)| actor == &author && body == hash)
+                .is_some_and(|(actor, body, _)| actor == author && body == hash)
             {
                 continue;
             }
@@ -85,7 +86,7 @@ impl Compare<'_> {
                     discussion,
                     kind,
                     &format!("note-{id}"),
-                    Some(&id),
+                    Some(id),
                     Some(hash),
                     version,
                 )?;
@@ -116,7 +117,8 @@ impl Compare<'_> {
             && changed
             && !discussion
                 .resolved_by
-                .is_some_and(|actor| self.reviewers.contains(&actor))
+                .as_ref()
+                .is_some_and(|actor| self.reviewers.contains(actor))
         {
             let kind = if resolved {
                 NotificationKind::Resolved
@@ -227,7 +229,7 @@ pub(crate) fn collect(
     db: &Connection,
     review: &ReviewId,
     snapshot: &WorkflowSnapshot,
-    reviewers: &BTreeSet<u64>,
+    reviewers: &BTreeSet<UserId>,
 ) -> Result<Vec<NotificationId>, Error> {
     let mut events = Vec::new();
     if let Some(id) = observe_head(
@@ -302,7 +304,7 @@ pub(crate) fn occurrence_for(
     review: &ReviewId,
     discussion: &str,
     kind: NotificationKind,
-    note: Option<u64>,
+    note: Option<&NoteId>,
     hash: Option<&str>,
     observed: i64,
 ) -> Result<Option<NotificationId>, Error> {
@@ -310,7 +312,7 @@ pub(crate) fn occurrence_for(
         "SELECT n.notification_id FROM notification_evidence g JOIN notifications n USING(notification_id)
          WHERE g.review_id=?1 AND g.discussion_id=?2 AND g.note_id IS ?3 AND g.sha256 IS ?4 AND n.kind=?5
            AND n.occurred_at_ms=?6 ORDER BY n.ordinal DESC LIMIT 1",
-    )?.query_row(params![review.as_str(),discussion,note.map(|id|id.to_string()),hash,kind.to_string(),observed], |row| row.get(0)).optional()?;
+    )?.query_row(params![review.as_str(),discussion,note.map(NoteId::as_str),hash,kind.to_string(),observed], |row| row.get(0)).optional()?;
     found.as_deref().map(parse).transpose()
 }
 

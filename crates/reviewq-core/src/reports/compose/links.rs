@@ -31,7 +31,7 @@ impl ReportLinks {
     pub fn new(
         origin: &str,
         project_path: &str,
-        iid: MergeRequestIid,
+        iid: &MergeRequestIid,
         ticket_site: Option<&str>,
     ) -> Result<Self, Error> {
         let project = project(&base(origin)?, project_path);
@@ -112,8 +112,8 @@ fn project(base: &Url, path: &str) -> Url {
 }
 
 /// `{project}/-/merge_requests/{iid}`.
-fn merge_request(project: &Url, iid: MergeRequestIid) -> Url {
-    appended(project, ["-", "merge_requests", &iid.to_string()])
+fn merge_request(project: &Url, iid: &MergeRequestIid) -> Url {
+    appended(project, ["-", "merge_requests", iid.as_str()])
 }
 
 /// `{merge request}#note_{note}`.

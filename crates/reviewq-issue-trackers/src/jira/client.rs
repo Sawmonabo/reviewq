@@ -1,6 +1,7 @@
 //! One open Jira connection: its site, its API base on the site or Atlassian's gateway, its
 //! sign-in header and lease, and the reads every part of the Jira folder shares.
 
+use std::str::FromStr;
 use std::sync::Arc;
 
 use base64::Engine;
@@ -183,6 +184,24 @@ struct Account {
 /// Whether Jira's numeric ID is one ReviewQ keeps: 1 to `i64::MAX`.
 pub(super) fn valid_id(id: u64) -> bool {
     (1..=i64::MAX as u64).contains(&id)
+}
+
+/// Jira's numeric ID `id` as the text ID ReviewQ keeps, or `Unavailable` when Jira sent a
+/// number ReviewQ does not keep.
+pub(super) fn jira_id<T: FromStr>(id: u64) -> Result<T, Error> {
+    if !valid_id(id) {
+        return Err(Error::Unavailable);
+    }
+    id.to_string().parse().map_err(|_| Error::Unavailable)
+}
+
+/// The number Jira writes as the ID text `id`, or `NotFound` when `id` is not written as Jira
+/// writes its IDs.
+pub(super) fn number(id: &str) -> Result<u64, Error> {
+    id.parse::<u64>()
+        .ok()
+        .filter(|number| valid_id(*number) && !id.starts_with(['0', '+']))
+        .ok_or(Error::NotFound)
 }
 
 /// The text Jira's IDs are written in: the decimal of a number ReviewQ keeps.

@@ -16,7 +16,7 @@ use reviewq_protocol::ids::ReportHash;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use super::client::GitLab;
+use super::client::{GitLab, gitlab_id, valid_id};
 use super::discussions::{
     MAX_DISCUSSION_BYTES, UpstreamDiscussion, belongs_to, valid_discussion_id, visible,
 };
@@ -91,12 +91,13 @@ impl GitLab {
         if before != after || after.identity != identity {
             return Err(Error::StaleRevision);
         }
+        let personal_approval = approved_reviewers
+            .as_ref()
+            .map(|actors| actors.contains(&user));
         Ok(WorkflowSnapshot {
             review: after,
             authenticated_actor: user,
-            personal_approval: approved_reviewers
-                .as_ref()
-                .map(|actors| actors.contains(&user)),
+            personal_approval,
             approved_reviewers,
             observed_at_ms: jiff::Timestamp::now().as_millisecond(),
             discussions,
@@ -147,7 +148,8 @@ impl GitLab {
                     .notes
                     .first()
                     .filter(|note| visible(note))
-                    .map(|note| note.id);
+                    .map(|note| gitlab_id(note.id))
+                    .transpose()?;
                 let shown = || discussion.notes.iter().filter(|note| visible(note));
                 let resolution = DiscussionResolution::from_notes(
                     shown().map(|note| (note.resolvable, note.resolved)),
@@ -161,13 +163,14 @@ impl GitLab {
                             note.resolved_by
                                 .as_ref()
                                 .map(|user| user.id)
-                                .filter(|id| *id > 0)
+                                .filter(|id| valid_id(*id))
                         });
                     let actor = actors.next().flatten()?;
                     actors
                         .all(|observed| observed == Some(actor))
                         .then_some(actor)
                 });
+                let resolved_by = resolved_by.map(gitlab_id).transpose()?;
                 let mut notes = Vec::new();
                 for note in discussion.notes {
                     if !visible(&note) {
@@ -176,13 +179,16 @@ impl GitLab {
                     let actor = note
                         .author
                         .id
-                        .filter(|id| *id > 0)
+                        .filter(|id| valid_id(*id))
                         .ok_or(Error::Unavailable)?;
                     let created = note
                         .created_at
                         .parse::<jiff::Timestamp>()
                         .map_err(|_| Error::Unavailable)?;
-                    if note.id == 0 || !belongs_to(&note, identity) || !note_ids.insert(note.id) {
+                    if !valid_id(note.id)
+                        || !belongs_to(&note, identity)
+                        || !note_ids.insert(note.id)
+                    {
                         return Err(Error::Unavailable);
                     }
                     if note_ids.len() > MAX_WORKFLOW_NOTES {
@@ -194,8 +200,8 @@ impl GitLab {
                         .transpose()
                         .map_err(|_| Error::Unavailable)?;
                     notes.push(WorkflowNote {
-                        id: note.id,
-                        author: actor,
+                        id: gitlab_id(note.id)?,
+                        author: gitlab_id(actor)?,
                         body_hash: ReportHash::from_sha256(
                             Sha256::digest(note.body.as_bytes()).into(),
                         ),

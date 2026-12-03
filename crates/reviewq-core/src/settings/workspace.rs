@@ -8,7 +8,7 @@ use std::os::unix::ffi::OsStrExt;
 use reviewq_protocol::api::settings::{self as dto, BoardSelection, BoardType};
 use reviewq_protocol::ids::ResourceId;
 use reviewq_protocol::ids::numbers::Revision;
-use reviewq_protocol::ids::provider::ProjectId;
+use reviewq_protocol::ids::provider::{BoardId, FilterId, ProjectId, StatusId, UserId};
 use reviewq_utils::fs::AbsolutePath;
 use rusqlite::{Connection as Database, Row, params};
 use serde::Serialize;
@@ -23,8 +23,11 @@ use crate::actor::Actor;
 use crate::events::{Snapshot, snapshot};
 use crate::providers::connections::{DraftConnection, SavedConnection};
 use crate::providers::git_hosting::GitHostingOrigin;
+use crate::providers::git_hosting::provider::GitHostingIdKind;
 use crate::providers::git_hosting::reviews::ConfiguredProject;
-use crate::providers::issue_trackers::provider::BoardScope;
+use crate::providers::ids::ProviderIds;
+use crate::providers::issue_trackers::provider::{BoardScope, IssueTrackerIdKind};
+use crate::rows::{parsed, parsed_optional};
 use crate::sessions::identity::HostProvider;
 use crate::{Core, Error, queue, rows, settings};
 
@@ -35,19 +38,22 @@ pub const MAX_CONFIGURED_REPOSITORIES: usize = 256;
 pub struct WorkspaceScope {
     pub boards: Vec<BoardScope>,
     pub repositories: Vec<RepositoryBinding>,
-    pub additional_reviewers: Vec<u64>,
+    pub additional_reviewers: Vec<UserId>,
 }
 
 impl WorkspaceScope {
     /// Evaluates the board's explicit selections together with Any tracked board repositories.
-    pub fn projects_for(&self, board: &BoardScope) -> impl Iterator<Item = ProjectId> {
+    pub fn projects_for<'a>(
+        &'a self,
+        board: &'a BoardScope,
+    ) -> impl Iterator<Item = &'a ProjectId> + 'a {
         self.repositories
             .iter()
             .filter(move |repo| {
                 repo.board_selection == BoardSelection::Any
                     || board.selection.projects.contains(&repo.project)
             })
-            .map(|repo| repo.project)
+            .map(|repo| &repo.project)
     }
 }
 
@@ -55,7 +61,7 @@ impl WorkspaceScope {
 pub struct WorkspaceDraft {
     pub boards: Vec<BoardSelectionDraft>,
     pub repositories: Vec<RepositoryDraft>,
-    pub additional_reviewers: Vec<u64>,
+    pub additional_reviewers: Vec<UserId>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -84,12 +90,12 @@ pub struct CheckoutBinding {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct BoardSelectionDraft {
     pub scope_id: String,
-    pub board_id: u64,
+    pub board_id: BoardId,
     pub enabled: bool,
     pub projects: Vec<ProjectId>,
-    pub statuses: Vec<u64>,
+    pub statuses: Vec<StatusId>,
     pub jira_projects: Vec<String>,
-    pub filter: Option<u64>,
+    pub filter: Option<FilterId>,
     pub estimate_field: Option<String>,
 }
 
@@ -192,36 +198,32 @@ pub(super) async fn verify_workspace(
     if repositories.len() > MAX_CONFIGURED_REPOSITORIES
         || boards.len() > MAX_CONFIGURED_BOARDS
         || additional_reviewers.len() > 256
-        || additional_reviewers.iter().any(|id| !valid_id(*id))
-        || !unique(additional_reviewers.iter().copied())
-        || !unique(repositories.iter().map(|repo| repo.project))
-        || !unique(boards.iter().map(|board| board.board_id))
+        || !unique(additional_reviewers.iter())
+        || !unique(repositories.iter().map(|repo| &repo.project))
+        || !unique(boards.iter().map(|board| &board.board_id))
         || !unique(boards.iter().map(|board| board.scope_id.as_str()))
     {
         return Err(Error::InvalidRequest);
     }
     let configured = repositories
         .iter()
-        .map(|repo| repo.project)
+        .map(|repo| &repo.project)
         .collect::<HashSet<_>>();
     let tracker = issue_tracker(core)?;
     for board in boards {
-        if !valid_id(board.board_id)
-            || board.scope_id.is_empty()
+        if board.scope_id.is_empty()
             || board.scope_id.len() > 512
             || board.scope_id.chars().any(char::is_control)
             || board
                 .projects
                 .iter()
                 .any(|project| !configured.contains(project))
-            || !unique(board.projects.iter().copied())
+            || !unique(board.projects.iter())
             || board.statuses.len() > 100
-            || board.statuses.iter().any(|status| !valid_id(*status))
-            || !unique(board.statuses.iter().copied())
+            || !unique(board.statuses.iter())
             || board.jira_projects.len() > 100
             || !tracker.valid_board_fields(board)
             || !unique(board.jira_projects.iter())
-            || board.filter.is_some_and(|id| !valid_id(id))
         {
             return Err(Error::InvalidRequest);
         }
@@ -244,8 +246,9 @@ pub(super) async fn verify_workspace(
     Ok(scope)
 }
 
-/// The workspace draft from the save request.
+/// The workspace draft from the save request, each ID read by the provider that owns it.
 pub(super) fn draft(
+    ids: ProviderIds<'_>,
     boards: Vec<dto::BoardScope>,
     repositories: Vec<dto::RepositoryBinding>,
     additional_reviewers: Vec<ResourceId>,
@@ -253,13 +256,16 @@ pub(super) fn draft(
     Ok(WorkspaceDraft {
         boards: boards
             .into_iter()
-            .map(board_draft)
+            .map(|board| board_draft(ids, board))
             .collect::<Result<_, _>>()?,
         repositories: repositories
             .into_iter()
-            .map(repo_draft)
+            .map(|repo| repo_draft(ids, repo))
             .collect::<Result<_, _>>()?,
-        additional_reviewers: numbers(additional_reviewers)?,
+        additional_reviewers: additional_reviewers
+            .iter()
+            .map(|id| ids.hosting(GitHostingIdKind::User, id.as_str()))
+            .collect::<Result<_, _>>()?,
     })
 }
 
@@ -271,8 +277,8 @@ pub(super) fn board(value: BoardScope) -> Result<dto::BoardScope, Error> {
         name: value.label,
         kind: value.board_type,
         enabled: selection.enabled,
-        project_ids: selection.projects.into_iter().collect(),
-        review_status_ids: number_dtos(selection.statuses)?,
+        project_ids: selection.projects,
+        review_status_ids: resource_ids(&selection.statuses)?,
         jira_project_keys: selection.jira_projects,
         team_filter_id: selection
             .filter
@@ -298,16 +304,9 @@ pub(super) fn repo(value: RepositoryBinding) -> Result<dto::RepositoryBinding, E
     })
 }
 
-pub(super) fn number_dtos(values: Vec<u64>) -> Result<Vec<ResourceId>, Error> {
-    values
-        .into_iter()
-        .map(|id| resource(id.to_string()))
-        .collect()
-}
-
-/// A number from the request, `InvalidRequest` when the ID is not one.
-pub(super) fn number(value: &ResourceId) -> Result<u64, Error> {
-    value.as_str().parse().map_err(|_| Error::InvalidRequest)
+/// Provider IDs as the API's resource IDs.
+pub(super) fn resource_ids<T: std::fmt::Display>(values: &[T]) -> Result<Vec<ResourceId>, Error> {
+    values.iter().map(|id| resource(id.to_string())).collect()
 }
 
 /// The saved workspace: repositories, boards and reviewers, each in one read.
@@ -315,12 +314,12 @@ pub(super) fn read(db: &Database) -> Result<WorkspaceScope, Error> {
     let mut skills = read_skills(db)?;
     let mut query = db.prepare_cached(
         "SELECT project_id,path,checkout,common_dir,board_selection
-         FROM settings_repositories ORDER BY project_id",
+         FROM settings_repositories ORDER BY length(project_id),project_id",
     )?;
     let mut rows = query.query([])?;
     let mut repositories = Vec::new();
     while let Some(row) = rows.next()? {
-        let id = row.get::<_, i64>(0)?;
+        let id: ProjectId = parsed(row, 0)?;
         let checkout = match (
             row.get::<_, Option<Vec<u8>>>(2)?,
             row.get::<_, Option<Vec<u8>>>(3)?,
@@ -337,7 +336,7 @@ pub(super) fn read(db: &Database) -> Result<WorkspaceScope, Error> {
             return Err(Error::Internal);
         }
         repositories.push(RepositoryBinding {
-            project: project(id)?,
+            project: id,
             path: row.get(1)?,
             checkout,
             board_selection: match row.get::<_, String>(4)?.as_str() {
@@ -350,15 +349,11 @@ pub(super) fn read(db: &Database) -> Result<WorkspaceScope, Error> {
     }
     let mut query = db.prepare_cached(
         "SELECT scope_id,board_id,label,kind,enabled,projects,statuses,issue_tracker_projects,
-            filter_id,estimate_field FROM settings_boards ORDER BY board_id",
+            filter_id,estimate_field FROM settings_boards ORDER BY length(board_id),board_id",
     )?;
     let mut rows = query.query([])?;
     let mut boards = Vec::new();
     while let Some(row) = rows.next()? {
-        let projects = decode::<Vec<i64>>(row, 5)?
-            .into_iter()
-            .map(project)
-            .collect::<Result<Vec<_>, _>>()?;
         boards.push(BoardScope {
             label: row.get(2)?,
             board_type: match row.get::<_, String>(3)?.as_str() {
@@ -368,21 +363,24 @@ pub(super) fn read(db: &Database) -> Result<WorkspaceScope, Error> {
             },
             selection: BoardSelectionDraft {
                 scope_id: row.get(0)?,
-                board_id: positive(row.get(1)?)?,
+                board_id: parsed(row, 1)?,
                 enabled: row.get(4)?,
-                projects,
+                projects: decode(row, 5)?,
                 statuses: decode(row, 6)?,
                 jira_projects: decode(row, 7)?,
-                filter: row.get::<_, Option<i64>>(8)?.map(positive).transpose()?,
+                filter: parsed_optional(row, 8)?,
                 estimate_field: row.get(9)?,
             },
         });
     }
-    let additional_reviewers = db
-        .prepare_cached("SELECT reviewer_id FROM settings_reviewers ORDER BY reviewer_id")?
-        .query_map([], |row| row.get::<_, i64>(0))?
-        .map(|id| positive(id?))
-        .collect::<Result<Vec<_>, _>>()?;
+    let mut query = db.prepare_cached(
+        "SELECT reviewer_id FROM settings_reviewers ORDER BY length(reviewer_id),reviewer_id",
+    )?;
+    let mut rows = query.query([])?;
+    let mut additional_reviewers = Vec::new();
+    while let Some(row) = rows.next()? {
+        additional_reviewers.push(parsed(row, 0)?);
+    }
     Ok(WorkspaceScope {
         boards,
         repositories,
@@ -402,7 +400,7 @@ pub(super) fn replace(db: &Database, origin: &str, scope: WorkspaceScope) -> Res
          DELETE FROM settings_projects;",
     )?;
     for repo in scope.repositories {
-        let id = repo.project.as_sqlite_integer();
+        let id = repo.project.as_str();
         let (checkout, common) = repo.checkout.as_ref().map_or((None, None), |binding| {
             (Some(bytes(&binding.root)), Some(bytes(&binding.common_dir)))
         });
@@ -437,11 +435,6 @@ pub(super) fn replace(db: &Database, origin: &str, scope: WorkspaceScope) -> Res
     }
     for board in scope.boards {
         let selection = board.selection;
-        let projects = selection
-            .projects
-            .into_iter()
-            .map(ProjectId::as_sqlite_integer)
-            .collect::<Vec<_>>();
         let kind = match board.board_type {
             BoardType::Scrum => "scrum",
             BoardType::Kanban => "kanban",
@@ -452,14 +445,14 @@ pub(super) fn replace(db: &Database, origin: &str, scope: WorkspaceScope) -> Res
              VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
             params![
                 selection.scope_id,
-                integer(selection.board_id)?,
+                selection.board_id.as_str(),
                 board.label,
                 kind,
                 selection.enabled,
-                encode(&projects)?,
+                encode(&selection.projects)?,
                 encode(&selection.statuses)?,
                 encode(&selection.jira_projects)?,
-                selection.filter.map(integer).transpose()?,
+                selection.filter.as_ref().map(FilterId::as_str),
                 selection.estimate_field,
             ],
         )?;
@@ -467,7 +460,7 @@ pub(super) fn replace(db: &Database, origin: &str, scope: WorkspaceScope) -> Res
     for reviewer in scope.additional_reviewers {
         db.execute(
             "INSERT INTO settings_reviewers(reviewer_id) VALUES (?1)",
-            [integer(reviewer)?],
+            [reviewer.as_str()],
         )?;
     }
     queue::prune_history(db)?;
@@ -504,7 +497,7 @@ fn subset(current: &WorkspaceScope, draft: &WorkspaceDraft) -> Option<ReducedWor
             .iter()
             .find(|repo| repo.project == selection.project)?
             .clone();
-        if !projects.insert(selection.project)
+        if !projects.insert(&selection.project)
             || selection.board_selection != existing.board_selection
         {
             return None;
@@ -532,10 +525,10 @@ fn subset(current: &WorkspaceScope, draft: &WorkspaceDraft) -> Option<ReducedWor
             .iter()
             .find(|board| board.selection.board_id == selection.board_id)?
             .clone();
-        if !seen.insert(selection.board_id) || (selection.enabled && !existing.selection.enabled) {
+        if !seen.insert(&selection.board_id) || (selection.enabled && !existing.selection.enabled) {
             return None;
         }
-        let selected: HashSet<_> = selection.projects.iter().copied().collect();
+        let selected: HashSet<&ProjectId> = selection.projects.iter().collect();
         if selected.len() != selection.projects.len()
             || selected.iter().any(|project| {
                 !projects.contains(project) || !existing.selection.projects.contains(project)
@@ -580,32 +573,39 @@ fn enabled_rule(scope: &WorkspaceScope, board: &BoardScope) -> Result<(), Error>
     Ok(())
 }
 
-fn valid_id(id: u64) -> bool {
-    (1..=i64::MAX as u64).contains(&id)
-}
-
 fn unique<T: Eq + Hash>(items: impl Iterator<Item = T>) -> bool {
     let mut seen = HashSet::new();
     items.into_iter().all(|value| seen.insert(value))
 }
 
-fn board_draft(value: dto::BoardScope) -> Result<BoardSelectionDraft, Error> {
+fn board_draft(ids: ProviderIds<'_>, value: dto::BoardScope) -> Result<BoardSelectionDraft, Error> {
+    for project in &value.project_ids {
+        ids.exact_hosting(GitHostingIdKind::Project, project.as_str())?;
+    }
     Ok(BoardSelectionDraft {
         scope_id: value.scope_id.as_str().to_owned(),
-        board_id: number(&value.board_id)?,
+        board_id: ids.tracker(IssueTrackerIdKind::Board, value.board_id.as_str())?,
         enabled: value.enabled,
-        projects: value.project_ids.into_iter().collect(),
-        statuses: numbers(value.review_status_ids)?,
+        projects: value.project_ids,
+        statuses: value
+            .review_status_ids
+            .iter()
+            .map(|id| ids.tracker(IssueTrackerIdKind::Status, id.as_str()))
+            .collect::<Result<_, _>>()?,
         jira_projects: value.jira_project_keys,
         filter: value
             .team_filter_id
-            .map(|value| number(&value))
+            .map(|id| ids.tracker(IssueTrackerIdKind::Filter, id.as_str()))
             .transpose()?,
         estimate_field: value.story_points_field,
     })
 }
 
-fn repo_draft(value: dto::RepositoryBinding) -> Result<RepositoryDraft, Error> {
+fn repo_draft(
+    ids: ProviderIds<'_>,
+    value: dto::RepositoryBinding,
+) -> Result<RepositoryDraft, Error> {
+    ids.exact_hosting(GitHostingIdKind::Project, value.project_id.as_str())?;
     Ok(RepositoryDraft {
         project: value.project_id,
         checkout: value.checkout.map(path).transpose()?,
@@ -627,10 +627,6 @@ fn skill_draft(value: dto::Skill) -> Result<NativeSkill, Error> {
     })
 }
 
-fn numbers(values: Vec<ResourceId>) -> Result<Vec<u64>, Error> {
-    values.iter().map(number).collect()
-}
-
 pub(super) fn path_text(value: &AbsolutePath) -> Result<String, Error> {
     value
         .as_path()
@@ -641,7 +637,8 @@ pub(super) fn path_text(value: &AbsolutePath) -> Result<String, Error> {
 
 fn context(db: &Database) -> Result<WorkspaceContext, Error> {
     let mut statement = db.prepare_cached(
-        "SELECT origin, project_id FROM settings_projects ORDER BY origin, project_id",
+        "SELECT origin, project_id FROM settings_projects
+         ORDER BY origin, length(project_id), project_id",
     )?;
     let mut rows = statement.query([])?;
     let mut projects = Vec::new();
@@ -650,7 +647,7 @@ fn context(db: &Database) -> Result<WorkspaceContext, Error> {
             row.get_ref(0)?.as_str().map_err(|_| Error::Internal)?,
         )
         .map_err(|_| Error::Internal)?;
-        let project_id = ProjectId::try_from(row.get::<_, i64>(1)?).map_err(|_| Error::Internal)?;
+        let project_id = parsed(row, 1)?;
         projects.push(ConfiguredProject { origin, project_id });
     }
     Ok(WorkspaceContext {
@@ -666,26 +663,26 @@ fn discovery(scope: &WorkspaceScope) -> Vec<(BoardSelectionDraft, BoardType)> {
         .filter(|board| board.selection.enabled)
         .map(|board| {
             let mut terms = board.selection.clone();
-            terms.projects = scope.projects_for(board).collect();
+            terms.projects = scope.projects_for(board).cloned().collect();
             terms.projects.sort_unstable();
             terms.statuses.sort_unstable();
             terms.jira_projects.sort_unstable();
             (terms, board.board_type)
         })
         .collect();
-    selection.sort_unstable_by_key(|item| item.0.board_id);
+    selection.sort_unstable_by(|left, right| left.0.board_id.cmp(&right.0.board_id));
     selection
 }
 
 /// Every repository's default skills by project, in one read for all repositories.
-fn read_skills(db: &Database) -> Result<HashMap<i64, DefaultSkills>, Error> {
+fn read_skills(db: &Database) -> Result<HashMap<ProjectId, DefaultSkills>, Error> {
     let mut query = db.prepare_cached(
         "SELECT project_id,provider,skill,skill_path FROM settings_repository_skills",
     )?;
     let mut rows = query.query([])?;
-    let mut skills = HashMap::<i64, DefaultSkills>::new();
+    let mut skills = HashMap::<ProjectId, DefaultSkills>::new();
     while let Some(row) = rows.next()? {
-        let repository = skills.entry(row.get(0)?).or_default();
+        let repository = skills.entry(parsed(row, 0)?).or_default();
         let slot = match row.get::<_, String>(1)?.parse::<HostProvider>() {
             Ok(HostProvider::Codex) => &mut repository.codex,
             Ok(HostProvider::Claude) => &mut repository.claude,
@@ -701,24 +698,6 @@ fn read_skills(db: &Database) -> Result<HashMap<i64, DefaultSkills>, Error> {
 
 fn bytes(path: &AbsolutePath) -> &[u8] {
     path.as_path().as_os_str().as_bytes()
-}
-
-fn project(id: i64) -> Result<ProjectId, Error> {
-    ProjectId::try_from(id).map_err(|_| Error::Internal)
-}
-
-fn positive(id: i64) -> Result<u64, Error> {
-    u64::try_from(id)
-        .ok()
-        .filter(|id| *id > 0)
-        .ok_or(Error::Internal)
-}
-
-fn integer(id: u64) -> Result<i64, Error> {
-    i64::try_from(id)
-        .ok()
-        .filter(|id| *id > 0)
-        .ok_or(Error::InvalidRequest)
 }
 
 fn encode(value: &impl Serialize) -> Result<String, Error> {

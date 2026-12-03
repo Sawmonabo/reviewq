@@ -5,6 +5,7 @@ use std::collections::BTreeSet;
 
 use reviewq_protocol::events::ResourceKey;
 use reviewq_protocol::ids::numbers::Revision;
+use reviewq_protocol::ids::provider::UserId;
 use reviewq_protocol::ids::{GitSha, ReviewId};
 use reviewq_store::WriteTransaction;
 use rusqlite::{Connection, params};
@@ -24,7 +25,7 @@ pub(crate) fn observe_source(
     review: &ReviewId,
     settings: Revision,
     source: &WorkflowSnapshot,
-    reviewers: &BTreeSet<u64>,
+    reviewers: &BTreeSet<UserId>,
 ) -> Result<(), Error> {
     if tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM notification_observations n WHERE n.review_id=?1 AND n.observed_at_ms>?2)",
@@ -63,7 +64,7 @@ pub(crate) fn observe_source(
 
 pub(crate) fn count_discussions<A: IntoIterator<Item = DiscussionNoteTime>>(
     threads: impl Iterator<Item = (reviewq_protocol::api::changes::DiscussionResolution, A)>,
-    reviewers: &BTreeSet<u64>,
+    reviewers: &BTreeSet<UserId>,
 ) -> ObservedComments {
     use reviewq_protocol::api::changes::DiscussionResolution;
     let mut result = ObservedComments {

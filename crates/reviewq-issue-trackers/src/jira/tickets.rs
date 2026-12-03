@@ -11,11 +11,12 @@ use reviewq_core::providers::issue_trackers::provider::{
 use reviewq_core::providers::safe_label;
 use reviewq_core::reports::ticket_link;
 use reviewq_protocol::ids::TicketKey;
+use reviewq_protocol::ids::provider::IssueId;
 use serde::Deserialize;
 use serde_json::Value;
 
 use super::boards::{numeric_id, valid_estimate_field};
-use super::client::{Jira, METADATA_LIMIT};
+use super::client::{Jira, METADATA_LIMIT, jira_id, number};
 use super::issues::optional_label;
 use super::keys::{split_key, valid_issue_key};
 use super::wiki::to_markdown;
@@ -146,7 +147,7 @@ impl Jira {
     pub(super) async fn authorized_comments(
         &self,
         key: TicketKey,
-        expected_issue: u64,
+        expected_issue: IssueId,
         offset: u32,
         limit: u16,
         order: CommentOrder,
@@ -154,7 +155,7 @@ impl Jira {
         // Jira checks issue access on both reads and applies comment visibility on the second.
         let result = async {
             let (issue, _) = self.ticket_fields(&key, "project".into()).await?;
-            if issue != expected_issue {
+            if number(expected_issue.as_str()) != Ok(issue) {
                 return Err(Error::CursorExpired);
             }
             self.ticket_comments(&key, issue, offset, limit, order)
@@ -277,7 +278,7 @@ impl Jira {
                 Cow::Owned(converted) => converted,
             };
             comments.push(TicketComment {
-                id,
+                id: jira_id(id)?,
                 url: format!("{url}?focusedCommentId={id}#comment-{id}"),
                 author_id: item.author.as_ref().map(account_id).transpose()?.flatten(),
                 author: item
@@ -293,7 +294,7 @@ impl Jira {
             });
         }
         Ok(TicketCommentPage {
-            issue,
+            issue: jira_id(issue)?,
             url: url.into(),
             fetched_at_ms: jiff::Timestamp::now().as_millisecond(),
             items: comments,

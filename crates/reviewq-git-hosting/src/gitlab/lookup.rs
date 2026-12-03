@@ -15,7 +15,7 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use url::Url;
 
-use super::client::{GitLab, METADATA_LIMIT, Project};
+use super::client::{GitLab, METADATA_LIMIT, Project, gitlab_id, number, written_id};
 use super::merge_requests::{MergeRequest, merge_request_state};
 
 /// As many candidate tickets as tracking one merge request checks. Each is one read at Jira
@@ -45,7 +45,7 @@ impl<'a> Target<'a> {
             }
             return Ok(Self::Project {
                 path: project,
-                iid: iid.parse().map_err(|_| Error::InvalidRequest)?,
+                iid: written_id(iid)?,
             });
         }
         let (prefix, number) = target.split_once('-').ok_or(Error::InvalidRequest)?;
@@ -79,13 +79,19 @@ impl GitLab {
             return Err(Error::NotFound);
         }
         let actor = self.observe_authenticated_actor().await?;
-        if self.account.is_some_and(|expected| expected != actor) {
+        if self
+            .account
+            .as_ref()
+            .is_some_and(|expected| *expected != actor)
+        {
             return Err(Error::Conflict);
         }
         let row: MergeRequestHead = self
-            .merge_request_json(&identity.project_id().to_string(), identity.iid())
+            .merge_request_json(identity.project_id().as_str(), identity.iid())
             .await?;
-        if row.project_id != identity.project_id().get() || row.iid != identity.iid().get() {
+        if row.project_id != number(identity.project_id().as_str())?
+            || row.iid != number(identity.iid().as_str())?
+        {
             return Err(Error::Conflict);
         }
         Ok(AuthenticatedReviewHead {
@@ -113,11 +119,11 @@ impl GitLab {
             .filter(|item| item.origin == self.identity)
             .map(|item| item.project_id)
             .collect();
-        let (id, row) = self.direct_row(projects, &path, iid).await?;
+        let (id, row) = self.direct_row(projects, &path, &iid).await?;
         let candidate_tickets =
             self.candidate_keys(&row.title, &row.source_branch, TRACKED_KEYS)?;
         Ok(UnverifiedTrack {
-            review: self.review(id, &path, row)?,
+            review: self.review(&id, &path, row)?,
             candidate_tickets,
         })
     }
@@ -164,8 +170,8 @@ impl GitLab {
             .map(|project| project.project_id)
             .collect();
         let path = address.project_path;
-        let (id, row) = self.direct_row(projects, &path, address.iid).await?;
-        self.review(id, &path, row)
+        let (id, row) = self.direct_row(projects, &path, &address.iid).await?;
+        self.review(&id, &path, row)
     }
 
     /// Reads the merge request at exactly `path` in one call. `NotFound` unless `path` is the
@@ -174,7 +180,7 @@ impl GitLab {
         &self,
         projects: Vec<ProjectId>,
         path: &str,
-        iid: MergeRequestIid,
+        iid: &MergeRequestIid,
     ) -> Result<(ProjectId, MergeRequest), Error> {
         if projects.is_empty() || !valid_path(path) {
             return Err(Error::NotFound);
@@ -186,14 +192,14 @@ impl GitLab {
                 // A project that is unreadable, renamed or not configured stays not found, as
                 // when its project was read first; only then does the failure stand.
                 let project = self.project_by_path(path).await?;
-                let id = ProjectId::try_from(project.id).map_err(|_| Error::Unavailable)?;
+                let id: ProjectId = gitlab_id(project.id)?;
                 if project.path_with_namespace != path || !projects.contains(&id) {
                     return Err(Error::NotFound);
                 }
                 return Err(error);
             }
         };
-        let id = ProjectId::try_from(row.project_id).map_err(|_| Error::Unavailable)?;
+        let id: ProjectId = gitlab_id(row.project_id)?;
         if !projects.contains(&id) || project_path(&row)? != path {
             return Err(Error::NotFound);
         }
@@ -211,11 +217,11 @@ impl GitLab {
 
     pub(super) async fn merge_request(
         &self,
-        project: ProjectId,
-        iid: MergeRequestIid,
+        project: &ProjectId,
+        iid: &MergeRequestIid,
     ) -> Result<MergeRequest, Error> {
-        let row = self.merge_request_at(&project.to_string(), iid).await?;
-        if row.project_id != project.get() {
+        let row = self.merge_request_at(project.as_str(), iid).await?;
+        if row.project_id != number(project.as_str())? {
             return Err(Error::Conflict);
         }
         Ok(row)
@@ -225,10 +231,10 @@ impl GitLab {
     async fn merge_request_at(
         &self,
         project: &str,
-        iid: MergeRequestIid,
+        iid: &MergeRequestIid,
     ) -> Result<MergeRequest, Error> {
         let row: MergeRequest = self.merge_request_json(project, iid).await?;
-        if row.iid != iid.get() {
+        if row.iid != number(iid.as_str())? {
             return Err(Error::Conflict);
         }
         Ok(row)
@@ -237,7 +243,7 @@ impl GitLab {
     async fn merge_request_json<T: DeserializeOwned>(
         &self,
         project: &str,
-        iid: MergeRequestIid,
+        iid: &MergeRequestIid,
     ) -> Result<T, Error> {
         self.get_json(self.mr_url(project, iid, &[])?, METADATA_LIMIT)
             .await
@@ -255,7 +261,7 @@ impl GitLab {
         let path = percent_decode_str(path)
             .decode_utf8()
             .map_err(|_| Error::InvalidRequest)?;
-        Ok((path, iid.parse().map_err(|_| Error::InvalidRequest)?))
+        Ok((path, written_id(iid)?))
     }
 }
 
@@ -264,7 +270,9 @@ impl GitLab {
 pub(super) fn project_path(row: &MergeRequest) -> Result<String, Error> {
     let full = &row.references.as_ref().ok_or(Error::Unavailable)?.full;
     match Target::parse(full) {
-        Ok(Target::Project { path, iid }) if iid.get() == row.iid => Ok(path.to_owned()),
+        Ok(Target::Project { path, iid }) if number(iid.as_str()) == Ok(row.iid) => {
+            Ok(path.to_owned())
+        }
         _ => Err(Error::Unavailable),
     }
 }

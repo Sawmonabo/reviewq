@@ -106,7 +106,7 @@ impl Jira {
                 _ => return Err(Error::Conflict),
             };
             items.push(ScopedSprint {
-                board,
+                board: item.board_id.ok_or(Error::Internal)?,
                 id: item.id.parse().map_err(|_| Error::Unavailable)?,
                 label: item.label,
                 active: state == SprintState::Active,

@@ -3,6 +3,7 @@
 
 use reviewq_protocol::api::queue::MergeRequestState;
 use reviewq_protocol::ids::numbers::Revision;
+use reviewq_protocol::ids::provider::{NoteId, UserId};
 use reviewq_protocol::ids::{
     ActionId, AgentSessionId, DeliveryId, GitSha, InputId, SubmissionId, TurnId,
 };
@@ -99,7 +100,7 @@ pub struct MessageAdmission {
 
 pub struct ReadinessRequirements {
     pub identity: MrIdentity,
-    pub reviewer_id: u64,
+    pub reviewer_id: UserId,
     pub requirement: Requirement,
 }
 
@@ -111,7 +112,7 @@ pub enum Requirement {
     Recovery,
     Followup {
         discussions: Vec<SelectedDiscussion>,
-        configured_reviewers: std::collections::BTreeSet<u64>,
+        configured_reviewers: std::collections::BTreeSet<UserId>,
     },
 }
 
@@ -122,8 +123,8 @@ pub struct SelectedDiscussion {
 
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub struct SelectedNote {
-    pub note_id: u64,
-    pub reviewer_id: u64,
+    pub note_id: NoteId,
+    pub reviewer_id: UserId,
 }
 
 impl ReadinessRequirements {
@@ -132,13 +133,13 @@ impl ReadinessRequirements {
         identity: &MrIdentity,
         head: &GitSha,
         state: MergeRequestState,
-        actor: u64,
+        actor: &UserId,
         pinned_head: &GitSha,
     ) -> Result<(), Error> {
         if identity != &self.identity
             || head != pinned_head
             || state != MergeRequestState::Open
-            || actor != self.reviewer_id
+            || *actor != self.reviewer_id
         {
             return Err(Error::StaleRevision);
         }
@@ -155,7 +156,7 @@ impl ReadinessRequirements {
             &source.review.identity,
             &source.review.head_sha,
             source.review.state,
-            source.authenticated_actor,
+            &source.authenticated_actor,
             pinned_head,
         )?;
         match &self.requirement {
@@ -231,7 +232,7 @@ impl Sessions<'_> {
                 &live.identity,
                 &live.head_sha,
                 live.state,
-                live.authenticated_actor,
+                &live.authenticated_actor,
                 &guard.head,
             )?;
             return Ok(live.head_sha);
@@ -611,7 +612,7 @@ pub(in crate::sessions) fn requirements(
                 return Err(Error::Conflict);
             }
             let reviewer_id = reviewer.parse().map_err(|_| Error::Internal)?;
-            let configured_reviewers = crate::followups::monitored_reviewers(db, reviewer_id)?;
+            let configured_reviewers = crate::followups::monitored_reviewers(db, &reviewer_id)?;
             Ok(ReadinessRequirements {
                 identity,
                 reviewer_id,

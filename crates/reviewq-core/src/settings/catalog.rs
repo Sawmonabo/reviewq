@@ -6,6 +6,7 @@ use std::collections::HashSet;
 
 use reviewq_protocol::api::settings as dto;
 use reviewq_protocol::ids::numbers::Revision;
+use reviewq_protocol::ids::provider::UserId;
 use reviewq_protocol::ids::{PageCursor, ResourceId};
 use rusqlite::params;
 use sha2::{Digest, Sha256};
@@ -13,13 +14,15 @@ use sha2::{Digest, Sha256};
 use super::Settings;
 use super::active;
 use super::connections::{draft, resource, source_authority};
-use super::workspace::number;
 use crate::actor::Actor;
 use crate::events::Snapshot;
 use crate::providers::connections::{
     CatalogItem, CatalogKind, CatalogPage, CatalogQuery, CatalogReviewer, ProjectView,
 };
 use crate::providers::git_hosting::reviews::ReviewAuthor;
+use crate::providers::ids::ProviderIds;
+use crate::providers::issue_trackers::provider::IssueTrackerIdKind;
+use crate::rows::parsed;
 use crate::{Error, settings};
 
 const REVIEWER_SUGGESTIONS: usize = 20;
@@ -35,7 +38,12 @@ impl Settings<'_> {
     ) -> Result<Snapshot<dto::CatalogResult>, Error> {
         let expected = request.expected_revision;
         let saved = self.read_credentials(actor.clone()).await?;
-        let kind = catalog_kind(request.kind, request.board_id, request.view)?;
+        let kind = catalog_kind(
+            active::provider_ids(self.core)?,
+            request.kind,
+            request.board_id,
+            request.view,
+        )?;
         let reviewers = kind == CatalogKind::Reviewers;
         let suggestions = kind == CatalogKind::ReviewerSuggestions;
         let saved_reviewers = reviewers && request.q.is_none();
@@ -150,7 +158,7 @@ impl Settings<'_> {
                  FROM reviews r JOIN settings_projects p USING (origin, project_id)
                  JOIN connections s ON s.kind='git_hosting' AND s.origin=r.origin
                  JOIN credentials c ON c.kind=s.kind
-                 WHERE r.origin=?1 AND r.author_id<>CAST(s.identity_id AS INTEGER)
+                 WHERE r.origin=?1 AND r.author_id<>s.identity_id
                    AND NOT EXISTS (SELECT 1 FROM settings_reviewers u WHERE u.reviewer_id=r.author_id)
                    AND (EXISTS (SELECT 1 FROM review_discoveries d WHERE d.review_id=r.review_id)
                         OR EXISTS (SELECT 1 FROM retained_reviews v WHERE v.review_id=r.review_id))
@@ -161,8 +169,9 @@ impl Settings<'_> {
             let mut authors = Vec::new();
             while authors.len() < REVIEWER_SUGGESTIONS {
                 let Some(row) = rows.next()? else { break };
-                let id = u64::try_from(row.get::<_, i64>(0)?).map_err(|_| Error::Internal)?;
-                if seen.insert(id) {
+                let id: UserId = parsed(row, 0)?;
+                if !seen.contains(&id) {
+                    seen.insert(id.clone());
                     authors.push(ReviewAuthor { id, username: row.get(1)? });
                 }
             }
@@ -173,10 +182,12 @@ impl Settings<'_> {
 }
 
 fn catalog_kind(
+    ids: ProviderIds<'_>,
     kind: dto::CatalogKind,
     board: Option<ResourceId>,
     view: Option<dto::ProjectView>,
 ) -> Result<CatalogKind, Error> {
+    let board_id = |board: &ResourceId| ids.tracker(IssueTrackerIdKind::Board, board.as_str());
     let kind = match (kind, board, view) {
         (dto::CatalogKind::Projects, None, view) => CatalogKind::Projects(match view {
             None | Some(dto::ProjectView::Member) => ProjectView::Member,
@@ -186,10 +197,10 @@ fn catalog_kind(
         (dto::CatalogKind::Reviewers, None, None) => CatalogKind::Reviewers,
         (dto::CatalogKind::ReviewerSuggestions, None, None) => CatalogKind::ReviewerSuggestions,
         (dto::CatalogKind::Boards, None, None) => CatalogKind::Boards,
-        (dto::CatalogKind::Board, Some(board), None) => CatalogKind::Board(number(&board)?),
+        (dto::CatalogKind::Board, Some(board), None) => CatalogKind::Board(board_id(&board)?),
         (dto::CatalogKind::Statuses, None, None) => CatalogKind::Statuses,
         (dto::CatalogKind::Filters, None, None) => CatalogKind::Filters,
-        (dto::CatalogKind::Sprints, Some(board), None) => CatalogKind::Sprints(number(&board)?),
+        (dto::CatalogKind::Sprints, Some(board), None) => CatalogKind::Sprints(board_id(&board)?),
         _ => return Err(Error::InvalidRequest),
     };
     Ok(kind)

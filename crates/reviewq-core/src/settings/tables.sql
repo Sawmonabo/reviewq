@@ -15,19 +15,20 @@ CREATE TABLE credentials (
 ) STRICT, WITHOUT ROWID;
 
 CREATE TABLE settings_repositories (
-    project_id INTEGER PRIMARY KEY CHECK (project_id > 0),
+    project_id TEXT NOT NULL PRIMARY KEY CHECK (length(project_id) BETWEEN 1 AND 255
+        AND project_id NOT GLOB '*[^-.0-9A-Z_a-z~]*'),
     path TEXT NOT NULL,
     checkout BLOB,
     common_dir BLOB,
     board_selection TEXT NOT NULL CHECK (board_selection IN ('selected', 'any')),
     CHECK ((checkout IS NULL) = (common_dir IS NULL))
-) STRICT;
+) STRICT, WITHOUT ROWID;
 
 CREATE UNIQUE INDEX settings_repositories_checkout
     ON settings_repositories(common_dir) WHERE common_dir IS NOT NULL;
 
 CREATE TABLE settings_repository_skills (
-    project_id INTEGER NOT NULL REFERENCES settings_repositories(project_id) ON DELETE CASCADE,
+    project_id TEXT NOT NULL REFERENCES settings_repositories(project_id) ON DELETE CASCADE,
     provider TEXT NOT NULL
         CHECK (length(provider) BETWEEN 1 AND 32 AND provider NOT GLOB '*[^a-z0-9-]*'),
     skill TEXT NOT NULL,
@@ -37,24 +38,28 @@ CREATE TABLE settings_repository_skills (
 
 CREATE TABLE settings_boards (
     scope_id TEXT PRIMARY KEY,
-    board_id INTEGER NOT NULL UNIQUE CHECK (board_id > 0),
+    board_id TEXT NOT NULL UNIQUE CHECK (length(board_id) BETWEEN 1 AND 255
+        AND board_id NOT GLOB '*[^-.0-9A-Z_a-z~]*'),
     label TEXT NOT NULL,
     kind TEXT NOT NULL CHECK (kind IN ('scrum', 'kanban')),
     enabled INTEGER NOT NULL CHECK (enabled IN (0, 1)),
     projects TEXT NOT NULL CHECK (json_valid(projects)),
     statuses TEXT NOT NULL CHECK (json_valid(statuses)),
     issue_tracker_projects TEXT NOT NULL CHECK (json_valid(issue_tracker_projects)),
-    filter_id INTEGER CHECK (filter_id > 0),
+    filter_id TEXT CHECK (length(filter_id) BETWEEN 1 AND 255
+        AND filter_id NOT GLOB '*[^-.0-9A-Z_a-z~]*'),
     estimate_field TEXT
 ) STRICT, WITHOUT ROWID;
 
 CREATE TABLE settings_reviewers (
-    reviewer_id INTEGER PRIMARY KEY CHECK (reviewer_id > 0)
-) STRICT;
+    reviewer_id TEXT NOT NULL PRIMARY KEY CHECK (length(reviewer_id) BETWEEN 1 AND 255
+        AND reviewer_id NOT GLOB '*[^-.0-9A-Z_a-z~]*')
+) STRICT, WITHOUT ROWID;
 
 CREATE TABLE settings_projects (
     origin TEXT NOT NULL,
-    project_id INTEGER NOT NULL CHECK (project_id > 0),
+    project_id TEXT NOT NULL CHECK (length(project_id) BETWEEN 1 AND 255
+        AND project_id NOT GLOB '*[^-.0-9A-Z_a-z~]*'),
     PRIMARY KEY (origin, project_id)
 ) STRICT, WITHOUT ROWID;
 

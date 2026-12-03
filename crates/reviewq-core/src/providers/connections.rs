@@ -3,6 +3,8 @@
 
 use std::fmt;
 
+use reviewq_protocol::ids::provider::{BoardId, UserId};
+
 use crate::Error;
 use crate::settings::TokenChange;
 use crate::settings::scope::{JiraTokenType, Provider};
@@ -119,16 +121,16 @@ pub struct ConnectionAuthority {
     pub pinned_account: Option<VerifiedAccount>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CatalogKind {
     Projects(ProjectView),
     Reviewers,
     ReviewerSuggestions,
     Boards,
-    Board(u64),
+    Board(BoardId),
     Statuses,
     Filters,
-    Sprints(u64),
+    Sprints(BoardId),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -142,7 +144,7 @@ pub struct CatalogQuery {
     pub kind: CatalogKind,
     pub text: Option<String>,
     pub states: Vec<String>,
-    pub saved_reviewer_ids: Vec<u64>,
+    pub saved_reviewer_ids: Vec<UserId>,
     pub offset: u32,
 }
 
@@ -155,7 +157,7 @@ pub struct CatalogItem {
     pub id: String,
     pub label: String,
     pub path: Option<String>,
-    pub board_id: Option<u64>,
+    pub board_id: Option<BoardId>,
     pub state: Option<String>,
     pub board_type: Option<String>,
     pub status_ids: Vec<String>,

@@ -3,7 +3,7 @@
 use serde::Serialize;
 
 use crate::ids::numbers::{Revision, SafeCount};
-use crate::ids::provider::UpstreamIdDto;
+use crate::ids::provider::{NoteId, UserId};
 use crate::ids::{FileId, GitSha, PageCursor, PatchETag, PatchRevision, ReviewId};
 use crate::labelled;
 use crate::reply::{Page, Success};
@@ -205,8 +205,7 @@ pub struct PatchDiscussions {
 #[serde(rename_all = "camelCase")]
 #[derive(schemars::JsonSchema)]
 pub struct PatchDiscussionText {
-    #[schemars(length(max = 20))]
-    pub note_id: String,
+    pub note_id: NoteId,
     #[schemars(length(max = 32768))]
     pub text: String,
 }
@@ -315,11 +314,11 @@ pub struct PatchDiscussionNote {
     pub note_id: String,
     pub web_url: String,
     pub author: String,
-    pub author_id: Option<UpstreamIdDto>,
+    pub author_id: Option<UserId>,
     pub ours: bool,
     pub body: String,
     pub created_at: Option<Timestamp>,
     pub resolvable: Option<bool>,
     pub resolved: Option<bool>,
-    pub resolved_by: Option<UpstreamIdDto>,
+    pub resolved_by: Option<UserId>,
 }

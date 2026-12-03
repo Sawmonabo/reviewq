@@ -3,7 +3,6 @@
 
 use std::sync::Arc;
 
-use reviewq_protocol::ids::numbers::MAX_SQLITE_INTEGER;
 use reviewq_protocol::tools::deadlines::LONG;
 
 use super::super::State;
@@ -21,13 +20,18 @@ impl State {
         scope: DiscussionScope,
     ) -> Result<DiscussionDrafts, Error> {
         let (current, revision) = self.discussion_context(&source, &scope.revision).await?;
-        let mr_id = revision.upstream_id;
-        if !mr_id.is_some_and(|id| (1..=MAX_SQLITE_INTEGER).contains(&id)) {
+        let mr_id = revision.upstream_id.clone();
+        if mr_id.is_none() {
             return Err(Error::Unavailable);
         }
         let (_place, observation) = self
             .discussions
-            .observe(&source, mr_id, &scope, tokio::time::Instant::now() + LONG)
+            .observe(
+                &source,
+                mr_id.as_ref(),
+                &scope,
+                tokio::time::Instant::now() + LONG,
+            )
             .await?;
         if let Some(cached) = observation.drafts.get() {
             if let Some(witness) = cached.items.first() {
@@ -36,8 +40,8 @@ impl State {
                     .discussion_draft(
                         source.clone(),
                         revision,
-                        witness.id,
-                        witness.account,
+                        witness.id.clone(),
+                        witness.account.clone(),
                         witness.author.clone(),
                     )
                     .await
@@ -69,7 +73,7 @@ impl State {
                     .reads
                     .discussion_drafts(source.clone(), revision)
                     .await?;
-                self.confirm_discussion_context(&source, &current.id, mr_id)
+                self.confirm_discussion_context(&source, &current.id, mr_id.as_ref())
                     .await?;
                 let weight = rows.items.iter().map(observations::draft_bytes).sum();
                 Ok::<_, Error>(observations::Drafts {
@@ -97,16 +101,21 @@ impl State {
         address: NoteAddress,
     ) -> Result<DiscussionTarget, Error> {
         let (current, revision) = self.discussion_context(&source, &scope.revision).await?;
-        let mr_id = revision.upstream_id;
+        let mr_id = revision.upstream_id.clone();
         let (_place, observation) = self
             .discussions
-            .observe(&source, mr_id, &scope, tokio::time::Instant::now() + LONG)
+            .observe(
+                &source,
+                mr_id.as_ref(),
+                &scope,
+                tokio::time::Instant::now() + LONG,
+            )
             .await?;
         let result = self
             .reads
             .discussion_target(source.clone(), revision, address)
             .await?;
-        self.confirm_discussion_context(&source, &current.id, mr_id)
+        self.confirm_discussion_context(&source, &current.id, mr_id.as_ref())
             .await?;
         self.discussions.check(&source, &scope, &observation)?;
         Ok(result)

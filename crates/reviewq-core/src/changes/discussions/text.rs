@@ -1,6 +1,7 @@
 //! The plain text of a discussion page's open notes, for the reader's search.
 
 use reviewq_protocol::api::changes::{DiscussionResolution, PatchDiscussion, PatchDiscussionText};
+use reviewq_protocol::ids::provider::NoteId;
 use reviewq_protocol::tools::deadlines::LONG;
 use tokio::sync::Semaphore;
 
@@ -21,11 +22,14 @@ pub(super) async fn project_page(items: &[PatchDiscussion]) -> Option<Vec<PatchD
 
     for note in open_notes {
         let size = note.body.len();
+        let Ok(note_id) = NoteId::new(&note.note_id) else {
+            continue;
+        };
         if size > MAX_DISCUSSION_TEXT_SOURCE_BYTES || bytes + size > MAX_INPUT_BYTES {
             continue;
         }
         bytes += size;
-        candidates.push((note.note_id.clone(), note.body.clone()));
+        candidates.push((note_id, note.body.clone()));
         if candidates.len() == MAX_NOTES {
             break;
         }

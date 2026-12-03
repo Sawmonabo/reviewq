@@ -5,7 +5,7 @@ use reviewq_protocol::api::tickets::{
     TicketComment, TicketComments, TicketCommentsResponse, TicketDetail, TicketDetailResponse,
 };
 use reviewq_protocol::ids::numbers::SafeCount;
-use reviewq_protocol::ids::provider::UpstreamIdDto;
+use reviewq_protocol::ids::provider::{CommentId, IssueId};
 use reviewq_protocol::ids::{PageCursor, TicketKey};
 use reviewq_protocol::reply::{Page, Success};
 use reviewq_protocol::timestamp::Timestamp;
@@ -63,9 +63,9 @@ struct CommentPosition {
     settings: u64,
     limit: u16,
     key: String,
-    issue: u64,
+    issue: IssueId,
     offset: u32,
-    previous: (i64, u64),
+    previous: (i64, CommentId),
     order: CommentOrder,
 }
 
@@ -74,7 +74,7 @@ struct CommentPosition {
 struct TicketScope {
     settings: u64,
     key: String,
-    issue: u64,
+    issue: IssueId,
 }
 
 impl Queue<'_> {
@@ -157,9 +157,9 @@ impl Queue<'_> {
             let witness = page
                 .items
                 .first()
-                .map(|comment| (comment.created_at_ms, comment.id));
+                .map(|comment| (comment.created_at_ms, &comment.id));
             if position.issue != page.issue
-                || witness != Some(position.previous)
+                || witness != Some((position.previous.0, &position.previous.1))
                 || page.items.len() == 1
             {
                 tracker.invalidate_issue_details(Some(&key));
@@ -177,9 +177,9 @@ impl Queue<'_> {
                         settings,
                         limit,
                         key: key.to_string(),
-                        issue: page.issue,
+                        issue: page.issue.clone(),
                         offset,
-                        previous: (previous.created_at_ms, previous.id),
+                        previous: (previous.created_at_ms, previous.id.clone()),
                         order: query.order,
                     },
                 )?;
@@ -195,7 +195,7 @@ impl Queue<'_> {
             .into_iter()
             .map(|comment| {
                 Ok(TicketComment {
-                    id: UpstreamIdDto::try_from(comment.id).map_err(|_| Error::Unavailable)?,
+                    id: comment.id,
                     url: comment.url,
                     author: comment.author,
                     author_id: comment.author_id,

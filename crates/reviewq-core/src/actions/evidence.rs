@@ -9,6 +9,7 @@ use reviewq_protocol::api::actions::{
 use reviewq_protocol::api::queue::MergeRequestState;
 use reviewq_protocol::ids::GitSha;
 use reviewq_protocol::ids::numbers::Revision;
+use reviewq_protocol::ids::provider::{NoteId, UserId};
 
 use super::declaration::{active_call, verify_active_call};
 use super::{Action, Actions, CommentTarget, project};
@@ -22,7 +23,7 @@ pub struct ActionWork {
     pub target: LeadTarget,
     pub identity: MrIdentity,
     pub action: Action,
-    pub authenticated_actor: u64,
+    pub authenticated_actor: UserId,
     pub settings: Revision,
     pub declared_at_ms: i64,
 }
@@ -33,7 +34,7 @@ pub struct TargetObservation {
 }
 
 pub struct PublicationEvidence {
-    pub actor: u64,
+    pub actor: UserId,
     pub auth_head: GitSha,
     pub checked_at_ms: i64,
     pub approval: Approval,
@@ -108,7 +109,7 @@ pub(super) fn publication_observation(
         .iter()
         .flat_map(|thread| thread.notes.iter().map(move |note| (thread, note)))
         .collect();
-    all_notes.sort_unstable_by_key(|(_, note)| note.id);
+    all_notes.sort_unstable_by(|(_, left), (_, right)| left.id.cmp(&right.id));
     for target in &work.action.targets {
         if target.evidence == Evidence::Confirmed {
             targets.push(TargetObservation {
@@ -127,8 +128,8 @@ pub(super) fn publication_observation(
                 && head
                 && note.author == snapshot.authenticated_actor
                 && note.body_hash == target.body_sha256
-                && !used.contains(&note.id.to_string()))
-            .then_some(note.id)
+                && !used.contains(note.id.as_str()))
+            .then_some(&note.id)
         });
         let value = match (matches.next(), matches.next()) {
             (Some(note), None) => {
@@ -163,12 +164,12 @@ pub(super) fn publication_observation(
 pub(crate) fn confirms_prior_target(
     snapshot: &WorkflowSnapshot,
     target: &CommentTarget,
-    prior_note: u64,
+    prior_note: &NoteId,
     reviewed: &GitSha,
 ) -> bool {
     snapshot.discussions.iter().any(|discussion| {
         discussion.notes.iter().any(|note| {
-            note.id == prior_note
+            note.id == *prior_note
                 && note.author == snapshot.authenticated_actor
                 && note.body_hash == target.hash
                 && note
@@ -218,9 +219,9 @@ fn note_scope(
     note: &WorkflowNote,
     requested: Option<&str>,
 ) -> bool {
-    match (requested, discussion.root_note_id) {
-        (Some(id), Some(root)) => discussion.id == id && note.id != root,
-        (None, Some(root)) => note.id == root,
+    match (requested, discussion.root_note_id.as_ref()) {
+        (Some(id), Some(root)) => discussion.id == id && note.id != *root,
+        (None, Some(root)) => note.id == *root,
         (_, None) => false,
     }
 }

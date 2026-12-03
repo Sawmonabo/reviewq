@@ -12,7 +12,7 @@ use reviewq_core::providers::git_hosting::discussions::{
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use super::client::GitLab;
+use super::client::{GitLab, gitlab_id, number};
 use super::diffs::{DiffRefs, git_sha};
 use super::workflow::ConnectedUser;
 
@@ -202,9 +202,13 @@ pub(super) fn project(
     let notes = std::iter::once(first)
         .chain(notes)
         .filter_map(|note| {
-            if note.id == 0 || !belongs_to(&note, identity) || note.author.username.len() > 256 {
+            if !belongs_to(&note, identity) || note.author.username.len() > 256 {
                 return Some(Err(Error::Unavailable));
             }
+            let id = match gitlab_id(note.id) {
+                Ok(id) => id,
+                Err(error) => return Some(Err(error)),
+            };
             if note.body.len() > 64 * 1024 {
                 limited = true;
                 return None;
@@ -214,15 +218,16 @@ pub(super) fn project(
                 .parse::<jiff::Timestamp>()
                 .ok()
                 .map(|stamp| stamp.as_millisecond());
+            // An author GitLab names with an ID it does not keep is shown without one.
             Some(Ok(DiscussionNote {
-                id: note.id,
+                id,
                 author: note.author.username,
-                author_id: note.author.id,
+                author_id: note.author.id.and_then(|id| gitlab_id(id).ok()),
                 body: note.body,
                 created_at_ms,
                 resolvable: note.resolvable,
                 resolved: note.resolved,
-                resolved_by: note.resolved_by.map(|user| user.id),
+                resolved_by: note.resolved_by.and_then(|user| gitlab_id(user.id).ok()),
             }))
         })
         .collect::<Result<Vec<_>, Error>>()?;
@@ -261,10 +266,10 @@ pub(super) fn visible(note: &UpstreamNote) -> bool {
 
 /// Whether the note is on the merge request `identity` names.
 pub(super) fn belongs_to(note: &UpstreamNote, identity: &MrIdentity) -> bool {
-    note.project_id == identity.project_id().get()
+    number(identity.project_id().as_str()) == Ok(note.project_id)
         && note
             .noteable_iid
-            .is_none_or(|iid| iid == identity.iid().get())
+            .is_none_or(|iid| number(identity.iid().as_str()) == Ok(iid))
 }
 
 /// Whether a note placed on `base`, `start` and `head` is on a revision other than `revision`.

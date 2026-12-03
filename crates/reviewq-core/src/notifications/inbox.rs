@@ -497,10 +497,7 @@ fn review_contexts(
             title: row.get(1)?,
             ticket_title: tickets.into_iter().next().map(|(_, title)| title),
             project_path: row.get(2)?,
-            iid: row
-                .get::<_, i64>(3)?
-                .try_into()
-                .map_err(|_| Error::Internal)?,
+            iid: parse(text(row, 3)?)?,
             ticket_keys,
             our_comments: row
                 .get::<_, i64>(5)?

@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 
 use reviewq_protocol::api::settings::BoardType;
 use reviewq_protocol::ids::TicketKey;
-use reviewq_protocol::ids::provider::ProjectId;
+use reviewq_protocol::ids::provider::{BoardId, ProjectId, SprintId};
 
 use super::{MAX_PUBLICATION_REVIEWS, RefreshAttempt};
 use crate::access::{GITLAB, JIRA};
@@ -29,14 +29,14 @@ pub struct MatchedReview {
 }
 
 pub struct ScopedIssue {
-    pub board: u64,
+    pub board: BoardId,
     pub ticket: ScopedTicket,
-    pub sprint_ids: Vec<u64>,
+    pub sprint_ids: Vec<SprintId>,
 }
 
 #[derive(Debug, Eq, Hash, PartialEq)]
 pub struct ScopedMatch {
-    pub board: u64,
+    pub board: BoardId,
     pub key: TicketKey,
 }
 
@@ -47,7 +47,7 @@ pub struct SourceObservation {
     pub issues: Vec<ScopedIssue>,
     pub sprints: Vec<ScopedSprint>,
     pub loaded_sprints: Vec<LoadedSprint>,
-    pub retired_sprints: Vec<(u64, u64)>,
+    pub retired_sprints: Vec<(BoardId, SprintId)>,
 }
 
 impl SourceObservation {
@@ -72,11 +72,11 @@ pub(super) async fn collect(
     attempt: RefreshAttempt,
 ) -> Result<SourceObservation, Error> {
     let mut observation = SourceObservation::default();
-    let mut requirements = HashMap::<ProjectId, HashMap<TicketKey, Vec<u64>>>::new();
+    let mut requirements = HashMap::<&ProjectId, HashMap<TicketKey, Vec<&BoardId>>>::new();
     let mut total_associations = 0;
     let mut total_memberships = 0;
     for board in scope.boards.iter().filter(|board| board.selection.enabled) {
-        let board_id = board.selection.board_id;
+        let board_id = &board.selection.board_id;
         let mut issues = scoped_issues(jira, board, None).await.map_err(by_jira)?;
         if observation.issues.len() + issues.len() > MAX_ISSUES {
             return Err(Error::PayloadTooLarge);
@@ -97,14 +97,14 @@ pub(super) async fn collect(
                 return Err(Error::PayloadTooLarge);
             }
             for sprint in sprints {
-                let members = scoped_issues(jira, board, Some(sprint.id)).await;
+                let members = scoped_issues(jira, board, Some(sprint.id.clone())).await;
                 for key in members.map_err(by_jira)?.keys() {
                     let issue = issues.get_mut(key).ok_or(Error::Conflict)?;
                     total_memberships += 1;
                     if total_memberships > MAX_ASSOCIATIONS {
                         return Err(Error::PayloadTooLarge);
                     }
-                    issue.sprint_ids.push(sprint.id);
+                    issue.sprint_ids.push(sprint.id.clone());
                 }
                 observation.sprints.push(sprint);
             }
@@ -130,7 +130,7 @@ pub(super) async fn collect(
                 open.extend(
                     exact
                         .iter()
-                        .map(|selection| (selection.board, selection.key.clone())),
+                        .map(|selection| (selection.board.clone(), selection.key.clone())),
                 );
                 add_match(&mut observation, found.review, exact, &mut matches)?;
             }
@@ -139,7 +139,7 @@ pub(super) async fn collect(
     for project in projects {
         if let Some(mut keys) = requirements.remove(&project.project_id) {
             keys.retain(|key, boards| {
-                boards.retain(|board| !open.contains(&(*board, key.clone())));
+                boards.retain(|board| !open.contains(&((*board).clone(), key.clone())));
                 !boards.is_empty()
             });
             // Run with no key left too: that moves the stored history on a little, so lookups
@@ -185,7 +185,7 @@ pub(super) async fn collect(
         let tickets = if observation
             .sprints
             .iter()
-            .any(|current| (current.board, current.id) == (sprint.board, sprint.id))
+            .any(|current| current.board == sprint.board && current.id == sprint.id)
         {
             observation
                 .issues
@@ -196,7 +196,7 @@ pub(super) async fn collect(
                 .map(|issue| issue.ticket.key.clone())
                 .collect::<std::collections::BTreeSet<_>>()
         } else {
-            match scoped_issues(jira, board, Some(sprint.id)).await {
+            match scoped_issues(jira, board, Some(sprint.id.clone())).await {
                 Ok(issues) => issues.into_keys().collect(),
                 Err(Error::NotFound) => {
                     observation.retired_sprints.push((sprint.board, sprint.id));
@@ -220,13 +220,15 @@ pub(super) async fn collect(
 pub(crate) async fn scoped_issues(
     jira: &dyn IssueTrackerConnection,
     board: &BoardScope,
-    sprint: Option<u64>,
+    sprint: Option<SprintId>,
 ) -> Result<HashMap<TicketKey, ScopedIssue>, Error> {
     let mut issues = HashMap::new();
     let mut seen = HashSet::new();
     let mut next = None;
     for _ in 0..MAX_PAGES {
-        let page = jira.issues(board.clone(), sprint, next, 100).await?;
+        let page = jira
+            .issues(board.clone(), sprint.clone(), next, 100)
+            .await?;
         if issues.len() + page.items.len() > MAX_ISSUES {
             return Err(Error::PayloadTooLarge);
         }
@@ -235,7 +237,7 @@ pub(crate) async fn scoped_issues(
             let previous = issues.insert(
                 key,
                 ScopedIssue {
-                    board: board.selection.board_id,
+                    board: board.selection.board_id.clone(),
                     ticket,
                     sprint_ids: Vec::new(),
                 },
@@ -267,18 +269,18 @@ fn by_jira(error: Error) -> Error {
 
 async fn active_sprints(
     jira: &dyn IssueTrackerConnection,
-    board: u64,
+    board: &BoardId,
 ) -> Result<Vec<ScopedSprint>, Error> {
     let mut sprints = Vec::new();
     let mut seen = HashSet::new();
     let mut offset = 0;
     for _ in 0..MAX_PAGES {
-        let page = jira.sprints(board, offset, false).await?;
+        let page = jira.sprints(board.clone(), offset, false).await?;
         if sprints.len() + page.items.len() > MAX_SPRINTS {
             return Err(Error::PayloadTooLarge);
         }
         for sprint in page.items {
-            if sprint.board != board || !seen.insert(sprint.id) {
+            if sprint.board != *board || !seen.insert(sprint.id.clone()) {
                 return Err(Error::Conflict);
             }
             sprints.push(sprint);
@@ -296,13 +298,13 @@ async fn active_sprints(
 
 fn matches_for(
     review: &MatchedReview,
-    keys: &HashMap<TicketKey, Vec<u64>>,
+    keys: &HashMap<TicketKey, Vec<&BoardId>>,
 ) -> HashSet<ScopedMatch> {
     let mut selections = HashSet::new();
     for key in &review.keys {
         if let Some(boards) = keys.get(key) {
             selections.extend(boards.iter().map(|board| ScopedMatch {
-                board: *board,
+                board: (*board).clone(),
                 key: key.clone(),
             }));
         }

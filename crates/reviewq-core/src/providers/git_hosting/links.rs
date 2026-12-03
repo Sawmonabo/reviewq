@@ -11,11 +11,11 @@ pub enum LinkTarget<'a> {
     },
     MergeRequest {
         path: &'a str,
-        iid: MergeRequestIid,
+        iid: &'a MergeRequestIid,
     },
     Note {
         path: &'a str,
-        iid: MergeRequestIid,
+        iid: &'a MergeRequestIid,
         note: &'a str,
     },
     Commit {

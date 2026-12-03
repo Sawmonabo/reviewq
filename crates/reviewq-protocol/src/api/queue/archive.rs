@@ -1,7 +1,7 @@
 use serde::Serialize;
 
 use crate::ids::numbers::SafeCount;
-use crate::ids::provider::UpstreamIdDto;
+use crate::ids::provider::BoardId;
 use crate::reply::{Page, Success};
 use crate::timestamp::Timestamp;
 
@@ -14,7 +14,7 @@ use crate::api::queue::sprints::SprintPair;
 #[serde(rename_all = "camelCase")]
 #[derive(schemars::JsonSchema)]
 pub struct ArchiveBoard {
-    pub id: UpstreamIdDto,
+    pub id: BoardId,
     pub label: String,
     pub available: bool,
 }

@@ -2,6 +2,7 @@
 //! the GitLab folder shares.
 
 use std::path::PathBuf;
+use std::str::FromStr;
 use std::sync::Arc;
 
 use reviewq_core::Error;
@@ -14,7 +15,7 @@ use reviewq_core::providers::git_hosting::services::GitHostingServices;
 use reviewq_core::providers::http::{HeaderMap, HeaderName, HeaderValue, HttpClient, Request};
 use reviewq_core::providers::{origin, safe_label};
 use reviewq_core::settings::ConnectionLease;
-use reviewq_protocol::ids::provider::{MergeRequestIid, ProjectId};
+use reviewq_protocol::ids::provider::{MergeRequestIid, ProjectId, UserId};
 use reviewq_utils::text::bounded_line;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -34,7 +35,7 @@ pub(super) struct GitLab {
     pub(super) scratch_dir: PathBuf,
     pub(super) discussions: Arc<DiscussionCache>,
     pub(super) lease: Option<ConnectionLease>,
-    pub(super) account: Option<u64>,
+    pub(super) account: Option<UserId>,
     /// The registered issue tracker's key check.
     pub(super) is_key: Arc<dyn Fn(&str) -> bool + Send + Sync>,
 }
@@ -74,10 +75,10 @@ impl GitLab {
         }
     }
 
-    pub(super) async fn project(&self, project_id: ProjectId) -> Result<Project, Error> {
+    pub(super) async fn project(&self, project_id: &ProjectId) -> Result<Project, Error> {
         let url = self.url(&format!("api/v4/projects/{project_id}"))?;
         let project = self.project_metadata(url).await?;
-        if project.id != project_id.get() {
+        if number(project_id.as_str())? != project.id {
             return Err(Error::Conflict);
         }
         Ok(project)
@@ -118,7 +119,7 @@ impl GitLab {
     pub(super) fn mr_url(
         &self,
         project: &str,
-        iid: MergeRequestIid,
+        iid: &MergeRequestIid,
         leaf: &[&str],
     ) -> Result<Url, Error> {
         let mut url = self.url("api/v4/projects/")?;
@@ -126,7 +127,7 @@ impl GitLab {
             .map_err(|_| Error::Internal)?
             .pop_if_empty()
             .push(project)
-            .extend(["merge_requests", &iid.to_string()])
+            .extend(["merge_requests", iid.as_str()])
             .extend(leaf);
         Ok(url)
     }
@@ -203,6 +204,30 @@ pub(super) fn next_page(headers: &HeaderMap, page: u32) -> Result<Option<u32>, E
 /// Whether GitLab's numeric ID is one ReviewQ keeps: 1 to `i64::MAX`.
 pub(super) fn valid_id(id: u64) -> bool {
     (1..=i64::MAX as u64).contains(&id)
+}
+
+/// GitLab's numeric ID `id` as the text ID ReviewQ keeps, or `Unavailable` when GitLab sent a
+/// number ReviewQ does not keep.
+pub(super) fn gitlab_id<T: FromStr>(id: u64) -> Result<T, Error> {
+    if !valid_id(id) {
+        return Err(Error::Unavailable);
+    }
+    id.to_string().parse().map_err(|_| Error::Unavailable)
+}
+
+/// `text` as an ID when it is written as GitLab writes its IDs, or `InvalidRequest`.
+pub(super) fn written_id<T: FromStr>(text: &str) -> Result<T, Error> {
+    number(text).map_err(|_| Error::InvalidRequest)?;
+    text.parse().map_err(|_| Error::InvalidRequest)
+}
+
+/// The number GitLab writes as the ID text `id`, or `NotFound` when `id` is not written as
+/// GitLab writes its IDs.
+pub(super) fn number(id: &str) -> Result<u64, Error> {
+    id.parse::<u64>()
+        .ok()
+        .filter(|number| valid_id(*number) && !id.starts_with(['0', '+']))
+        .ok_or(Error::NotFound)
 }
 
 /// The text GitLab's IDs are written in: the decimal of a number ReviewQ keeps.

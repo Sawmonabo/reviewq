@@ -5,6 +5,7 @@
 
 import type {Disposition} from "./decisions";
 import type {
+  BoardId,
   CheckpointId,
   EventCursor,
   GitSha,
@@ -17,8 +18,9 @@ import type {
   RunId,
   SafeCount,
   SessionKey,
+  SprintId,
   TicketKey,
-  UpstreamIdDto
+  UserId
 } from "./ids";
 import type {ErrorBody} from "./reply";
 import type {Coverage} from "./reports";
@@ -129,7 +131,7 @@ export type ReviewSelection =
  */
 export interface ArchiveBoard {
   available: boolean;
-  id: UpstreamIdDto;
+  id: BoardId;
   label: string;
   [k: string]: unknown;
 }
@@ -138,7 +140,7 @@ export interface ArchiveBoard {
  * via the `definition` "ArchiveItem".
  */
 export interface ArchiveItem {
-  author: NamedUpstreamId | null;
+  author: NamedUserId | null;
   coverage: Coverage | null;
   currentDisposition: Disposition | null;
   dateSource: ArchiveDate | null;
@@ -180,10 +182,10 @@ export interface ArchiveItem {
 }
 /**
  * This interface was referenced by `ApiSchema`'s JSON-Schema
- * via the `definition` "NamedUpstreamId".
+ * via the `definition` "NamedUserId".
  */
-export interface NamedUpstreamId {
-  id: UpstreamIdDto;
+export interface NamedUserId {
+  id: UserId;
   label: string;
   [k: string]: unknown;
 }
@@ -203,8 +205,8 @@ export interface FocusedLaunch {
  * via the `definition` "SprintPair".
  */
 export interface SprintPair {
-  boardId: UpstreamIdDto;
-  sprintId: UpstreamIdDto;
+  boardId: BoardId;
+  sprintId: SprintId;
 }
 /**
  * This interface was referenced by `ApiSchema`'s JSON-Schema
@@ -353,7 +355,7 @@ export interface LoadedSprints {
  * via the `definition` "MergeRequestRow".
  */
 export interface MergeRequestRow {
-  author: NamedUpstreamId | null;
+  author: NamedUserId | null;
   coverage: Coverage | null;
   currentDisposition: Disposition | null;
   draft: boolean;
@@ -390,14 +392,32 @@ export interface MergeRequestRow {
 }
 /**
  * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "NamedBoardId".
+ */
+export interface NamedBoardId {
+  id: BoardId;
+  label: string;
+  [k: string]: unknown;
+}
+/**
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "NamedProjectId".
+ */
+export interface NamedProjectId {
+  id: ProjectId;
+  label: string;
+  [k: string]: unknown;
+}
+/**
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
  * via the `definition` "QueueFacets".
  */
 export interface QueueFacets {
-  authors: NamedUpstreamId[];
-  boards: NamedUpstreamId[];
+  authors: NamedUserId[];
+  boards: NamedBoardId[];
   hideInProgress: SafeCount;
   hideReviewed: SafeCount;
-  projects: NamedUpstreamId[];
+  projects: NamedProjectId[];
   sprints: SprintFacet[];
   [k: string]: unknown;
 }
@@ -406,8 +426,8 @@ export interface QueueFacets {
  * via the `definition` "SprintFacet".
  */
 export interface SprintFacet {
-  boardId: UpstreamIdDto;
-  id: UpstreamIdDto;
+  boardId: BoardId;
+  id: SprintId;
   label: string;
   [k: string]: unknown;
 }
@@ -570,7 +590,7 @@ export interface ReviewSelectionResponse {
  * via the `definition` "RunCard".
  */
 export interface RunCard {
-  author: NamedUpstreamId | null;
+  author: NamedUserId | null;
   coverage: Coverage | null;
   currentDisposition: Disposition | null;
   draft: boolean;

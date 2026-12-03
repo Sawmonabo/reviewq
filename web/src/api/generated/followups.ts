@@ -6,14 +6,14 @@
 import type {
   EventCursor,
   GitSha,
+  NoteId,
   PageCursor,
   ResourceId,
   ReviewId,
   Revision,
   RunId,
   SafeCount,
-  SubmissionId,
-  UpstreamIdDto
+  SubmissionId
 } from "./ids";
 import type {FindingConclusion} from "./reports";
 import type {Timestamp} from "./timestamp";
@@ -240,7 +240,7 @@ export interface FollowupConfigureRequest {
 export interface Selection {
   discussionId: ResourceId;
   findingIds?: ResourceId[];
-  originalNoteIds: UpstreamIdDto[];
+  originalNoteIds: NoteId[];
 }
 /**
  * The resource and event head from the same authorized snapshot.

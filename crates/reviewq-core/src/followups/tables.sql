@@ -76,7 +76,7 @@ CREATE TABLE followup_batches (
     target_sha TEXT CHECK (length(target_sha) IN (40, 64)),
     base_receipt_id TEXT,
     disposition_version INTEGER CHECK (disposition_version >= 0),
-    private_manifest TEXT CHECK (json_valid(private_manifest) AND length(CAST(private_manifest AS BLOB)) <= 131072),
+    private_manifest TEXT CHECK (json_valid(private_manifest)),
     authority_verified INTEGER NOT NULL CHECK (authority_verified IN (0, 1)),
     holds_slot INTEGER NOT NULL CHECK (holds_slot IN (0, 1)),
     manual_requested INTEGER NOT NULL DEFAULT 0 CHECK (manual_requested IN (0, 1)),

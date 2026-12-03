@@ -4,6 +4,7 @@
 use std::sync::Arc;
 
 use reviewq_protocol::ids::GitSha;
+use reviewq_protocol::ids::provider::{ApprovalRuleId, NoteId, UserId};
 
 /// One discussion thread with its notes, as the provider sent it.
 #[derive(Debug)]
@@ -50,14 +51,14 @@ pub struct DiscussionLine {
 
 #[derive(Debug)]
 pub struct DiscussionNote {
-    pub id: u64,
+    pub id: NoteId,
     pub author: String,
-    pub author_id: Option<u64>,
+    pub author_id: Option<UserId>,
     pub body: String,
     pub created_at_ms: Option<i64>,
     pub resolvable: Option<bool>,
     pub resolved: Option<bool>,
-    pub resolved_by: Option<u64>,
+    pub resolved_by: Option<UserId>,
 }
 
 /// One page of discussion rows: each row's fingerprint, and the discussion when the row is
@@ -74,9 +75,9 @@ pub struct DiscussionRow {
 
 #[derive(Eq, PartialEq)]
 pub struct DiscussionDraft {
-    pub id: u64,
+    pub id: NoteId,
     pub fingerprint: [u8; 32],
-    pub account: u64,
+    pub account: UserId,
     pub author: String,
     pub body: String,
     pub parent: Option<String>,
@@ -99,7 +100,7 @@ pub struct DraftRows {
 
 pub enum NoteAddress {
     Published(String),
-    Draft(u64),
+    Draft(NoteId),
 }
 
 pub enum DiscussionTarget {
@@ -126,7 +127,7 @@ pub struct ApprovalFacts {
 
 #[derive(Debug)]
 pub struct Approver {
-    pub id: u64,
+    pub id: UserId,
     pub username: Option<String>,
     pub name: Option<String>,
     pub approved_at_ms: Option<i64>,
@@ -134,7 +135,7 @@ pub struct Approver {
 
 #[derive(Debug)]
 pub struct ApprovalRule {
-    pub id: u64,
+    pub id: ApprovalRuleId,
     pub name: String,
     pub approved: bool,
     pub required: u32,

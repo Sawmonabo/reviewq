@@ -342,12 +342,12 @@ fn cover(
     findings: &[SnapshotFinding],
 ) -> Result<CoverFacts, Error> {
     let review = lead.review_id().as_str();
-    let (origin, project_path, iid, mr_title): (String, String, i64, String) = db
+    let (origin, project_path, iid, mr_title): (String, String, String, String) = db
         .prepare_cached("SELECT origin, project_path, iid, title FROM reviews WHERE review_id=?1")?
         .query_row([review], |row| {
             Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
         })?;
-    let iid = MergeRequestIid::try_from(iid).map_err(|_| Error::Internal)?;
+    let iid = MergeRequestIid::new(&iid).map_err(|_| Error::Internal)?;
     let jira: Option<String> = db
         .prepare_cached("SELECT origin FROM connections WHERE kind='issue_tracker'")?
         .query_row([], |row| row.get(0))
@@ -365,7 +365,7 @@ fn cover(
         .map(|key| parse(&key?))
         .collect::<Result<_, _>>()?;
     Ok(CoverFacts {
-        links: ReportLinks::new(&origin, &project_path, iid, jira.as_deref())?,
+        links: ReportLinks::new(&origin, &project_path, &iid, jira.as_deref())?,
         project_path,
         iid,
         tickets,
@@ -608,7 +608,7 @@ pub(crate) fn for_project(
          LEFT JOIN connections s ON s.kind='git_hosting'
          LEFT JOIN settings_repositories r USING(project_id)
          WHERE p.origin=?1 AND p.project_id=?2",
-        params![mr.origin().as_str(), mr.project_id().as_sqlite_integer()],
+        params![mr.origin().as_str(), mr.project_id().as_str()],
         |row| row.get(0),
     ).optional()?;
     Ok(

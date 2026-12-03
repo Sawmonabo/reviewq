@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use reviewq_protocol::api::queue as dto;
 use reviewq_protocol::ids::numbers::{Revision, SafeCount};
-use reviewq_protocol::ids::provider::{ProjectId, UpstreamIdDto};
+use reviewq_protocol::ids::provider::{BoardId, ProjectId};
 use reviewq_protocol::ids::{PageCursor, ReviewId, TicketKey};
 use reviewq_protocol::reply::{Page, Success};
 use reviewq_protocol::timestamp::Timestamp;
@@ -27,7 +27,7 @@ use crate::Error;
 use crate::actor::Actor;
 use crate::events::{Snapshot, snapshot};
 use crate::providers::issue_trackers::provider::IssueTrackerConnection;
-use crate::rows::{parse, text};
+use crate::rows::{parse, parsed, text};
 use crate::sessions::scope;
 use crate::settings;
 use crate::settings::workspace::WorkspaceScope;
@@ -80,7 +80,7 @@ pub struct ArchiveMembership {
 }
 
 pub struct ArchiveBoard {
-    pub id: u64,
+    pub id: BoardId,
     pub label: String,
     pub available: bool,
 }
@@ -139,7 +139,7 @@ impl Queue<'_> {
             query
                 .pairs
                 .iter()
-                .map(|pair| (pair.board, pair.sprint))
+                .map(|pair| (&pair.board, &pair.sprint))
                 .collect::<Vec<_>>(),
         ))?;
         let (scope, metadata, generation) = self.metadata(&actor).await?;
@@ -211,7 +211,7 @@ impl Queue<'_> {
                         .pairs
                         .into_iter()
                         .map(sprints::project)
-                        .collect::<Result<_, _>>()?,
+                        .collect(),
                     membership,
                 })
             })
@@ -219,14 +219,12 @@ impl Queue<'_> {
         let boards = metadata
             .boards
             .iter()
-            .map(|board| {
-                Ok(dto::archive::ArchiveBoard {
-                    id: UpstreamIdDto::try_from(board.id).map_err(|_| Error::Internal)?,
-                    label: board.label.clone(),
-                    available: board.available && !limited,
-                })
+            .map(|board| dto::archive::ArchiveBoard {
+                id: board.id.clone(),
+                label: board.label.clone(),
+                available: board.available && !limited,
             })
-            .collect::<Result<_, Error>>()?;
+            .collect();
         Ok(Success {
             data: dto::archive::ArchivePage {
                 page: Page::new(items, next).ok_or(Error::Internal)?,
@@ -328,7 +326,7 @@ async fn read_archive_metadata(
     let mut boards = Vec::new();
     let mut accumulated = BTreeMap::<ReviewId, (ArchiveMembership, bool, bool)>::new();
     for board in scope.boards.iter().filter(|b| b.selection.enabled) {
-        let id = board.selection.board_id;
+        let id = board.selection.board_id.clone();
         let eligible = scope.projects_for(board).collect::<BTreeSet<_>>();
         let reviews = targets
             .iter()
@@ -363,7 +361,7 @@ async fn read_archive_metadata(
                     if let Some(item) = observed.get(key) {
                         *seen = true;
                         *partial |= !item.complete;
-                        membership.pairs.extend(item.pairs.iter().copied());
+                        membership.pairs.extend(item.pairs.iter().cloned());
                     }
                 }
             } else {
@@ -416,7 +414,7 @@ fn archive_scope(db: &Connection, actor: Actor) -> Result<ArchiveScope, Error> {
         }
         targets.push(ArchiveTarget {
             review: parse(text(row, 0)?)?,
-            project: ProjectId::try_from(row.get::<_, i64>(1)?).map_err(|_| Error::Internal)?,
+            project: parsed(row, 1)?,
             keys: ticket_keys
                 .iter()
                 .map(|key| parse(key))

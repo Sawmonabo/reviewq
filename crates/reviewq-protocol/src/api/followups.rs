@@ -5,7 +5,7 @@ use serde::Serialize;
 use crate::api::reports::FindingConclusion;
 use crate::ids::ReviewId;
 use crate::ids::numbers::{Revision, SafeCount};
-use crate::ids::provider::UpstreamIdDto;
+use crate::ids::provider::NoteId;
 use crate::ids::{GitSha, PageCursor, ResourceId, RunId, SubmissionId};
 use crate::labelled;
 use crate::reply::Page;
@@ -225,7 +225,7 @@ labelled!(
 #[derive(schemars::JsonSchema)]
 pub struct Selection {
     pub discussion_id: ResourceId,
-    pub original_note_ids: Vec<UpstreamIdDto>,
+    pub original_note_ids: Vec<NoteId>,
     #[serde(default)]
     pub finding_ids: Vec<ResourceId>,
 }

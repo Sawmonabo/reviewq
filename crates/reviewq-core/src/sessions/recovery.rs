@@ -10,6 +10,7 @@ use reviewq_protocol::api::sessions::recovery::{
 };
 use reviewq_protocol::api::sessions::{Kind as WireKind, RecoveryState as WireState};
 use reviewq_protocol::ids::numbers::Revision;
+use reviewq_protocol::ids::provider::UserId;
 use reviewq_protocol::ids::{GitSha, ReportHash, ResourceId, RunId, SessionKey, TurnId};
 use reviewq_protocol::labelled;
 use reviewq_protocol::reply::Success;
@@ -103,7 +104,7 @@ pub struct PreparedRecovery {
     pub candidate: Candidate,
     pub authorization: RecoveryAuthorization,
     pub ready: ReadyWorkflow,
-    pub reviewer: u64,
+    pub reviewer: UserId,
 }
 
 pub trait RecoveryStore: Send + Sync {

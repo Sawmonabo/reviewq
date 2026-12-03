@@ -11,7 +11,7 @@ use reviewq_protocol::ids::GitSha;
 use reviewq_protocol::ids::provider::{MergeRequestIid, ProjectId};
 use serde::Deserialize;
 
-use super::client::{Author, GitLab, METADATA_LIMIT, next_page, valid_id};
+use super::client::{Author, GitLab, METADATA_LIMIT, gitlab_id, next_page, number};
 use super::diffs::DiffRefs;
 
 #[cfg(test)]
@@ -97,7 +97,7 @@ impl GitLab {
     /// Reads verified metadata for the configured project before store observation.
     pub(super) async fn list_reviews(
         &self,
-        project_id: ProjectId,
+        project_id: &ProjectId,
     ) -> Result<Vec<ReviewSource>, Error> {
         let project = self.project(project_id).await?;
         let mut reviews = Vec::new();
@@ -128,7 +128,7 @@ impl GitLab {
     /// mode it also reads the one row before the page, after the page.
     pub(super) async fn seek_rows(
         &self,
-        project: ProjectId,
+        project: &ProjectId,
         state: &str,
         seek: UpdateSeek,
     ) -> Result<(MergeRequestPage, UpdateSeek), Error> {
@@ -136,23 +136,23 @@ impl GitLab {
         let page = self
             .merge_request_rows(project, state, order, seek.skip(), seek.smaller())
             .await?;
-        let at_boundary = match seek.boundary() {
+        let at_boundary: Option<MergeRequestIid> = match seek.boundary() {
             Some((offset, _)) => self
                 .merge_request_page(project, offset + 1, 1, state, order)
                 .await?
                 .rows
                 .first()
-                .map(|row| merge_request_iid(row.iid))
+                .map(|row| gitlab_id(row.iid))
                 .transpose()?,
             None => None,
         };
         let rows = page
             .rows
             .iter()
-            .map(|row| Ok((row.updated_at_ms()?, merge_request_iid(row.iid)?)))
+            .map(|row| Ok((row.updated_at_ms()?, gitlab_id(row.iid)?)))
             .collect::<Result<Vec<_>, Error>>()?;
+        let more = page.more || seek.moved(at_boundary.as_ref());
         let next = seek.next(rows, at_boundary, page.smaller)?;
-        let more = page.more || seek.moved(at_boundary);
         Ok((MergeRequestPage { more, ..page }, next))
     }
 
@@ -169,7 +169,7 @@ impl GitLab {
     /// before the last update read holds that row again.
     async fn merge_request_rows(
         &self,
-        project: ProjectId,
+        project: &ProjectId,
         state: &str,
         order: Listing,
         skip: u32,
@@ -206,7 +206,7 @@ impl GitLab {
 
     pub(super) async fn merge_request_page(
         &self,
-        project: ProjectId,
+        project: &ProjectId,
         page: u32,
         size: u32,
         state: &str,
@@ -253,7 +253,8 @@ impl GitLab {
         if let Some(lease) = &self.lease {
             lease.check().await?;
         }
-        if rows.len() > size as usize || rows.iter().any(|row| row.project_id != project.get()) {
+        let project = number(project.as_str())?;
+        if rows.len() > size as usize || rows.iter().any(|row| row.project_id != project) {
             return Err(Error::Unavailable);
         }
         if more && rows.is_empty() {
@@ -269,11 +270,11 @@ impl GitLab {
 
     pub(super) fn review(
         &self,
-        project_id: ProjectId,
+        project_id: &ProjectId,
         project_path: &str,
         row: MergeRequest,
     ) -> Result<ReviewSource, Error> {
-        if row.project_id != project_id.get() {
+        if row.project_id != number(project_id.as_str())? {
             return Err(Error::Conflict);
         }
         let head_sha = row.head_sha()?;
@@ -282,19 +283,16 @@ impl GitLab {
         Ok(ReviewSource {
             identity: MrIdentity::new(
                 self.identity.clone(),
-                project_id,
-                row.iid.try_into().map_err(|_| Error::Unavailable)?,
+                project_id.clone(),
+                gitlab_id(row.iid)?,
             ),
             project_path: project_path.into(),
             title: row.title,
             author: row
                 .author
                 .map(|author| {
-                    if !valid_id(author.id) {
-                        return Err(Error::Unavailable);
-                    }
-                    Ok(ReviewAuthor {
-                        id: author.id,
+                    Ok::<_, Error>(ReviewAuthor {
+                        id: gitlab_id(author.id)?,
                         username: safe_label(&author.username, 256)?,
                     })
                 })
@@ -344,9 +342,4 @@ fn kept(mut text: String, limit: usize) -> String {
         }
     }
     text
-}
-
-/// A merge request's IID as GitLab sent it; `Unavailable` outside the IIDs ReviewQ keeps.
-fn merge_request_iid(iid: u64) -> Result<MergeRequestIid, Error> {
-    MergeRequestIid::try_from(iid).map_err(|_| Error::Unavailable)
 }

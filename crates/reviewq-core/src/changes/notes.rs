@@ -6,7 +6,7 @@ use reviewq_protocol::api::changes::{
     DiscussionResolution, NoteKind, PatchDiscussion, PatchDiscussionNote,
 };
 use reviewq_protocol::ids::numbers::{EventCursor, SafeCount};
-use reviewq_protocol::ids::provider::UpstreamIdDto;
+use reviewq_protocol::ids::provider::{NoteId, UserId};
 use reviewq_protocol::ids::{PageCursor, ReviewId};
 use reviewq_protocol::reply::Success;
 use serde::{Deserialize, Serialize};
@@ -32,7 +32,7 @@ pub(super) struct Scope {
     review: String,
     pub(super) revision: String,
     settings: u64,
-    pub(super) account: Option<u64>,
+    pub(super) account: Option<UserId>,
     epoch: u64,
     #[serde(skip)]
     journal_head: u64,
@@ -50,7 +50,7 @@ impl Scope {
             review: review.to_string(),
             revision,
             settings: source.context.revision.get(),
-            account: source.context.gitlab_account,
+            account: source.context.gitlab_account.clone(),
             epoch: epoch.get(),
             journal_head: source.cursor.max(epoch).get(),
             observation: None,
@@ -91,8 +91,8 @@ impl Scope {
 #[derive(Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub(super) enum Address {
-    Published { thread: String, note: u64 },
-    Draft { note: u64 },
+    Published { thread: String, note: NoteId },
+    Draft { note: NoteId },
 }
 
 #[derive(Deserialize, Serialize)]
@@ -158,7 +158,7 @@ impl Changes<'_> {
         let witness = hit.witness;
         let address = match &witness.address {
             Address::Published { thread, .. } => NoteAddress::Published(thread.clone()),
-            Address::Draft { note } => NoteAddress::Draft(*note),
+            Address::Draft { note } => NoteAddress::Draft(note.clone()),
         };
         let target = source
             .state()?
@@ -303,7 +303,7 @@ fn draft_thread(
             note_id,
             web_url: String::new(),
             author: draft.author,
-            author_id: UpstreamIdDto::try_from(draft.account).ok(),
+            author_id: Some(draft.account),
             ours: false,
             body: draft.body,
             created_at: None,

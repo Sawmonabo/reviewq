@@ -1,15 +1,15 @@
 use serde::{Deserialize, Serialize};
 
 use crate::ids::numbers::Revision;
-use crate::ids::provider::UpstreamIdDto;
+use crate::ids::provider::{BoardId, SprintId};
 use crate::reply::Success;
 
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[derive(schemars::JsonSchema)]
 pub struct SprintPair {
-    pub board_id: UpstreamIdDto,
-    pub sprint_id: UpstreamIdDto,
+    pub board_id: BoardId,
+    pub sprint_id: SprintId,
 }
 
 #[derive(Deserialize)]

@@ -10,7 +10,7 @@ use super::{MAX_PUBLICATION_REVIEWS, RefreshAttempt, SourceObservation};
 use crate::Error;
 use crate::providers::git_hosting::MrIdentity;
 use crate::providers::git_hosting::reviews::ReviewSource;
-use crate::queue::reviews::{author_number, row_identity, save_observations};
+use crate::queue::reviews::{author_id, row_identity, save_observations};
 use crate::queue::{advance, tracking};
 
 const CHANGED_FACTS: &str = "(q.project_path,q.title,q.head_sha,q.state,q.updated_at_ms,q.author_id,q.author_username,q.draft)
@@ -139,14 +139,14 @@ fn load(db: &Connection, source: &SourceObservation) -> Result<(), Error> {
     let mut save_review = |row: &ReviewSource, discovered: bool| -> Result<(), Error> {
         mrs.execute(params![
             row.identity.origin().as_str(),
-            row.identity.project_id().as_sqlite_integer(),
-            row.identity.iid().as_sqlite_integer(),
+            row.identity.project_id().as_str(),
+            row.identity.iid().as_str(),
             row.project_path,
             row.title,
             row.head_sha.as_str(),
             row.state.as_str(),
             row.updated_at_ms,
-            author_number(row)?,
+            author_id(row),
             row.author.as_ref().map(|author| author.username.as_str()),
             row.draft,
             discovered,
@@ -158,9 +158,9 @@ fn load(db: &Connection, source: &SourceObservation) -> Result<(), Error> {
         for link in links {
             attach.execute(params![
                 row.identity.origin().as_str(),
-                row.identity.project_id().as_sqlite_integer(),
-                row.identity.iid().as_sqlite_integer(),
-                number(link.board)?,
+                row.identity.project_id().as_str(),
+                row.identity.iid().as_str(),
+                link.board.as_str(),
                 link.key.as_str(),
             ])?;
         }
@@ -171,8 +171,8 @@ fn load(db: &Connection, source: &SourceObservation) -> Result<(), Error> {
     let mut sprint = db.prepare_cached("INSERT INTO refresh_sprints VALUES(?1,?2,?3,?4)")?;
     for row in &source.sprints {
         sprint.execute(params![
-            number(row.board)?,
-            number(row.id)?,
+            row.board.as_str(),
+            row.id.as_str(),
             row.label,
             row.active
         ])?;
@@ -181,36 +181,36 @@ fn load(db: &Connection, source: &SourceObservation) -> Result<(), Error> {
         db.prepare_cached("INSERT INTO refresh_issues VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)")?;
     let mut membership = db.prepare_cached("INSERT INTO refresh_membership VALUES(?1,?2,?3)")?;
     for row in &source.issues {
-        let board = number(row.board)?;
+        let board = row.board.as_str();
         let ticket = &row.ticket;
         issue.execute(params![
             board,
             ticket.key.as_str(),
             ticket.title,
             ticket.project,
-            number(ticket.status_id)?,
+            ticket.status_id.as_str(),
             ticket.status,
             ticket.assignee,
             ticket.priority,
             ticket.estimate,
             ticket.estimate_warning,
         ])?;
-        for &id in &row.sprint_ids {
-            membership.execute(params![board, ticket.key.as_str(), number(id)?])?;
+        for id in &row.sprint_ids {
+            membership.execute(params![board, ticket.key.as_str(), id.as_str()])?;
         }
     }
     let mut sprint = db.prepare_cached("INSERT INTO refresh_loaded_sprints VALUES(?1,?2,?3)")?;
     let mut member =
         db.prepare_cached("INSERT INTO refresh_loaded_sprint_issues VALUES(?1,?2,?3)")?;
     for row in &source.loaded_sprints {
-        let (board, id) = (number(row.sprint.board)?, number(row.sprint.id)?);
+        let (board, id) = (row.sprint.board.as_str(), row.sprint.id.as_str());
         sprint.execute(params![board, id, false])?;
         for key in &row.tickets {
             member.execute(params![board, id, key.as_str()])?;
         }
     }
-    for &(board, id) in &source.retired_sprints {
-        sprint.execute(params![number(board)?, number(id)?, true])?;
+    for (board, id) in &source.retired_sprints {
+        sprint.execute(params![board.as_str(), id.as_str(), true])?;
     }
     Ok(())
 }
@@ -279,8 +279,4 @@ fn replace_scope(db: &Connection) -> Result<bool, Error> {
         changed |= db.prepare_cached(statement)?.execute([])? != 0;
     }
     Ok(changed)
-}
-
-fn number(id: u64) -> Result<i64, Error> {
-    i64::try_from(id).map_err(|_| Error::Internal)
 }

@@ -268,7 +268,7 @@ async fn stored_matches(
         .filter(|candidate| {
             caught
                 .iter()
-                .all(|known| known.review.identity.iid() != candidate.iid)
+                .all(|known| *known.review.identity.iid() != candidate.iid)
         })
         .collect();
     Ok((

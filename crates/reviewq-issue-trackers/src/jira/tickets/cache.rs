@@ -10,6 +10,7 @@ use reviewq_core::providers::issue_trackers::provider::{
     CommentOrder, TicketComment, TicketCommentPage, TicketOpening,
 };
 use reviewq_protocol::ids::TicketKey;
+use reviewq_protocol::ids::provider::IssueId;
 use reviewq_utils::slot_cache::SlotCache;
 use tokio::sync::OnceCell;
 
@@ -29,7 +30,7 @@ impl Cache {
         limit: u16,
         order: CommentOrder,
         fetch: impl FnOnce() -> F,
-        recheck: impl FnOnce(u64) -> Check,
+        recheck: impl FnOnce(IssueId) -> Check,
     ) -> Result<TicketOpening, Error>
     where
         F: Future<Output = Result<TicketOpening, Error>>,
@@ -59,7 +60,7 @@ impl Cache {
             .await?;
         self.trim();
         if reused {
-            let comments = recheck(cached.detail.comments.issue).await?;
+            let comments = recheck(cached.detail.comments.issue.clone()).await?;
             Ok(TicketOpening {
                 detail: cached.detail.detail.clone(),
                 comments,

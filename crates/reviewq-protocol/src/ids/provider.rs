@@ -1,77 +1,134 @@
-//! Every ID a provider issues, once.
-
-use std::fmt::{self, Display, Formatter};
-use std::str::FromStr;
-
-use serde::{Deserialize, Deserializer, Serialize, de};
+//! Every ID a provider issues, once: text that only its provider makes and reads, ordered
+//! shorter first and then byte by byte, and hashed into a stored digest the way a number was.
 
 use super::InvalidId;
-use super::numbers::positive_decimal_schema;
-use crate::number_id;
+use super::numbers::read_decimal;
 
-/// Most digits of a GitLab note ID: a positive 64-bit number has at most 19.
-const MAX_NOTE_ID_DIGITS: usize = 19;
+/// Longest provider ID, in bytes.
+const MAX_ID_BYTES: usize = 255;
+/// The byte a digest takes before an ID that is not such a number. No number's eight bytes
+/// start with it: 10^19 starts with `0x8A`.
+const TEXT_MARKER: u8 = 0xFF;
 
-number_id!(
-    /// A positive GitLab project identity.
-    ProjectId,
-    1,
-    "positive_decimal_schema"
-);
-number_id!(
-    /// A positive merge request IID within its GitLab project.
-    MergeRequestIid,
-    1,
-    "positive_decimal_schema"
-);
-number_id!(
-    /// A positive upstream numeric identity in a compact projection.
-    UpstreamIdDto,
-    1,
-    "positive_decimal_schema"
-);
+/// Makes a provider ID: a newtype over `Box<str>` of 1 to 255 bytes of `A-Z`, `a-z`, `0-9`, `-`,
+/// `.`, `_` and `~`, written on the wire as its text and refused while a body is decoded when
+/// it breaks that shape.
+macro_rules! provider_id {
+    ($(#[$doc:meta])* $name:ident) => {
+        $(#[$doc])*
+        #[derive(Clone, Debug, Eq, Hash, PartialEq, serde::Serialize, schemars::JsonSchema)]
+        #[serde(transparent)]
+        pub struct $name(#[schemars(schema_with = "provider_id_schema")] Box<str>);
 
-/// A GitLab note ID on the merge request: its decimal digits, without a leading zero,
-/// such as `123456`. Only its shape is checked.
-#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize, schemars::JsonSchema)]
-#[serde(transparent)]
-pub struct NoteId(#[schemars(schema_with = "note_id_schema")] Box<str>);
+        impl $name {
+            /// The ID this text spells, or `InvalidId` when it breaks the shape.
+            pub fn new(value: &str) -> Result<Self, InvalidId> {
+                if valid_id(value) {
+                    Ok(Self(value.into()))
+                } else {
+                    Err(InvalidId)
+                }
+            }
 
-impl NoteId {
-    /// The note ID this text spells, or `InvalidId`.
-    pub fn new(value: &str) -> Result<Self, InvalidId> {
-        if valid_note_id(value) {
-            Ok(Self(value.into()))
-        } else {
-            Err(InvalidId)
+            pub fn as_str(&self) -> &str {
+                &self.0
+            }
+
+            /// Hands `update` the bytes a stored digest takes for this ID (`hash_input`).
+            pub fn hash_input(&self, update: impl FnMut(&[u8])) {
+                hash_input(&self.0, update);
+            }
         }
-    }
 
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
+        impl Ord for $name {
+            /// The shorter text first, then byte by byte: numeric order for decimal IDs without
+            /// a leading zero.
+            fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+                self.0
+                    .len()
+                    .cmp(&other.0.len())
+                    .then_with(|| self.0.as_bytes().cmp(other.0.as_bytes()))
+            }
+        }
+
+        impl PartialOrd for $name {
+            fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+                Some(self.cmp(other))
+            }
+        }
+
+        impl std::fmt::Display for $name {
+            fn fmt(&self, output: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                output.write_str(self.as_str())
+            }
+        }
+
+        impl std::str::FromStr for $name {
+            type Err = InvalidId;
+
+            fn from_str(value: &str) -> Result<Self, Self::Err> {
+                Self::new(value)
+            }
+        }
+
+        impl<'de> serde::Deserialize<'de> for $name {
+            fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+                let value = <Box<str> as serde::Deserialize>::deserialize(deserializer)?;
+                Self::new(&value)
+                    .map_err(|_| serde::de::Error::custom(concat!("invalid ", stringify!($name))))
+            }
+        }
+    };
 }
 
-impl Display for NoteId {
-    fn fmt(&self, output: &mut Formatter<'_>) -> fmt::Result {
-        output.write_str(self.as_str())
-    }
-}
-
-impl FromStr for NoteId {
-    type Err = InvalidId;
-
-    fn from_str(value: &str) -> Result<Self, Self::Err> {
-        Self::new(value)
-    }
-}
-
-impl<'de> Deserialize<'de> for NoteId {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let value = Box::<str>::deserialize(deserializer)?;
-        Self::new(&value).map_err(|_| de::Error::custom("invalid NoteId"))
-    }
-}
+provider_id!(
+    /// A positive GitLab project identity.
+    ProjectId
+);
+provider_id!(
+    /// A positive merge request IID within its GitLab project.
+    MergeRequestIid
+);
+provider_id!(
+    /// A merge request's own ID across its Git host.
+    MergeRequestId
+);
+provider_id!(
+    /// A user of the Git host.
+    UserId
+);
+provider_id!(
+    /// A note ID on a merge request.
+    NoteId
+);
+provider_id!(
+    /// An approval rule of a merge request.
+    ApprovalRuleId
+);
+provider_id!(
+    /// A board of the issue tracker.
+    BoardId
+);
+provider_id!(
+    /// A sprint of an issue tracker board.
+    SprintId
+);
+provider_id!(
+    /// A status of the issue tracker.
+    StatusId
+);
+provider_id!(
+    /// A saved filter of the issue tracker.
+    FilterId
+);
+provider_id!(
+    /// An issue's own ID in the issue tracker.
+    IssueId
+);
+provider_id!(
+    /// A comment on an issue of the issue tracker.
+    CommentId
+);
 
 /// How an agent types a note ID of a Git host, which the agent's tools check. Patterns have no
 /// anchors.
@@ -89,17 +146,29 @@ pub struct IdForm {
     pub description: &'static str,
 }
 
-/// One to `MAX_NOTE_ID_DIGITS` ASCII digits without a leading zero, the note IDs the Git
-/// host's `IdForm::pattern` accepts.
-pub(crate) fn valid_note_id(value: &str) -> bool {
-    (1..=MAX_NOTE_ID_DIGITS).contains(&value.len())
-        && !value.starts_with('0')
-        && value.bytes().all(|byte| byte.is_ascii_digit())
+/// 1 to `MAX_ID_BYTES` bytes of `A-Z`, `a-z`, `0-9`, `-`, `.`, `_` and `~`: RFC 3986's
+/// unreserved characters, so an ID needs no escaping in a query value.
+fn valid_id(value: &str) -> bool {
+    (1..=MAX_ID_BYTES).contains(&value.len())
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~'))
 }
 
-fn note_id_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
-    schemars::json_schema!({
-        "type": "string",
-        "pattern": "^[1-9][0-9]{0,18}$",
-    })
+/// A decimal of 1 to 19 digits with no leading zero is the number's eight big-endian bytes, as
+/// a digest took a number's ID before IDs were text. Any other text is `TEXT_MARKER`, its length
+/// in eight big-endian bytes, then its bytes.
+fn hash_input(value: &str, mut update: impl FnMut(&[u8])) {
+    match read_decimal(value) {
+        Some(number) => update(&number.to_be_bytes()),
+        None => {
+            update(&[TEXT_MARKER]);
+            update(&(value.len() as u64).to_be_bytes());
+            update(value.as_bytes());
+        }
+    }
+}
+
+fn provider_id_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    schemars::json_schema!({ "type": "string", "pattern": "^[A-Za-z0-9._~-]{1,255}$" })
 }

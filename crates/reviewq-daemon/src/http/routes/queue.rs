@@ -2,6 +2,7 @@
 //! and tickets, and the review and run pages.
 
 use std::collections::BTreeSet;
+use std::str::FromStr;
 use std::sync::Arc;
 
 use axum::Json;
@@ -12,11 +13,15 @@ use reviewq_core::Core;
 use reviewq_core::Error;
 use reviewq_core::decisions::{project, project_attention};
 use reviewq_core::events::Snapshot;
+use reviewq_core::providers::git_hosting::provider::GitHostingIdKind;
+use reviewq_core::providers::ids::ProviderIds;
+use reviewq_core::providers::issue_trackers::provider::IssueTrackerIdKind;
 use reviewq_core::queue::{
     ArchiveFilter, Context, MAX_QUEUE_PAGE, QueueFilter, QueueOrder, QueueOwnership, QueuePhase,
     RunCardsFilter, RunPosition, SprintFilter, SprintPair, TicketQuery, TicketReply,
     project_review, provider,
 };
+use reviewq_core::settings::provider_ids;
 use reviewq_core::settings::workspace::{MAX_CONFIGURED_BOARDS, MAX_CONFIGURED_REPOSITORIES};
 use reviewq_protocol::api::queue::{
     self as dto, ReviewOverview, ReviewOverviewResponse, ReviewSelection, ReviewSelectionResponse,
@@ -323,7 +328,8 @@ pub(crate) async fn archive(
     BrowserRead(actor): BrowserRead,
     OriginalUri(uri): OriginalUri,
 ) -> Result<Json<dto::archive::ArchivePageResponse>, ApiError> {
-    let (query, limit, cursor) = parse_archive_query(uri.query().unwrap_or_default())?;
+    let (query, limit, cursor) =
+        parse_archive_query(provider_ids(&entry.core)?, uri.query().unwrap_or_default())?;
     Ok(Json(
         entry
             .core
@@ -333,7 +339,10 @@ pub(crate) async fn archive(
     ))
 }
 
-fn parse_archive_query(raw: &str) -> Result<(ArchiveFilter, u16, Option<String>), Error> {
+fn parse_archive_query(
+    ids: ProviderIds<'_>,
+    raw: &str,
+) -> Result<(ArchiveFilter, u16, Option<String>), Error> {
     if raw.len() > 8192 {
         return Err(Error::InvalidRequest);
     }
@@ -358,7 +367,7 @@ fn parse_archive_query(raw: &str) -> Result<(ArchiveFilter, u16, Option<String>)
             "untilExclusive" => {
                 query.until = Some(parse_archive_bound(&value).ok_or(Error::InvalidRequest)?)
             }
-            "sprintPair" if query.pairs.len() < 32 => query.pairs.push(pair(&value)?),
+            "sprintPair" if query.pairs.len() < 32 => query.pairs.push(pair(ids, &value)?),
             "limit" => limit = value.parse().map_err(|_| Error::InvalidRequest)?,
             "cursor" => cursor = Some(value.to_string()),
             _ => return Err(Error::InvalidRequest),
@@ -390,7 +399,8 @@ pub(crate) async fn queue(
     BrowserRead(actor): BrowserRead,
     OriginalUri(uri): OriginalUri,
 ) -> Result<Json<dto::QueuePageResponse>, ApiError> {
-    let (query, limit, cursor) = parse_queue_query(uri.query().unwrap_or_default())?;
+    let (query, limit, cursor) =
+        parse_queue_query(provider_ids(&entry.core)?, uri.query().unwrap_or_default())?;
     Ok(Json(
         entry
             .core
@@ -400,7 +410,10 @@ pub(crate) async fn queue(
     ))
 }
 
-fn parse_queue_query(raw: &str) -> Result<(QueueFilter, u16, Option<String>), Error> {
+fn parse_queue_query(
+    ids: ProviderIds<'_>,
+    raw: &str,
+) -> Result<(QueueFilter, u16, Option<String>), Error> {
     // Permit every configured ID, the encoded search and a full-length page cursor together.
     if raw.len() > 24 * 1024 {
         return Err(Error::InvalidRequest);
@@ -417,13 +430,13 @@ fn parse_queue_query(raw: &str) -> Result<(QueueFilter, u16, Option<String>), Er
             return Err(Error::InvalidRequest);
         }
         match field.as_ref() {
-            "boardId" if filter.boards.len() < MAX_CONFIGURED_BOARDS => {
-                filter.boards.push(number(value)?)
-            }
-            "projectId" if filter.projects.len() < MAX_CONFIGURED_REPOSITORIES => {
-                filter.projects.push(number(value)?)
-            }
-            "sprintPair" if filter.pairs.len() < 32 => filter.pairs.push(pair(value)?),
+            "boardId" if filter.boards.len() < MAX_CONFIGURED_BOARDS => filter
+                .boards
+                .push(tracker_id(ids, IssueTrackerIdKind::Board, value)?),
+            "projectId" if filter.projects.len() < MAX_CONFIGURED_REPOSITORIES => filter
+                .projects
+                .push(hosting_id(ids, GitHostingIdKind::Project, value)?),
+            "sprintPair" if filter.pairs.len() < 32 => filter.pairs.push(pair(ids, value)?),
             "scope" if value == "none" => filter.empty_scope = true,
             "sprint" => {
                 filter.sprint = match value {
@@ -462,7 +475,7 @@ fn parse_queue_query(raw: &str) -> Result<(QueueFilter, u16, Option<String>), Er
                     _ => return Err(Error::InvalidRequest),
                 }
             }
-            "authorId" => filter.author = Some(number(value)?),
+            "authorId" => filter.author = Some(hosting_id(ids, GitHostingIdKind::User, value)?),
             "hideReviewed" => {
                 filter.hide_reviewed = value.parse().map_err(|_| Error::InvalidRequest)?
             }
@@ -492,20 +505,34 @@ fn parse_queue_query(raw: &str) -> Result<(QueueFilter, u16, Option<String>), Er
     Ok((filter, limit, cursor))
 }
 
-fn pair(value: &str) -> Result<SprintPair, Error> {
+fn pair(ids: ProviderIds<'_>, value: &str) -> Result<SprintPair, Error> {
     let (board, sprint) = value.split_once(':').ok_or(Error::InvalidRequest)?;
     Ok(SprintPair {
-        board: number(board)?,
-        sprint: number(sprint)?,
+        board: tracker_id(ids, IssueTrackerIdKind::Board, board)?,
+        sprint: tracker_id(ids, IssueTrackerIdKind::Sprint, sprint)?,
     })
 }
 
-fn number(value: &str) -> Result<u64, Error> {
-    let number = value.parse::<u64>().map_err(|_| Error::InvalidRequest)?;
-    if !(1..=i64::MAX as u64).contains(&number) || value != number.to_string() {
-        return Err(Error::InvalidRequest);
-    }
-    Ok(number)
+/// `value` as an issue tracker ID of `kind`; `InvalidRequest` unless the tracker writes it
+/// exactly so.
+fn tracker_id<T: FromStr>(
+    ids: ProviderIds<'_>,
+    kind: IssueTrackerIdKind,
+    value: &str,
+) -> Result<T, Error> {
+    ids.exact_tracker(kind, value)?;
+    value.parse().map_err(|_| Error::InvalidRequest)
+}
+
+/// `value` as a Git hosting ID of `kind`; `InvalidRequest` unless the host writes it exactly
+/// so.
+fn hosting_id<T: FromStr>(
+    ids: ProviderIds<'_>,
+    kind: GitHostingIdKind,
+    value: &str,
+) -> Result<T, Error> {
+    ids.exact_hosting(kind, value)?;
+    value.parse().map_err(|_| Error::InvalidRequest)
 }
 
 pub(crate) async fn load_sprints(
@@ -524,3 +551,6 @@ fn encode_page(core: &Core, position: PagePosition) -> Result<PageCursor, Error>
 fn decode_page(core: &Core, value: &str) -> Result<PagePosition, Error> {
     core.decode_cursor(b"reviewq-page-v1", value)
 }
+
+#[cfg(test)]
+mod tests;

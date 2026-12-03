@@ -8,7 +8,7 @@ use std::time::Instant;
 use reviewq_protocol::api::changes::{self as dto, DiscussionResolution};
 use reviewq_protocol::ids::ReviewId;
 use reviewq_protocol::ids::numbers::{EventCursor, SafeCount};
-use reviewq_protocol::ids::provider::UpstreamIdDto;
+use reviewq_protocol::ids::provider::{MergeRequestId, NoteId, UserId};
 use reviewq_protocol::reply::{Page, Success};
 use reviewq_protocol::timestamp::Timestamp;
 use reviewq_protocol::tools::deadlines::LONG;
@@ -292,14 +292,14 @@ impl State {
             return Err(Error::InvalidRequest);
         }
         let (current, revision) = self.discussion_context(&source, &scope.revision).await?;
-        let mr_id = revision.upstream_id;
+        let mr_id = revision.upstream_id.clone();
         // One deadline for both waits for a place, so together they wait at most `LONG`.
         // It starts after the Git host call above, and nothing between the two waits awaits
         // the Git host, so it bounds only waiting.
         let deadline = tokio::time::Instant::now() + LONG;
         let (_place, observation) = self
             .discussions
-            .observe(&source, mr_id, &scope, deadline)
+            .observe(&source, mr_id.as_ref(), &scope, deadline)
             .await?;
         let (_page_place, slot) = observation.page(page, limit, deadline).await?;
         let cached = slot
@@ -321,7 +321,7 @@ impl State {
                         items.push(item);
                     }
                 }
-                self.confirm_discussion_context(&source, &current.id, mr_id)
+                self.confirm_discussion_context(&source, &current.id, mr_id.as_ref())
                     .await?;
                 let weight = items
                     .iter()
@@ -375,10 +375,10 @@ impl State {
         &self,
         source: &MrIdentity,
         revision: &str,
-        expected_id: Option<u64>,
+        expected_id: Option<&MergeRequestId>,
     ) -> Result<(), Error> {
         let (_, facts) = self.discussion_context(source, revision).await?;
-        if facts.upstream_id != expected_id {
+        if facts.upstream_id.as_ref() != expected_id {
             return Err(Error::StaleRevision);
         }
         Ok(())
@@ -492,15 +492,19 @@ pub(super) fn discussion(
 ) -> Result<dto::PatchDiscussion, Error> {
     let context = &source.context;
     let web_url = match discussion.notes.first() {
-        Some(first) => note_link(provider, &source.value, first.id)?,
+        Some(first) => note_link(provider, &source.value, &first.id)?,
         None => mr_web_url.to_string(),
     };
-    let ours = |id: Option<u64>| {
+    let ours = |id: Option<&UserId>| {
         id.is_some_and(|id| {
-            context.gitlab_account == Some(id) || context.scope.additional_reviewers.contains(&id)
+            context.gitlab_account.as_ref() == Some(id)
+                || context.scope.additional_reviewers.contains(id)
         })
     };
-    let our_participation = discussion.notes.iter().any(|note| ours(note.author_id));
+    let our_participation = discussion
+        .notes
+        .iter()
+        .any(|note| ours(note.author_id.as_ref()));
     let resolution = DiscussionResolution::from_notes(
         discussion
             .notes
@@ -514,21 +518,17 @@ pub(super) fn discussion(
         .map(|row| {
             Ok(dto::PatchDiscussionNote {
                 note_id: row.id.to_string(),
-                web_url: note_link(provider, &source.value, row.id)?,
+                web_url: note_link(provider, &source.value, &row.id)?,
                 author: row.author.clone(),
-                author_id: row
-                    .author_id
-                    .and_then(|id| UpstreamIdDto::try_from(id).ok()),
-                ours: ours(row.author_id),
+                author_id: row.author_id.clone(),
+                ours: ours(row.author_id.as_ref()),
                 body: row.body.clone(),
                 created_at: row
                     .created_at_ms
                     .and_then(Timestamp::from_unix_milliseconds),
                 resolvable: row.resolvable,
                 resolved: row.resolved,
-                resolved_by: row
-                    .resolved_by
-                    .and_then(|id| UpstreamIdDto::try_from(id).ok()),
+                resolved_by: row.resolved_by.clone(),
             })
         })
         .collect::<Result<_, Error>>()?;
@@ -547,14 +547,14 @@ pub(super) fn discussion(
 fn note_link(
     provider: &dyn GitHostingProvider,
     review: &ReviewSource,
-    note: u64,
+    note: &NoteId,
 ) -> Result<String, Error> {
     provider.link(
         review.identity.origin(),
         LinkTarget::Note {
             path: &review.project_path,
             iid: review.identity.iid(),
-            note: &note.to_string(),
+            note: note.as_str(),
         },
     )
 }

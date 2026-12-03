@@ -9,6 +9,7 @@ use reviewq_protocol::api::followups::{self as dto, MonitorState};
 use reviewq_protocol::api::queue::MergeRequestState;
 use reviewq_protocol::events::ResourceKey;
 use reviewq_protocol::ids::numbers::Revision;
+use reviewq_protocol::ids::provider::NoteId;
 use reviewq_protocol::ids::{NotificationId, ResourceId, ReviewId, RunId, SubmissionId};
 use reviewq_store::WriteTransaction;
 use reviewq_utils::clock::unix_millis;
@@ -28,7 +29,8 @@ use crate::Error;
 use crate::actor::{Actor, ActorScope};
 use crate::events::{Snapshot, snapshot};
 use crate::notifications::{collect, publish};
-use crate::providers::git_hosting::provider::{ReviewListing, WorkflowSnapshot};
+use crate::providers::git_hosting::provider::{GitHostingIdKind, ReviewListing, WorkflowSnapshot};
+use crate::providers::ids::ProviderIds;
 use crate::queue;
 use crate::receipts::{record_receipt, verify_replay};
 use crate::rows::{parse, stored, text};
@@ -51,7 +53,7 @@ const MAX_FINDING_ID_BYTES: usize = 64;
 #[derive(Clone)]
 pub struct Selection {
     pub discussion_id: String,
-    pub original_note_ids: Vec<u64>,
+    pub original_note_ids: Vec<NoteId>,
     pub finding_ids: Vec<String>,
 }
 
@@ -197,6 +199,7 @@ impl Followups<'_> {
         actor: Actor,
         input: MonitorRequest,
     ) -> Result<Snapshot<MonitorReceipt>, Error> {
+        validate(settings::provider_ids(self.core)?, &input.command)?;
         let source = self.core.settings().connections().await?.reader;
         let source = source
             .as_ref()
@@ -210,7 +213,6 @@ impl Followups<'_> {
         actor: Actor,
         input: MonitorRequest,
     ) -> Result<Snapshot<MonitorReceipt>, Error> {
-        validate(&input.command)?;
         if let Some(previous) = self
             .monitor_replay(actor.clone(), MonitorReplay::Resolved(input.clone()))
             .await?
@@ -250,11 +252,7 @@ impl Followups<'_> {
 pub fn selection(thread: dto::Selection) -> Selection {
     Selection {
         discussion_id: thread.discussion_id.as_str().to_owned(),
-        original_note_ids: thread
-            .original_note_ids
-            .into_iter()
-            .map(|id| id.get())
-            .collect(),
+        original_note_ids: thread.original_note_ids,
         finding_ids: thread
             .finding_ids
             .into_iter()
@@ -277,7 +275,9 @@ pub fn project_receipt(saved: MonitorReceipt) -> Result<dto::MonitorReceipt, Err
     })
 }
 
-fn validate(command: &MonitorCommand) -> Result<(), Error> {
+/// A command's own bounds, with each original note ID exactly as the Git hosting provider
+/// writes it.
+fn validate(ids: ProviderIds<'_>, command: &MonitorCommand) -> Result<(), Error> {
     let MonitorCommand::Configure {
         state, selections, ..
     } = command
@@ -286,6 +286,12 @@ fn validate(command: &MonitorCommand) -> Result<(), Error> {
     };
     if *state == MonitorState::Archived {
         return Err(Error::InvalidRequest);
+    }
+    for id in selections
+        .iter()
+        .flat_map(|selection| &selection.original_note_ids)
+    {
+        ids.exact_hosting(GitHostingIdKind::Note, id.as_str())?;
     }
     validate_selections(selections)
 }
@@ -312,7 +318,7 @@ fn validate_selections(selections: &[Selection]) -> Result<(), Error> {
             return Err(Error::InvalidRequest);
         }
         for id in &selection.original_note_ids {
-            if *id == 0 || !notes.insert(id) || notes.len() > usize::from(MAX_SELECTED_NOTES) {
+            if !notes.insert(id) || notes.len() > usize::from(MAX_SELECTED_NOTES) {
                 return Err(Error::InvalidRequest);
             }
         }
@@ -439,7 +445,7 @@ fn replay(
     }))
 }
 
-fn monitor_digest(input: &MonitorRequest) -> [u8; 32] {
+pub(super) fn monitor_digest(input: &MonitorRequest) -> [u8; 32] {
     if let Some(original) = &input.original {
         return original.digest;
     }
@@ -466,7 +472,7 @@ fn monitor_digest(input: &MonitorRequest) -> [u8; 32] {
                 update_framed(&mut digest, selection.discussion_id.as_bytes());
                 digest.update((selection.original_note_ids.len() as u64).to_be_bytes());
                 for id in &selection.original_note_ids {
-                    digest.update(id.to_be_bytes());
+                    id.hash_input(|bytes| digest.update(bytes));
                 }
                 digest.update((selection.finding_ids.len() as u64).to_be_bytes());
                 for finding in &selection.finding_ids {
@@ -586,7 +592,7 @@ fn monitor(
             let pause = matches!(input.command, MonitorCommand::Pause);
             if !pause {
                 let observation = validated_observation(db, &input.review, observation)?;
-                let reviewers = monitored_reviewers(db, observation.authenticated_actor)?;
+                let reviewers = monitored_reviewers(db, &observation.authenticated_actor)?;
                 if observation.reviewer_approval(&reviewers) != Some(false)
                     || previous.reviewer_id.as_deref()
                         != Some(observation.authenticated_actor.to_string().as_str())
@@ -617,7 +623,7 @@ fn monitor(
         MonitorCommand::ReviewNow => {
             let previous = previous.ok_or(Error::NotFound)?;
             let live = validated_observation(db, &input.review, observation)?;
-            let reviewers = monitored_reviewers(db, live.authenticated_actor)?;
+            let reviewers = monitored_reviewers(db, &live.authenticated_actor)?;
             if !accepts(previous.state, &input.command)
                 || !previous.verified
                 || live.reviewer_approval(&reviewers) != Some(false)
@@ -696,7 +702,7 @@ fn configure_monitor(
         return Err(Error::NotFound);
     }
     let observation = validated_observation(db, review, observation)?;
-    let reviewers = monitored_reviewers(db, observation.authenticated_actor)?;
+    let reviewers = monitored_reviewers(db, &observation.authenticated_actor)?;
     if observation.reviewer_approval(&reviewers) != Some(false) && state == MonitorState::Enabled {
         return Err(Error::Conflict);
     }

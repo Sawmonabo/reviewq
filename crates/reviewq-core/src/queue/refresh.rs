@@ -21,7 +21,7 @@ use crate::providers::git_hosting::reviews::{ConfiguredProject, ReviewSource};
 use crate::providers::issue_trackers::provider::ScopedSprint;
 use crate::queue::Queue;
 use crate::queue::reviews::row_identity;
-use crate::rows::parse;
+use crate::rows::{parse, parsed};
 use crate::settings::{self, ActiveConnections};
 use crate::{Core, Error};
 
@@ -342,20 +342,14 @@ impl Queue<'_> {
                 }
                 let mut query = db.prepare_cached(
                     "SELECT board_id,sprint_id,label FROM loaded_sprints
-                         ORDER BY board_id,sprint_id",
+                         ORDER BY length(board_id),board_id,length(sprint_id),sprint_id",
                 )?;
                 let mut rows = query.query([])?;
                 let mut sprints = Vec::new();
                 while let Some(row) = rows.next()? {
                     sprints.push(ScopedSprint {
-                        board: row
-                            .get::<_, i64>(0)?
-                            .try_into()
-                            .map_err(|_| Error::Internal)?,
-                        id: row
-                            .get::<_, i64>(1)?
-                            .try_into()
-                            .map_err(|_| Error::Internal)?,
+                        board: parsed(row, 0)?,
+                        id: parsed(row, 1)?,
                         label: row.get(2)?,
                         active: false,
                     });

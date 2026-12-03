@@ -9,6 +9,7 @@ use reviewq_protocol::api::actions::{
 };
 use reviewq_protocol::api::queue::MergeRequestState;
 use reviewq_protocol::ids::numbers::Revision;
+use reviewq_protocol::ids::provider::NoteId;
 use reviewq_protocol::ids::{GitSha, ReportHash, SessionKey, TranscriptItemId, TurnId};
 use reviewq_store::WriteTransaction;
 use reviewq_utils::clock::unix_millis;
@@ -296,7 +297,6 @@ fn declare_action(
     let request = call.request_entry_id.as_ref().ok_or(Error::Conflict)?;
     if settings != settings::revision(db)?
         || observed.review.identity != identity
-        || observed.authenticated_actor == 0
         || observed.review.head_sha != input.reviewed_sha
         || observed.review.state != MergeRequestState::Open
         || !at_open_head(db, &call.lead, input.reviewed_sha.as_str())?
@@ -379,8 +379,8 @@ fn declare_action(
             )
             .optional()?
             .filter(|(note, _)| {
-                note.parse::<u64>().ok().is_some_and(|id| {
-                    confirms_prior_target(&observed, target, id, &input.reviewed_sha)
+                note.parse::<NoteId>().ok().is_some_and(|id| {
+                    confirms_prior_target(&observed, target, &id, &input.reviewed_sha)
                 })
             });
         let (note, time) = known.map_or((None, None), |(id, time)| (Some(id), time));

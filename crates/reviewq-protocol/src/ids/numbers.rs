@@ -221,10 +221,6 @@ pub(crate) fn counter_schema(_: &mut schemars::SchemaGenerator) -> schemars::Sch
     decimal_schema(true)
 }
 
-pub(crate) fn positive_decimal_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
-    decimal_schema(false)
-}
-
 fn decimal_schema(include_zero: bool) -> schemars::Schema {
     // Shorter positive decimals fit. For equal length, each choice first
     // differs from the signed SQLite limit at one digit.

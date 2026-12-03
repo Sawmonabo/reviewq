@@ -178,7 +178,7 @@ fn publish_is_conditional() {
         // discussion resolves to.
         let cover = &selected.snapshot.cover;
         let jira = Some("https://example.atlassian.net");
-        let links = ReportLinks::new("https://git.example", "billing/api", cover.iid, jira);
+        let links = ReportLinks::new("https://git.example", "billing/api", &cover.iid, jira);
         assert_eq!(cover.links, links.unwrap());
         assert_eq!(
             (cover.tickets.as_slice(), cover.thread_notes.get("D1")),

@@ -231,7 +231,7 @@ fn record_discovery(
             return Err(Error::StaleRevision);
         }
         queue::check_observation(db, target.observed_before, &value.review)?;
-        let reviewers = monitored_reviewers(db, value.authenticated_actor)?;
+        let reviewers = monitored_reviewers(db, &value.authenticated_actor)?;
         let approval = value
             .approved_reviewers
             .map(|actors| actors.into_iter().any(|actor| reviewers.contains(&actor)));
@@ -299,7 +299,7 @@ fn record(
     if local_updated > observation.review.updated_at_ms {
         return Err(Error::StaleRevision);
     }
-    let reviewers = monitored_reviewers(db, observation.authenticated_actor)?;
+    let reviewers = monitored_reviewers(db, &observation.authenticated_actor)?;
     let owned = db.query_row(
         "SELECT EXISTS(SELECT 1 FROM retained_reviews WHERE review_id=?1)
                 OR EXISTS(SELECT 1 FROM followup_monitors WHERE review_id=?1)",

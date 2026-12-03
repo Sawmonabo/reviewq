@@ -124,9 +124,9 @@ impl ProjectHistoryStore for Store {
             }
             for row in page.rows {
                 if row.closed && row.keys.contains(&key()) {
-                    stored.1.insert(row.iid.get(), row.updated_at_ms);
+                    stored.1.insert(iid_number(&row.iid), row.updated_at_ms);
                 } else {
-                    stored.1.remove(&row.iid.get());
+                    stored.1.remove(&iid_number(&row.iid));
                 }
             }
         }
@@ -251,7 +251,7 @@ impl ReviewListing for GitLab {
             .iter()
             .filter_map(|candidate| {
                 held.iter()
-                    .find(|held| held.iid == candidate.iid.get() && held.names_key())
+                    .find(|held| held.iid == iid_number(&candidate.iid) && held.names_key())
             })
             .map(|held| MatchedReview {
                 review: held.review(),
@@ -311,7 +311,7 @@ impl ReviewListing for GitLab {
 fn project() -> ConfiguredProject {
     ConfiguredProject {
         origin: GitHostingOrigin::from_canonical("https://gitlab.example.com").expect("an origin"),
-        project_id: ProjectId::try_from(11_u64).expect("a project ID"),
+        project_id: ProjectId::new("11").expect("a project ID"),
     }
 }
 
@@ -320,12 +320,16 @@ fn key() -> TicketKey {
 }
 
 fn iid(number: u64) -> MergeRequestIid {
-    MergeRequestIid::try_from(number).expect("an IID")
+    MergeRequestIid::new(&number.to_string()).expect("an IID")
+}
+
+fn iid_number(iid: &MergeRequestIid) -> u64 {
+    iid.as_str().parse().expect("a decimal IID")
 }
 
 fn found(resolution: ReviewResolution) -> u64 {
     match resolution {
-        ReviewResolution::Found(review) => review.identity.iid().get(),
+        ReviewResolution::Found(review) => iid_number(review.identity.iid()),
         ReviewResolution::Ambiguous(urls) => panic!("ambiguous: {urls:?}"),
     }
 }

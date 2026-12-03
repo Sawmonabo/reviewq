@@ -49,7 +49,7 @@ impl GitLab {
             .map_err(|_| Error::InvalidRequest)?;
         let path = path.trim_start_matches('/');
         let path = path.strip_suffix(".git").unwrap_or(path);
-        let expected = self.project(project.project_id).await?;
+        let expected = self.project(&project.project_id).await?;
         if path != expected.path_with_namespace {
             return Err(Error::NotFound);
         }

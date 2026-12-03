@@ -5,6 +5,7 @@ use std::io::Read;
 
 use reviewq_protocol::api::changes::PatchAvailability;
 use reviewq_protocol::ids::GitSha;
+use reviewq_protocol::ids::provider::MergeRequestId;
 
 use crate::Result;
 use crate::changes::{PatchPath, PatchRevision};
@@ -17,7 +18,7 @@ pub struct DiffRevision {
     pub changes_count: Option<u32>,
     /// The merge request row's own ID across the host, which the discussion observation keys
     /// on.
-    pub upstream_id: Option<u64>,
+    pub upstream_id: Option<MergeRequestId>,
 }
 
 /// The three SHAs of the merge request's diff, and its own head.

@@ -11,7 +11,7 @@ use reviewq_core::settings::workspace::WorkspaceDraft;
 use reviewq_protocol::api::settings::BoardType;
 use serde_json::Value;
 
-use super::client::{Jira, METADATA_LIMIT, valid_id};
+use super::client::{Jira, METADATA_LIMIT, jira_id, number, valid_id};
 use super::keys::valid_project;
 
 pub(super) const PAGE_LIMIT: usize = 100;
@@ -142,13 +142,17 @@ impl Jira {
             }
             CatalogKind::Board(board) if query.offset == 0 && searchable.is_none() => {
                 Ok(CatalogPage {
-                    items: vec![self.board_metadata(board).await?.into_item()],
+                    items: vec![
+                        self.board_metadata(number(board.as_str())?)
+                            .await?
+                            .into_item(),
+                    ],
                     next: None,
                 })
             }
             CatalogKind::Sprints(board) => {
                 self.sprint_catalog(
-                    board,
+                    number(board.as_str())?,
                     &query.states,
                     searchable.is_some(),
                     params,
@@ -171,7 +175,9 @@ impl Jira {
         let mut global_statuses = None;
         let mut boards = Vec::with_capacity(draft.boards.len());
         for board in &draft.boards {
-            let metadata = self.board_metadata(board.board_id).await?;
+            let metadata = self
+                .board_metadata(number(board.board_id.as_str())?)
+                .await?;
             let allowed = if metadata.statuses.is_empty() && !board.statuses.is_empty() {
                 if global_statuses.is_none() {
                     global_statuses = Some(self.status_ids().await?);
@@ -183,12 +189,12 @@ impl Jira {
             if board
                 .statuses
                 .iter()
-                .any(|status| !allowed.contains(status))
+                .any(|status| !number(status.as_str()).is_ok_and(|id| allowed.contains(&id)))
             {
                 return Err(Error::InvalidRequest);
             }
-            if let Some(filter) = board.filter {
-                self.verify_filter(filter).await?;
+            if let Some(filter) = &board.filter {
+                self.verify_filter(number(filter.as_str())?).await?;
             }
             let mut selection = board.clone();
             if selection.estimate_field.is_none() {
@@ -478,7 +484,7 @@ fn item(value: &Value, board: Option<u64>) -> Result<CatalogItem, Error> {
             .as_str()
             .filter(|key| valid_project(key))
             .map(str::to_owned),
-        board_id: board,
+        board_id: board.map(jira_id).transpose()?,
         state,
         board_type: None,
         status_ids: Vec::new(),

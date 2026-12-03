@@ -4,12 +4,12 @@
  */
 
 /**
- * A positive upstream numeric identity in a compact projection.
+ * A user of the Git host.
  *
  * This interface was referenced by `ApiSchema`'s JSON-Schema
- * via the `definition` "UpstreamIdDto".
+ * via the `definition` "UserId".
  */
-export type UpstreamIdDto = string;
+export type UserId = string;
 /**
  * A nonnegative, exactly representable JSON count or byte offset.
  *
@@ -39,6 +39,13 @@ export type GitSha = string;
  */
 export type EventCursor = string;
 /**
+ * A board of the issue tracker.
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "BoardId".
+ */
+export type BoardId = string;
+/**
  * The verified session key within a run.
  *
  * This interface was referenced by `ApiSchema`'s JSON-Schema
@@ -66,6 +73,13 @@ export type MergeRequestIid = string;
  * via the `definition` "ProjectId".
  */
 export type ProjectId = string;
+/**
+ * A sprint of an issue tracker board.
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "SprintId".
+ */
+export type SprintId = string;
 /**
  * A Jira issue key.
  *
@@ -136,6 +150,13 @@ export type ReportHash = string;
  * via the `definition` "EventReplayCursor".
  */
 export type EventReplayCursor = string;
+/**
+ * A note ID on a merge request.
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "NoteId".
+ */
+export type NoteId = string;
 /**
  * An opaque continuation for one bounded history source.
  *

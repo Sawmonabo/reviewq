@@ -12,7 +12,7 @@ use reviewq_core::providers::safe_label;
 use reviewq_protocol::ids::provider::ProjectId;
 use url::Url;
 
-use super::client::{GitLab, METADATA_LIMIT, Project, next_page};
+use super::client::{GitLab, METADATA_LIMIT, Project, gitlab_id, next_page};
 use super::lookup::valid_path;
 use super::remote::{SSH_SCHEME, SSH_USER};
 
@@ -25,7 +25,7 @@ enum ProjectLookup<'a> {
 }
 
 impl GitLab {
-    pub(super) async fn verify_project(&self, id: ProjectId) -> Result<String, Error> {
+    pub(super) async fn verify_project(&self, id: &ProjectId) -> Result<String, Error> {
         Ok(self.project(id).await?.path_with_namespace)
     }
 
@@ -88,8 +88,8 @@ impl GitLab {
         let items = projects
             .into_iter()
             .map(|project| {
-                let id = ProjectId::try_from(project.id).map_err(|_| Error::Unavailable)?;
-                if !ids.insert(id) {
+                let id = gitlab_id(project.id)?;
+                if !ids.insert(project.id) {
                     return Err(Error::Unavailable);
                 }
                 project_item(id, project.path_with_namespace)
@@ -164,7 +164,7 @@ impl GitLab {
         view: ProjectView,
     ) -> Result<CatalogPage, Error> {
         let result = match &target {
-            ProjectLookup::Id(Some(id)) => self.project(*id).await,
+            ProjectLookup::Id(Some(id)) => self.project(id).await,
             ProjectLookup::Id(None) => Err(Error::NotFound),
             ProjectLookup::Path { path, .. } => self.project_by_path(path).await,
         };
@@ -183,8 +183,8 @@ impl GitLab {
         {
             return Err(Error::Conflict);
         }
-        let id = ProjectId::try_from(project.id).map_err(|_| Error::Unavailable)?;
-        let mut item = project_item(id, project.path_with_namespace)?;
+        let id = project.id;
+        let mut item = project_item(gitlab_id(id)?, project.path_with_namespace)?;
         if view != ProjectView::All && !self.project_in_view(id, view).await? {
             item.outside_view = Some(true);
         }
@@ -194,7 +194,8 @@ impl GitLab {
         })
     }
 
-    async fn project_in_view(&self, id: ProjectId, view: ProjectView) -> Result<bool, Error> {
+    /// Whether the project with GitLab's numeric ID `id`, one GitLab keeps, is in `view`.
+    async fn project_in_view(&self, id: u64, view: ProjectView) -> Result<bool, Error> {
         let mut url = self.url("api/v4/projects")?;
         apply_view(&mut url, view);
         {
@@ -203,9 +204,9 @@ impl GitLab {
                 .append_pair("page", "1")
                 .append_pair("per_page", "1")
                 .append_pair("simple", "true")
-                .append_pair("id_after", &(id.get() - 1).to_string());
-            if id.get() < i64::MAX as u64 {
-                params.append_pair("id_before", &(id.get() + 1).to_string());
+                .append_pair("id_after", &(id - 1).to_string());
+            if id < i64::MAX as u64 {
+                params.append_pair("id_before", &(id + 1).to_string());
             }
         }
         let (headers, bytes) = self.get(url, METADATA_LIMIT).await?;
@@ -216,7 +217,7 @@ impl GitLab {
         }
         match projects.as_slice() {
             [] => Ok(false),
-            [project] if project.id == id.get() => Ok(true),
+            [project] if project.id == id => Ok(true),
             _ => Err(Error::Unavailable),
         }
     }
@@ -248,7 +249,7 @@ fn trim_git_suffix(path: &str) -> &str {
 
 fn numeric_lookup(value: &str) -> Option<ProjectLookup<'static>> {
     (!value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit()))
-        .then(|| ProjectLookup::Id(value.parse::<u64>().ok().and_then(|id| id.try_into().ok())))
+        .then(|| ProjectLookup::Id(value.parse::<u64>().ok().and_then(|id| gitlab_id(id).ok())))
 }
 
 fn catalog_project_path(path: &str) -> bool {
