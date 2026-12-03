@@ -7,10 +7,10 @@ use reviewq_core::providers::agents::provider::AgentInterrupts;
 use reviewq_core::sessions::identity::HostProvider;
 use reviewq_core::sessions::interrupt::{InterruptClaim, InterruptGuard, InterruptState};
 
-use super::ClaudeCli;
-use crate::claude::jobs::{Job, JobKind, claude_job};
+use super::Cli;
+use crate::providers::claude::jobs::{Job, JobKind, JobState, claude_job};
 
-impl AgentInterrupts for ClaudeCli {
+impl AgentInterrupts for Cli {
     fn interrupt(&self, guard: InterruptGuard) -> BoxFuture<'_, Result<InterruptState, Error>> {
         Box::pin(async move {
             use InterruptState::{Deferred, Interrupted, Rejected, Uncertain};
@@ -24,7 +24,7 @@ impl AgentInterrupts for ClaudeCli {
             if job.is_stopped() {
                 return Ok(Interrupted);
             }
-            if matches!(job.state.as_deref(), Some("done" | "failed")) {
+            if matches!(job.state, Some(JobState::Done | JobState::Failed)) {
                 return Ok(Rejected);
             }
             if job.pid.is_none() || !matches!(job.status.as_deref(), Some("busy" | "waiting")) {
@@ -68,11 +68,11 @@ impl AgentInterrupts for ClaudeCli {
     }
 }
 
-impl ClaudeCli {
+impl Cli {
     async fn managed_job(&self, claim: &InterruptClaim) -> Result<Option<Job>, Error> {
         let binding = claim.target.binding();
-        let native = binding.identity();
-        if native.provider() != HostProvider::Claude || native.profile() != &self.profile {
+        let identity = binding.identity();
+        if identity.provider() != HostProvider::Claude || identity.profile() != &self.home {
             return Err(Error::Forbidden);
         }
         let expected = claim.job.as_deref().ok_or(Error::InvalidRequest)?;
@@ -83,7 +83,7 @@ impl ClaudeCli {
             return Err(Error::Forbidden);
         }
         let cwd = binding.cwd().as_path();
-        let job = claude_job(self.command(cwd), cwd, native.native_id().as_str()).await?;
+        let job = claude_job(self.command(cwd), cwd, identity.native_id().as_str()).await?;
         if job.as_ref().is_some_and(|job| {
             !matches!(job.kind, JobKind::Background) || job.id.as_deref() != Some(expected)
         }) {
@@ -95,6 +95,6 @@ impl ClaudeCli {
 
 impl Job {
     fn is_stopped(&self) -> bool {
-        self.state.as_deref() == Some("stopped") && self.pid.is_none()
+        matches!(self.state, Some(JobState::Stopped)) && self.pid.is_none()
     }
 }

@@ -27,10 +27,7 @@ use reviewq_core::{Core, Options};
 use reviewq_git_hosting::GIT_HOSTING_PROVIDERS;
 use reviewq_issue_trackers::ISSUE_TRACKER_PROVIDERS;
 use reviewq_platform::{folders, process, wsl};
-use reviewq_providers::{
-    Claude, ClaudeCli, ClaudeSessions, ClaudeWorkflow, Codex, CodexSessions, Terminal,
-    TerminalProvider, Workflows,
-};
+use reviewq_providers::{Codex, CodexSessions, Terminal, TerminalProvider, Workflows};
 use reviewq_store::events::Subscription;
 use reviewq_transport::{
     BrowserDesktop, DrawingRenderer, ServiceEndpoint, ServiceIdentity, StartupState,
@@ -222,12 +219,14 @@ pub(crate) async fn serve(profile: PathBuf, options: Serve) -> Result<(), Failur
         .filter(|path| path.is_dir());
     let claude = claude_home
         .clone()
-        .map(Claude::new)
+        .map(claude::Claude::new)
         .transpose()?
         .map(Arc::new);
     let claude_workflow = claude.as_ref().map(|native| {
-        Arc::new(ClaudeWorkflow::new(native.clone(), store.clone()))
-            as Arc<dyn reviewq_core::sessions::readiness::NativeWorkflowProof>
+        Arc::new(claude::readiness::ClaudeWorkflow::new(
+            native.clone(),
+            store.clone(),
+        )) as Arc<dyn reviewq_core::sessions::readiness::NativeWorkflowProof>
     });
     let workflow = Arc::new(Workflows::new(codex.clone()).with_claude(claude_workflow));
     let sends_allowed = !options.validation && (host.is_some() || claude.is_some());
@@ -240,7 +239,7 @@ pub(crate) async fn serve(profile: PathBuf, options: Serve) -> Result<(), Failur
     let claude_cli = claude_executable
         .clone()
         .zip(claude_home.clone())
-        .map(|(executable, home)| ClaudeCli::new(executable, home, claude_home_is_explicit, None))
+        .map(|(executable, home)| claude::cli::Cli::new(executable, home, claude_home_is_explicit))
         .transpose()?
         .map(Arc::new);
     let skills = NativeSkills {
@@ -326,7 +325,7 @@ pub(crate) async fn serve(profile: PathBuf, options: Serve) -> Result<(), Failur
             launches_allowed: !options.validation,
             claude,
             claude_interrupt,
-            claude_sessions: Arc::new(ClaudeSessions),
+            claude_sessions: Arc::new(claude::provider::ClaudeSessions),
             codex_sessions: Arc::new(CodexSessions),
             terminal,
             browser_desktop: browser_desktop.clone(),

@@ -1,7 +1,7 @@
 [bans]
 deny = [
     # Only these crates may use SQLite: an agent runs its own step inside core's write.
-    { crate = "rusqlite", wrappers = ["reviewq-store", "reviewq-core", "reviewq-providers"] },
+    { crate = "rusqlite", wrappers = ["reviewq-store", "reviewq-core", "reviewq-providers", "reviewq-agents"] },
     # No crate goes around that rule through the C bindings.
     { crate = "libsqlite3-sys", wrappers = ["rusqlite"] },
     # Only the crate that serves MCP may use the MCP library.

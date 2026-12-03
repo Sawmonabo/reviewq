@@ -1,27 +1,255 @@
-//! The questions Claude Code asks through its `AskUserQuestion` tool, as its tool input
-//! writes them.
+//! The questions Claude Code asks through its `AskUserQuestion` tool: their input as the tool
+//! writes it, and the questions its plugin holds open until they are answered here or there.
 
 use std::collections::HashSet;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
-use reviewq_core::sessions::visible;
-use reviewq_core::sessions::{Question, QuestionOption};
+use futures_util::future::BoxFuture;
+use reviewq_core::Error;
+use reviewq_core::providers::agents::identity::AgentIdentity;
+use reviewq_core::providers::agents::provider::AgentQuestions;
+use reviewq_core::sessions::identity::HostProvider;
+use reviewq_core::sessions::{
+    ClaudeQuestionAnswers, HeldQuestion, Question, QuestionAccess, QuestionAnswer, QuestionForm,
+    QuestionOption, claude_answer_digest, request_id, visible,
+};
+use reviewq_core::transcripts::TranscriptSession;
+use reviewq_protocol::api::sessions::{QuestionMode, QuestionState};
+use reviewq_protocol::ids::{ReportHash, SubmissionId};
 use serde::Deserialize;
+use sha2::{Digest, Sha256};
+use tokio::sync::oneshot;
+
+use super::Claude;
 
 /// The most bytes of a question call's input that are read.
 pub const MAX_INPUT_BYTES: usize = 42 * 1024;
 
+const MAX_FORMS: usize = 64;
+const MAX_SESSION_FORMS: usize = 8;
+const RETAIN_FOR: Duration = Duration::from_secs(30);
+
+#[derive(Default)]
+pub(super) struct Questions(Mutex<Vec<LiveQuestion>>);
+
+struct LiveQuestion {
+    session: TranscriptSession,
+    address: HeldQuestion,
+    form: QuestionForm,
+    expires: Option<Instant>,
+    callback: Option<oneshot::Sender<ClaudeQuestionAnswers>>,
+    submission: Option<Submission>,
+}
+
+impl LiveQuestion {
+    fn matches(&self, other: &TranscriptSession, request: Option<&str>) -> bool {
+        other.parent.is_none()
+            && self.session.target == other.target
+            && self.session.binding == other.binding
+            && request.is_none_or(|request| self.form.request == request)
+    }
+}
+
+struct Submission {
+    id: SubmissionId,
+    browser: [u8; 32],
+    sent: ReportHash,
+}
+
+impl Claude {
+    pub(super) fn watch_question(
+        &self,
+        session: TranscriptSession,
+        address: HeldQuestion,
+        input: &[u8],
+    ) -> Result<oneshot::Receiver<ClaudeQuestionAnswers>, Error> {
+        if session.parent.is_some() || !self.supports_questions(session.binding.identity()) {
+            return Err(Error::Forbidden);
+        }
+        let questions = project(input).ok_or(Error::Unavailable)?;
+        let mut prompts = HashSet::new();
+        if questions
+            .iter()
+            .any(|question| question.secret || !prompts.insert(&question.prompt))
+        {
+            return Err(Error::Unavailable);
+        }
+        let request = request_id(
+            session.binding.identity().native_id().as_str(),
+            address.assistant.as_str(),
+            address.call.as_str(),
+        );
+        let mut live = self.questions.0.lock().map_err(|_| Error::Internal)?;
+        retain_current(&mut live);
+        if live
+            .iter()
+            .any(|held| held.matches(&session, Some(&request)))
+        {
+            return Err(Error::Conflict);
+        }
+        if live.len() >= MAX_FORMS
+            || live
+                .iter()
+                .filter(|held| held.matches(&session, None))
+                .count()
+                >= MAX_SESSION_FORMS
+        {
+            return Err(Error::Busy);
+        }
+        let (callback, receiver) = oneshot::channel();
+        live.push(LiveQuestion {
+            session,
+            form: QuestionForm {
+                request,
+                turn: address.turn.clone(),
+                item: address.assistant.clone(),
+                blocking: true,
+                mode: QuestionMode::Agent,
+                state: QuestionState::Pending,
+                answered_elsewhere: false,
+                questions,
+                locator: None,
+            },
+            address,
+            expires: None,
+            callback: Some(callback),
+            submission: None,
+        });
+        Ok(receiver)
+    }
+
+    pub(super) fn settle_question(
+        &self,
+        session: &TranscriptSession,
+        address: &HeldQuestion,
+        status: QuestionState,
+        answer_digest: Option<ReportHash>,
+    ) -> bool {
+        let Ok(mut live) = self.questions.0.lock() else {
+            return false;
+        };
+        let Some(held) = live
+            .iter_mut()
+            .find(|held| held.matches(session, None) && held.address == *address)
+        else {
+            return false;
+        };
+        if matches!(
+            held.form.state,
+            QuestionState::Answered | QuestionState::Closed
+        ) {
+            return false;
+        }
+        held.callback = None;
+        if held.form.state == status {
+            return false;
+        }
+        held.form.state = status;
+        held.form.answered_elsewhere = status == QuestionState::Answered
+            && !held
+                .submission
+                .as_ref()
+                .is_some_and(|submission| answer_digest.as_ref() == Some(&submission.sent));
+        held.expires = Some(Instant::now() + RETAIN_FOR);
+        true
+    }
+}
+
+impl AgentQuestions for Claude {
+    fn supports_questions(&self, identity: &AgentIdentity) -> bool {
+        identity.provider() == HostProvider::Claude && identity.profile() == &self.home
+    }
+
+    fn questions(
+        &self,
+        access: QuestionAccess,
+        request: Option<String>,
+    ) -> BoxFuture<'_, Result<Vec<QuestionForm>, Error>> {
+        Box::pin(async move {
+            let mut live = self.questions.0.lock().map_err(|_| Error::Internal)?;
+            retain_current(&mut live);
+            Ok(live
+                .iter()
+                .filter(|held| held.matches(access.session(), request.as_deref()))
+                .map(|held| held.form.clone())
+                .collect())
+        })
+    }
+
+    fn answer_question(
+        &self,
+        answer: QuestionAnswer,
+    ) -> BoxFuture<'_, Result<QuestionForm, Error>> {
+        Box::pin(async move {
+            answer.check().await?;
+            let mut live = self.questions.0.lock().map_err(|_| Error::Internal)?;
+            retain_current(&mut live);
+            let held = live
+                .iter_mut()
+                .find(|held| held.matches(answer.session(), Some(&answer.request)))
+                .ok_or(Error::NotFound)?;
+            answer.require_address()?;
+            answer.validate(&held.form)?;
+            let digest = Sha256::digest(
+                serde_json::to_vec(&answer.answers).map_err(|_| Error::InvalidRequest)?,
+            )
+            .into();
+            if let Some(submission) = &held.submission {
+                return if submission.id == answer.submission
+                    && submission.browser == digest
+                    && !held.form.answered_elsewhere
+                {
+                    Ok(held.form.clone())
+                } else {
+                    Err(Error::Conflict)
+                };
+            }
+            if held.form.state != QuestionState::Pending {
+                return Err(Error::StaleRevision);
+            }
+            let answers = held
+                .form
+                .questions
+                .iter()
+                .map(|question| {
+                    (
+                        question.prompt.clone(),
+                        answer.answers[&question.id].join(", "),
+                    )
+                })
+                .collect();
+            let sent = claude_answer_digest(&answers).ok_or(Error::InvalidRequest)?;
+            let callback = held.callback.take().ok_or(Error::Unavailable)?;
+            if callback.send(answers).is_err() {
+                held.form.state = QuestionState::Unavailable;
+                held.expires = Some(Instant::now() + RETAIN_FOR);
+                return Err(Error::Unavailable);
+            }
+            held.submission = Some(Submission {
+                id: answer.submission,
+                browser: digest,
+                sent,
+            });
+            held.form.state = QuestionState::Submitting;
+            held.expires = Some(Instant::now() + RETAIN_FOR);
+            Ok(held.form.clone())
+        })
+    }
+}
+
 #[derive(Deserialize)]
 struct QuestionInput {
-    questions: Vec<NativeQuestion>,
+    questions: Vec<ToolQuestion>,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct NativeQuestion {
+struct ToolQuestion {
     header: String,
     question: String,
     kind: Option<String>,
-    options: Option<Vec<NativeOption>>,
+    options: Option<Vec<ToolOption>>,
     #[serde(default)]
     multi_select: bool,
     #[serde(default, alias = "is_secret", alias = "secret")]
@@ -29,7 +257,7 @@ struct NativeQuestion {
 }
 
 #[derive(Deserialize)]
-struct NativeOption {
+struct ToolOption {
     label: String,
     #[serde(default)]
     description: String,
@@ -89,4 +317,21 @@ pub fn project(input: &[u8]) -> Option<Vec<Question>> {
             })
         })
         .collect()
+}
+
+fn retain_current(live: &mut Vec<LiveQuestion>) {
+    let now = Instant::now();
+    live.retain_mut(|held| {
+        if held.form.state == QuestionState::Pending
+            && held
+                .callback
+                .as_ref()
+                .is_some_and(oneshot::Sender::is_closed)
+        {
+            held.form.state = QuestionState::Unavailable;
+            held.callback = None;
+            held.expires = Some(now + RETAIN_FOR);
+        }
+        held.expires.is_none_or(|expires| expires > now)
+    });
 }

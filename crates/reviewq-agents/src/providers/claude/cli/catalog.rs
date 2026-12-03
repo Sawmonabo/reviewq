@@ -1,16 +1,21 @@
 use std::borrow::Cow;
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
 use futures_util::future::BoxFuture;
-use reviewq_agents::providers::claude::descriptor::DESCRIPTOR;
 use reviewq_core::Error;
 use reviewq_core::error::{ProblemKind, ProviderProblem};
+use reviewq_core::providers::agents::provider;
+use reviewq_core::providers::agents::provider::SkillOption;
+use reviewq_core::settings::NativeSkill;
 use reviewq_utils::fs::AbsolutePath;
 use serde::Deserialize;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 
-use super::ClaudeCli;
+use super::Cli;
+use crate::providers::claude::descriptor::DESCRIPTOR;
 
 /// A catalogue Claude Code answered that ReviewQ cannot read.
 const UNREADABLE: Error = Error::Provider(ProviderProblem {
@@ -25,12 +30,12 @@ const MAX_CATALOGUE_ENTRIES: usize = 512;
 
 #[derive(Deserialize)]
 pub(super) struct Catalogue {
-    pub(super) commands: Vec<NativeCommand>,
+    pub(super) commands: Vec<CatalogueCommand>,
     pub(super) models: Vec<Model>,
 }
 
 #[derive(Deserialize)]
-pub(super) struct NativeCommand {
+pub(super) struct CatalogueCommand {
     pub(super) name: String,
     pub(super) description: Option<String>,
     #[serde(default)]
@@ -42,14 +47,50 @@ pub(super) struct NativeCommand {
 pub(super) struct Model {
     pub(super) value: String,
     pub(super) display_name: String,
-    pub(super) supported_effort_levels: Option<Vec<String>>,
+    pub(super) supported_effort_levels: Option<Vec<Effort>>,
+}
+
+/// An effort level Claude Code reports for a model; a level ReviewQ does not know is left out.
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(super) enum Effort {
+    Low,
+    Medium,
+    High,
+    Xhigh,
+    Max,
+    #[serde(other)]
+    Other,
+}
+
+impl Effort {
+    /// The level as Claude Code writes it; `None` for a level ReviewQ does not know.
+    fn as_str(self) -> Option<&'static str> {
+        match self {
+            Self::Low => Some("low"),
+            Self::Medium => Some("medium"),
+            Self::High => Some("high"),
+            Self::Xhigh => Some("xhigh"),
+            Self::Max => Some("max"),
+            Self::Other => None,
+        }
+    }
 }
 
 #[derive(Deserialize)]
 struct Envelope {
     #[serde(rename = "type")]
-    kind: String,
+    kind: FrameKind,
     response: Option<Control>,
+}
+
+/// The `type` of one stream-json frame; only a control response is read.
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum FrameKind {
+    ControlResponse,
+    #[serde(other)]
+    Other,
 }
 
 #[derive(Deserialize)]
@@ -59,7 +100,78 @@ struct Control {
     response: Option<Catalogue>,
 }
 
-pub(super) async fn read(cli: &ClaudeCli, checkout: &AbsolutePath) -> Result<Catalogue, Error> {
+impl Cli {
+    /// The models Claude Code offers in `checkout`.
+    pub(super) fn list_models(
+        &self,
+        checkout: AbsolutePath,
+    ) -> BoxFuture<'_, Result<Vec<provider::Model>, Error>> {
+        Box::pin(async move {
+            let catalogue = self.catalogue(checkout).await?;
+            let mut models = Vec::new();
+            let mut ids = BTreeSet::new();
+            for model in &catalogue.models {
+                if !valid_label(&model.value, 256)
+                    || model.value.starts_with('-')
+                    || !valid_label(&model.display_name, 256)
+                    || !ids.insert(&model.value)
+                {
+                    return Err(UNREADABLE);
+                }
+                let efforts = model
+                    .supported_effort_levels
+                    .iter()
+                    .flatten()
+                    .filter_map(|level| level.as_str())
+                    .map(str::to_owned)
+                    .collect();
+                models.push(provider::Model {
+                    id: model.value.clone(),
+                    label: model.display_name.clone(),
+                    is_default: model.value == "default",
+                    default_effort: None,
+                    efforts,
+                });
+            }
+            if models.is_empty() {
+                return Err(UNREADABLE);
+            }
+            Ok(models)
+        })
+    }
+}
+
+impl Cli {
+    /// The skills Claude Code offers in `checkout`, each with the file that defines it.
+    pub(super) fn list_skills(
+        &self,
+        checkout: AbsolutePath,
+    ) -> BoxFuture<'_, Result<Vec<SkillOption>, Error>> {
+        Box::pin(async move {
+            let catalogue = self.catalogue(checkout.clone()).await?;
+            let mut names = BTreeSet::new();
+            let mut output = Vec::new();
+            for item in &catalogue.commands {
+                let name = item.name.trim_start_matches('/');
+                if item.builtin || !valid_command(name) || !names.insert(name) {
+                    continue;
+                }
+                if let Some(path) = skill_path(self, &checkout, name).await? {
+                    output.push(SkillOption::new(
+                        NativeSkill {
+                            name: name.to_owned(),
+                            path,
+                        },
+                        item.description.clone(),
+                    ));
+                }
+            }
+            Ok(output)
+        })
+    }
+}
+
+pub(super) async fn read(cli: &Cli, checkout: &AbsolutePath) -> Result<Catalogue, Error> {
     let mut command = cli.command(checkout.as_path());
     command
         .args([
@@ -74,7 +186,6 @@ pub(super) async fn read(cli: &ClaudeCli, checkout: &AbsolutePath) -> Result<Cat
             "user,project,local",
         ])
         .stdin(Stdio::piped());
-    cli.plugin_args(&mut command);
     let mut child = command.spawn().map_err(|error| match error.kind() {
         // Missing or not allowed to run lasts; anything else, such as too many processes
         // for now, passes.
@@ -130,7 +241,7 @@ async fn read_response(
         }
         // A reply ReviewQ cannot read reads the same when asked again.
         let frame: Envelope = serde_json::from_slice(&line).map_err(|_| UNREADABLE)?;
-        if frame.kind != "control_response" {
+        if !matches!(frame.kind, FrameKind::ControlResponse) {
             continue;
         }
         let control = frame.response.ok_or(UNREADABLE)?;
@@ -150,102 +261,15 @@ async fn read_response(
     }
 }
 
-use std::collections::BTreeSet;
-use std::path::{Path, PathBuf};
-
-use reviewq_core::providers::agents::provider;
-use reviewq_core::providers::agents::provider::SkillOption;
-use reviewq_core::settings::NativeSkill;
-
-impl ClaudeCli {
-    /// The models Claude Code offers in `checkout`.
-    pub(super) fn list_models(
-        &self,
-        checkout: AbsolutePath,
-    ) -> BoxFuture<'_, Result<Vec<provider::Model>, Error>> {
-        Box::pin(async move {
-            let catalogue = self.catalogue(checkout).await?;
-            let mut models = Vec::new();
-            let mut ids = BTreeSet::new();
-            for model in &catalogue.models {
-                if !valid_native_label(&model.value, 256)
-                    || model.value.starts_with('-')
-                    || !valid_native_label(&model.display_name, 256)
-                    || !ids.insert(&model.value)
-                {
-                    return Err(UNREADABLE);
-                }
-                let efforts = model
-                    .supported_effort_levels
-                    .iter()
-                    .flatten()
-                    .filter(|value| {
-                        matches!(value.as_str(), "low" | "medium" | "high" | "xhigh" | "max")
-                    })
-                    .cloned()
-                    .collect();
-                models.push(provider::Model {
-                    id: model.value.clone(),
-                    label: model.display_name.clone(),
-                    is_default: model.value == "default",
-                    default_effort: None,
-                    efforts,
-                });
-            }
-            if models.is_empty() {
-                return Err(UNREADABLE);
-            }
-            Ok(models)
-        })
-    }
-}
-
-impl ClaudeCli {
-    /// The skills Claude Code offers in `checkout`, each with the file that defines it.
-    pub(super) fn list_skills(
-        &self,
-        checkout: AbsolutePath,
-    ) -> BoxFuture<'_, Result<Vec<SkillOption>, Error>> {
-        Box::pin(async move {
-            let catalogue = self.catalogue(checkout.clone()).await?;
-            let mut names = BTreeSet::new();
-            let mut output = Vec::new();
-            for item in &catalogue.commands {
-                let name = item.name.trim_start_matches('/');
-                if item.builtin || !valid_command(name) || !names.insert(name) {
-                    continue;
-                }
-                if let Some(path) = skill_path(self, &checkout, name).await? {
-                    output.push(SkillOption::new(
-                        NativeSkill {
-                            name: name.to_owned(),
-                            path,
-                        },
-                        item.description.clone(),
-                    ));
-                }
-            }
-            Ok(output)
-        })
-    }
-}
-
 async fn skill_path(
-    cli: &ClaudeCli,
+    cli: &Cli,
     checkout: &AbsolutePath,
     name: &str,
 ) -> Result<Option<AbsolutePath>, Error> {
     let mut candidates = Vec::new();
     let checkout_root = checkout.as_path().join(".claude");
-    if let Some((plugin, skill)) = name.split_once(':')
-        && plugin == "reviewq"
-        && !skill.contains(':')
-        && let Some(path) = &cli.plugin
-    {
-        candidates.push(path.as_path().join("skills").join(skill).join("SKILL.md"));
-    }
-    for root in [&checkout_root, cli.profile.as_path()] {
-        native_conventional_paths(root, name, &mut candidates);
+    for root in [&checkout_root, cli.home.as_path()] {
+        conventional_paths(root, name, &mut candidates);
     }
     let mut matching = BTreeSet::new();
     for path in candidates {
@@ -268,7 +292,7 @@ async fn skill_path(
         .map_err(|_| Error::Unavailable)
 }
 
-fn native_conventional_paths(root: &Path, name: &str, output: &mut Vec<PathBuf>) {
+fn conventional_paths(root: &Path, name: &str, output: &mut Vec<PathBuf>) {
     if !name.contains(':') {
         output.push(root.join("skills").join(name).join("SKILL.md"));
     }
@@ -288,6 +312,6 @@ fn valid_command(value: &str) -> bool {
         })
 }
 
-fn valid_native_label(value: &str, maximum: usize) -> bool {
+fn valid_label(value: &str, maximum: usize) -> bool {
     !value.trim().is_empty() && value.len() <= maximum && !value.chars().any(char::is_control)
 }

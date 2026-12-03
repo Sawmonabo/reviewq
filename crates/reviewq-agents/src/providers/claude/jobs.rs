@@ -1,3 +1,6 @@
+//! Claude Code's jobs as `claude agents --json` lists them, and the one way the `claude`
+//! program is started.
+
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
@@ -9,28 +12,41 @@ use tokio::process::Command;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct Job {
+pub struct Job {
     pub(super) session_id: Option<String>,
     cwd: PathBuf,
-    pub(crate) kind: JobKind,
-    pub(crate) id: Option<String>,
-    pub(crate) pid: Option<u32>,
+    pub kind: JobKind,
+    pub id: Option<String>,
+    pub pid: Option<u32>,
     pub(super) name: Option<String>,
     pub(super) started_at: Option<i64>,
-    pub(super) state: Option<String>,
+    pub(super) state: Option<JobState>,
     pub(super) status: Option<String>,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub(crate) enum JobKind {
+pub enum JobKind {
     Interactive,
     Background,
     #[serde(other)]
     Unknown,
 }
 
-pub(crate) fn native_command(executable: &Path, config_dir: Option<&Path>, cwd: &Path) -> Command {
+/// A job's `state`; a state ReviewQ does not know is `Other`.
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(super) enum JobState {
+    Done,
+    Failed,
+    Stopped,
+    #[serde(other)]
+    Other,
+}
+
+/// The `claude` program run in `cwd` with only the listed variables of the service's
+/// environment, and `CLAUDE_CONFIG_DIR` when `config_dir` is given.
+pub fn program_command(executable: &Path, config_dir: Option<&Path>, cwd: &Path) -> Command {
     let mut command = Command::new(executable);
     command
         .env_clear()
@@ -83,7 +99,7 @@ pub(crate) fn native_command(executable: &Path, config_dir: Option<&Path>, cwd: 
     command
 }
 
-pub(crate) async fn claude_job(
+pub async fn claude_job(
     command: Command,
     cwd: &Path,
     session_id: &str,

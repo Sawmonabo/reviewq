@@ -1976,10 +1976,12 @@ dependencies = [
 name = "reviewq-agents"
 version = "0.1.0"
 dependencies = [
+ "futures-util",
  "reviewq-core",
  "reviewq-platform",
  "reviewq-protocol",
  "reviewq-utils",
+ "rusqlite",
  "rustix",
  "serde",
  "serde_json",
@@ -2106,7 +2108,6 @@ dependencies = [
  "reviewq-protocol",
  "reviewq-utils",
  "rusqlite",
- "rustix",
  "serde",
  "serde_json",
  "sha2",

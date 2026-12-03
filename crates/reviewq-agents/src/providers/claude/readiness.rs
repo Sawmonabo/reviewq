@@ -1,7 +1,8 @@
+//! Whether a Claude Code lead is ready for a message, from the turn its plugin reports.
+
 use std::sync::Arc;
 
 use futures_util::future::BoxFuture;
-use reviewq_agents::providers::claude::transcript::workflow::claude_workflow_opening;
 use reviewq_core::Error;
 use reviewq_core::providers::agents::provider::ActiveCall;
 use reviewq_core::providers::agents::services::Presence;
@@ -10,15 +11,16 @@ use reviewq_core::sessions::readiness::{NativeWorkflowProof, Readiness, Readines
 use reviewq_protocol::ids::TurnId;
 
 use super::Claude;
+use super::transcript::workflow::claude_workflow_opening;
 
 pub struct ClaudeWorkflow {
-    native: Arc<Claude>,
+    claude: Arc<Claude>,
     state: Arc<dyn Presence>,
 }
 
 impl ClaudeWorkflow {
-    pub fn new(native: Arc<Claude>, state: Arc<dyn Presence>) -> Self {
-        Self { native, state }
+    pub fn new(claude: Arc<Claude>, state: Arc<dyn Presence>) -> Self {
+        Self { claude, state }
     }
 }
 
@@ -61,8 +63,8 @@ impl NativeWorkflowProof for ClaudeWorkflow {
                 .ok_or(Error::NotFound)?;
             let id = call_id.clone();
             let opening = self
-                .native
-                .read_native(context.session, move |session, cancelled| {
+                .claude
+                .read_session(context.session, move |session, cancelled| {
                     claude_workflow_opening(&session, &id, cancelled)
                 })
                 .await?;

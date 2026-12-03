@@ -1,0 +1,181 @@
+//! What Claude Code proves of its sessions and who made its tool calls: the plugin proves the
+//! linked session and names the calling subagent, and the session ties the call to the Claude
+//! run it leads.
+
+use std::sync::Arc;
+
+use futures_util::future::BoxFuture;
+use reviewq_core::Error;
+use reviewq_core::providers::agents::identity::{AgentBinding, AgentIdentity};
+use reviewq_core::providers::agents::provider::{
+    AgentSessions, CallerClaim, CallerLookup, PolledSend, SessionProof, TranscriptAnchor,
+};
+use reviewq_core::sessions::identity::{HostProvider, LeadTarget};
+use reviewq_core::sessions::{
+    ClaudeChild, ClaudeCompanion, ClaudeContext, ClaudeQuestionAnswers, HeldQuestion, MessageBody,
+    ProvenSubagent, run_lead,
+};
+use reviewq_core::transcripts::TranscriptSession;
+use reviewq_protocol::api::sessions::QuestionState;
+use reviewq_protocol::ids::{AgentSessionId, InputId, ReportHash, SessionKey};
+use reviewq_utils::fs::AbsolutePath;
+use rusqlite::Connection;
+
+use super::transcript::locate::{claude_lead_source, inspect_claude_lead, verified_claude_child};
+use super::transcript::prompt::{claude_anchor, claude_confirm_prompt};
+use super::{Claude, validate_id};
+
+/// Claude Code's sessions as its tool calls name them. It holds nothing, so tool calls are read
+/// whether or not Claude Code is set up here.
+pub struct ClaudeSessions;
+
+impl AgentSessions for ClaudeSessions {
+    /// Reads the binding the plugin posted. Claude Code files only through its plugin, so an
+    /// MCP claim names no caller of its and is `Forbidden`.
+    fn read_caller(&self, claim: CallerClaim) -> Result<CallerLookup, Error> {
+        let CallerClaim::Bound(binding) = claim else {
+            return Err(Error::Forbidden);
+        };
+        let session = binding.session_key;
+        let subagent = binding
+            .agent_id
+            .map(|agent| agent.as_str().parse())
+            .transpose()
+            .map_err(|_| Error::InvalidRequest)?;
+        Ok(CallerLookup {
+            call_id: binding.call_id.as_str().to_owned(),
+            turn: binding.turn_id,
+            find: Arc::new(move |db| find(db, &session, subagent.as_ref())),
+        })
+    }
+}
+
+impl PolledSend for Claude {
+    fn anchor(&self, session: TranscriptSession) -> BoxFuture<'_, Result<TranscriptAnchor, Error>> {
+        Box::pin(self.read_session(session, |session, cancelled| {
+            claude_anchor(&session, cancelled)
+        }))
+    }
+
+    fn confirm_prompt(
+        &self,
+        session: TranscriptSession,
+        anchor: TranscriptAnchor,
+        input: InputId,
+        body: MessageBody,
+    ) -> BoxFuture<'_, Result<(), Error>> {
+        Box::pin(self.read_session(session, move |session, cancelled| {
+            claude_confirm_prompt(&session, &anchor, &input, &body, cancelled)
+        }))
+    }
+}
+
+impl ClaudeCompanion for Claude {
+    fn accepts_profile(&self, profile: &AbsolutePath) -> bool {
+        profile == &self.home
+    }
+
+    fn inspect_lead(&self, session: AgentSessionId) -> BoxFuture<'_, Result<SessionProof, Error>> {
+        Box::pin(async move {
+            validate_id(&session)?;
+            let home = self.home.clone();
+            self.blocking_read(move |stopped| inspect_claude_lead(home, session, stopped))
+                .await
+        })
+    }
+
+    fn prove_child(
+        &self,
+        root: TranscriptSession,
+        child: ClaudeChild,
+    ) -> BoxFuture<'_, Result<ProvenSubagent, Error>> {
+        Box::pin(self.read_session(root, move |root, cancelled| {
+            let cwd = child
+                .cwd
+                .as_path()
+                .canonicalize()
+                .unwrap_or_else(|_| child.cwd.as_path().to_path_buf());
+            // The verified child record must still match this exact stored directory.
+            let cwd = AbsolutePath::from_canonical(cwd).map_err(|_| Error::Forbidden)?;
+            let binding = AgentBinding::new(
+                AgentIdentity::new(
+                    HostProvider::Claude,
+                    root.binding.identity().profile().clone(),
+                    child.id,
+                ),
+                cwd,
+            );
+            let source = verified_claude_child(&root, &binding, cancelled)?;
+            Ok(ProvenSubagent {
+                generation: child.generation,
+                sequence: child.sequence,
+                binding,
+                parent: child.parent,
+                source,
+                activity: child.activity,
+                metadata: child.metadata,
+            })
+        }))
+    }
+
+    fn open_question(
+        &self,
+        session: TranscriptSession,
+        address: HeldQuestion,
+        input: &[u8],
+    ) -> Result<tokio::sync::oneshot::Receiver<ClaudeQuestionAnswers>, Error> {
+        self.watch_question(session, address, input)
+    }
+
+    fn finish_question(
+        &self,
+        session: &TranscriptSession,
+        address: &HeldQuestion,
+        status: QuestionState,
+        answer_digest: Option<ReportHash>,
+    ) -> bool {
+        self.settle_question(session, address, status, answer_digest)
+    }
+
+    fn prove(&self, context: ClaudeContext) -> BoxFuture<'_, Result<SessionProof, Error>> {
+        Box::pin(async move {
+            if context.profile != self.home {
+                return Err(Error::Forbidden);
+            }
+            validate_id(&context.session_id)?;
+            self.blocking_read(move |stopped| {
+                let identity =
+                    AgentIdentity::new(HostProvider::Claude, context.profile, context.session_id);
+                let binding = AgentBinding::new(identity, context.cwd);
+                let source = claude_lead_source(&binding, context.transcript.as_ref(), stopped)?
+                    .ok_or(Error::NotFound)?;
+                Ok(SessionProof {
+                    binding,
+                    source: Some(source),
+                    activity: None,
+                    metadata: Default::default(),
+                })
+            })
+            .await
+        })
+    }
+}
+
+/// The Claude run whose registered lead session is `session`, and the calling subagent when
+/// the plugin names one; every subagent calls through the lead's session. `Forbidden` when the
+/// session leads no Claude run.
+fn find(
+    db: &Connection,
+    session: &SessionKey,
+    subagent: Option<&AgentSessionId>,
+) -> Result<(LeadTarget, Option<AgentSessionId>), Error> {
+    let lead = match run_lead(db, session) {
+        Ok(lead) => lead,
+        Err(Error::NotFound) => return Err(Error::Forbidden),
+        Err(error) => return Err(error),
+    };
+    if lead.binding().identity().provider() != HostProvider::Claude {
+        return Err(Error::Forbidden);
+    }
+    Ok((lead, subagent.cloned()))
+}

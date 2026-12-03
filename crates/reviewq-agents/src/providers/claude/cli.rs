@@ -11,53 +11,31 @@ mod catalog;
 mod interrupt;
 mod launch;
 
-pub struct ClaudeCli {
+pub struct Cli {
     executable: PathBuf,
-    profile: AbsolutePath,
-    profile_is_explicit: bool,
-    plugin: Option<AbsolutePath>,
+    home: AbsolutePath,
+    home_is_explicit: bool,
     catalogue: Mutex<Option<(AbsolutePath, Instant, Arc<catalog::Catalogue>)>>,
 }
 
-impl ClaudeCli {
-    pub fn new(
-        executable: PathBuf,
-        profile: PathBuf,
-        profile_is_explicit: bool,
-        plugin: Option<PathBuf>,
-    ) -> Result<Self, Error> {
+impl Cli {
+    pub fn new(executable: PathBuf, home: PathBuf, home_is_explicit: bool) -> Result<Self, Error> {
         let executable = executable.canonicalize().map_err(|_| Error::Unavailable)?;
         if !executable.is_file() {
             return Err(Error::Unavailable);
         }
-        let profile = directory(profile)?;
-        let plugin = plugin.map(directory).transpose()?;
-        if plugin.as_ref().is_some_and(|plugin| {
-            !plugin
-                .as_path()
-                .join(".claude-plugin/plugin.json")
-                .is_file()
-        }) {
-            return Err(Error::InvalidRequest);
-        }
+        let home = directory(home)?;
         Ok(Self {
             executable,
-            profile,
-            profile_is_explicit,
-            plugin,
+            home,
+            home_is_explicit,
             catalogue: Mutex::new(None),
         })
     }
 
     fn command(&self, checkout: &Path) -> Command {
-        let config_dir = self.profile_is_explicit.then_some(self.profile.as_path());
-        super::jobs::native_command(&self.executable, config_dir, checkout)
-    }
-
-    fn plugin_args(&self, command: &mut Command) {
-        if let Some(plugin) = &self.plugin {
-            command.arg("--plugin-dir").arg(plugin.as_path());
-        }
+        let config_dir = self.home_is_explicit.then_some(self.home.as_path());
+        super::jobs::program_command(&self.executable, config_dir, checkout)
     }
 
     async fn verify_checkout(&self, checkout: &AbsolutePath) -> Result<(), Error> {

@@ -6,18 +6,20 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
+futures-util = { version = "0.3.32", default-features = false, features = ["sink", "std"] }
 reviewq-core.workspace = true
 reviewq-platform.workspace = true
 reviewq-protocol = { path = "../reviewq-protocol" }
 reviewq-utils.workspace = true
+rusqlite = { version = "0.43", default-features = false }
 rustix = { workspace = true, features = ["fs", "process"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json.workspace = true
 sha2.workspace = true
 struson = "=0.8.0"
-tokio = { workspace = true, features = ["rt", "sync", "time"] }
+tokio = { workspace = true, features = ["fs", "io-util", "process", "rt", "sync", "time"] }
 url.workspace = true
-uuid = { version = "1.24", default-features = false }
+uuid = { version = "1.24", default-features = false, features = ["v4"] }
 
 [dev-dependencies]
 tempfile.workspace = true

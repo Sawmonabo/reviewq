@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 
 use futures_util::future::BoxFuture;
 use reviewq_agents::providers::claude::descriptor::DESCRIPTOR as CLAUDE;
+use reviewq_agents::providers::claude::jobs::{Job, JobKind, claude_job, program_command};
 use reviewq_agents::providers::codex::descriptor::DESCRIPTOR as CODEX;
 use reviewq_core::Error;
 use reviewq_core::sessions::NativeTerminal;
@@ -11,8 +12,6 @@ use reviewq_core::sessions::identity::HostProvider;
 use reviewq_core::transcripts::TranscriptSession;
 use reviewq_platform::terminal::open_in_windows_terminal;
 use reviewq_protocol::api::sessions::TerminalHandoff;
-
-use crate::claude::jobs::{Job, JobKind, claude_job, native_command};
 
 pub struct Terminal {
     codex: Option<TerminalProvider>,
@@ -87,7 +86,8 @@ impl NativeTerminal for Terminal {
             let (operation, argument) = match native.provider() {
                 HostProvider::Codex => ("resume", id.to_owned()),
                 HostProvider::Claude => {
-                    match claude_job(native_command(&executable, config_dir, cwd), cwd, id).await? {
+                    match claude_job(program_command(&executable, config_dir, cwd), cwd, id).await?
+                    {
                         Some(Job {
                             kind: JobKind::Interactive,
                             pid: Some(_),

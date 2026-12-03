@@ -2,7 +2,6 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use futures_util::future::BoxFuture;
-use reviewq_agents::providers::claude::transcript::locate::verified_claude_source;
 use reviewq_core::Error;
 use reviewq_core::launch::{
     ClaudeLaunchLocator, Invocation, LaunchInput, LaunchProgress, NativeLaunchResult,
@@ -15,13 +14,16 @@ use reviewq_core::settings::read_checkout;
 use reviewq_utils::fs::AbsolutePath;
 use tokio::io::AsyncReadExt;
 
-use super::super::jobs::claude_launch_job;
-use super::super::validate_id;
-use super::ClaudeCli;
+use super::Cli;
+use crate::providers::claude::jobs::claude_launch_job;
+use crate::providers::claude::transcript::locate::verified_claude_source;
+use crate::providers::claude::validate_id;
 
 const ACK_LIMIT: u64 = 32 * 1024;
+/// The first word of the line Claude Code prints when it starts a background job.
+const BACKGROUNDED: &str = "backgrounded";
 
-impl AgentLauncher for ClaudeCli {
+impl AgentLauncher for Cli {
     fn models(&self, checkout: AbsolutePath) -> BoxFuture<'_, Result<Vec<Model>, Error>> {
         self.list_models(checkout)
     }
@@ -59,14 +61,13 @@ impl AgentLauncher for ClaudeCli {
             if let Some(effort) = &input.effort {
                 command.args(["--effort", effort]);
             }
-            self.plugin_args(&mut command);
             command.arg("--").arg(input.prompt());
 
             // The locator is the last thing saved before the spawn, and only for a pending
             // attempt that is still current when it is written, so an attempt without one
             // never started a job, and the spawn follows a check made just before it.
             if let Err(error) = progress
-                .record_claude_locator(self.profile.clone(), name.clone(), None)
+                .record_claude_locator(self.home.clone(), name.clone(), None)
                 .await
             {
                 return unstarted(error);
@@ -92,7 +93,7 @@ impl AgentLauncher for ClaudeCli {
             drop(child);
             let acknowledged = acknowledgement.as_deref().and_then(acknowledged_job);
             let locator = ClaudeLaunchLocator {
-                profile: self.profile.clone(),
+                profile: self.home.clone(),
                 checkout: input.checkout.root,
                 native: None,
                 name: Some(name.clone()),
@@ -100,7 +101,7 @@ impl AgentLauncher for ClaudeCli {
             };
             if acknowledged.is_some()
                 && progress
-                    .record_claude_locator(self.profile.clone(), name, locator.job.clone())
+                    .record_claude_locator(self.home.clone(), name, locator.job.clone())
                     .await
                     .is_err()
             {
@@ -142,7 +143,7 @@ impl AgentLauncher for ClaudeCli {
     }
 }
 
-impl NativeLauncher for ClaudeCli {
+impl NativeLauncher for Cli {
     fn reconcile_job(
         &self,
         locator: ClaudeLaunchLocator,
@@ -152,13 +153,13 @@ impl NativeLauncher for ClaudeCli {
     }
 }
 
-impl ClaudeCli {
+impl Cli {
     async fn observe_launch_job(
         &self,
         locator: &ClaudeLaunchLocator,
         attempt_started_at_ms: i64,
     ) -> Result<Option<(SessionProof, String)>, Error> {
-        if locator.profile != self.profile {
+        if locator.profile != self.home {
             return Err(Error::Forbidden);
         }
         self.verify_checkout(&locator.checkout).await?;
@@ -181,12 +182,12 @@ impl ClaudeCli {
         {
             return Err(Error::Conflict);
         }
-        let (Some(job_id), Some(native)) = (job.id, job.session_id) else {
+        let (Some(job_id), Some(session)) = (job.id, job.session_id) else {
             return Ok(None);
         };
-        let native = native.parse().map_err(|_| Error::Conflict)?;
-        validate_id(&native)?;
-        let identity = AgentIdentity::new(HostProvider::Claude, self.profile.clone(), native);
+        let session = session.parse().map_err(|_| Error::Conflict)?;
+        validate_id(&session)?;
+        let identity = AgentIdentity::new(HostProvider::Claude, self.home.clone(), session);
         let binding = AgentBinding::new(identity, locator.checkout.clone());
         let probe = binding.clone();
         let source = tokio::task::spawn_blocking(move || {
@@ -265,7 +266,7 @@ impl ClaudeCli {
 
 fn acknowledged_job(output: &str) -> Option<&str> {
     let mut header = output.lines().next()?.split_whitespace();
-    if header.next()? != "backgrounded" || header.next()? != "·" {
+    if header.next()? != BACKGROUNDED || header.next()? != "·" {
         return None;
     }
     let job = header.next()?;
