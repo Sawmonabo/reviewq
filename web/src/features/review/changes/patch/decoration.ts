@@ -3,6 +3,13 @@ import type { PatchRow } from "./rows";
 import { patchPaintRange } from "./text";
 import type { PatchText } from "./text";
 
+type PaintedRange = { readonly highlight: Highlight; readonly range: AbstractRange };
+
+export type PatchDecoration = {
+  readonly element: HTMLElement;
+  readonly colors: readonly PaintedRange[];
+};
+
 const ROW_HEIGHT = 21;
 const SYNTAX =
   /\/\/.*|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\b(?:as|async|await|break|class|const|else|export|false|fn|for|from|function|if|import|let|match|new|private|pub|readonly|return|true|type|undefined|use|void)\b/g;
@@ -33,13 +40,6 @@ export function keepSplitMatch(text: Text, offset: number) {
     setPatchMatch(ranges);
   };
 }
-
-type PaintedRange = { readonly highlight: Highlight; readonly range: AbstractRange };
-
-export type PatchDecoration = {
-  readonly element: HTMLElement;
-  readonly colors: readonly PaintedRange[];
-};
 
 export function decoratePatchRow(
   row: PatchRow,

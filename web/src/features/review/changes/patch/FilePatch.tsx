@@ -25,6 +25,18 @@ import { PATCH_WAITING } from "./readiness";
 import type { PatchScroll } from "./usePatchScroll";
 import "./patch.css";
 
+type ContentsProps = {
+  readonly file: PatchFile;
+  readonly read: PatchReadQueue;
+  readonly scroll: PatchScroll;
+  readonly threads: readonly PatchDiscussion[];
+  readonly visible: boolean;
+  readonly sourcePosition: SourcePosition | "start" | "away" | undefined;
+  readonly sourceLine: PatchLine | undefined;
+  readonly entrySide: "start" | "end" | undefined;
+  readonly onSourceChanged: () => void;
+};
+
 export const FilePatch = memo(function FilePatch({
   file,
   read,
@@ -132,18 +144,6 @@ function PatchPathText({ path }: { readonly path: string }) {
     </>
   );
 }
-
-type ContentsProps = {
-  readonly file: PatchFile;
-  readonly read: PatchReadQueue;
-  readonly scroll: PatchScroll;
-  readonly threads: readonly PatchDiscussion[];
-  readonly visible: boolean;
-  readonly sourcePosition: SourcePosition | "start" | "away" | undefined;
-  readonly sourceLine: PatchLine | undefined;
-  readonly entrySide: "start" | "end" | undefined;
-  readonly onSourceChanged: () => void;
-};
 
 function PatchContents(props: ContentsProps) {
   const [overLimit, setOverLimit] = useState(false);

@@ -10,6 +10,9 @@ type Artwork = {
 const MAX_DRAWINGS = 4;
 const MAX_BYTES = 192 * 1024;
 
+export const DiagramCacheContext = createContext<DiagramCache | null>(null);
+export const DiagramDisplayContext = createContext<readonly DrawingHint[] | undefined>(undefined);
+
 export class DiagramCache {
   private readonly ready = new Map<string, string>();
   private readonly pending = new Map<string, Promise<Artwork>>();
@@ -66,6 +69,3 @@ export class DiagramCache {
     this.ready.set(key, svg);
   }
 }
-
-export const DiagramCacheContext = createContext<DiagramCache | null>(null);
-export const DiagramDisplayContext = createContext<readonly DrawingHint[] | undefined>(undefined);
