@@ -21,8 +21,8 @@ use super::records::{
 };
 use super::{Author, RecordWrite, Reports, WriteRefusal};
 use crate::Error;
-use crate::hosts::identity::HostProvider;
 use crate::providers::agents::provider::{CallerLookup, ToolCaller};
+use crate::sessions::identity::HostProvider;
 
 labelled!(
     /// Whether a saved finding is in the run's active set, as its draft row stores it.

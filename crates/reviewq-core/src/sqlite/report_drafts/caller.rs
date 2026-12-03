@@ -5,10 +5,10 @@ use reviewq_protocol::ids::{AgentSessionId, RunId, SessionKey};
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::Error;
-use crate::hosts::identity::{HostProvider, LeadTarget};
 use crate::queue;
 use crate::reports::HookSession;
 use crate::rows::parse;
+use crate::sessions::identity::{HostProvider, LeadTarget};
 
 /// The lead whose registered session of `provider` is `agent_id`, on a review of a configured
 /// project. A session registered under two agent homes cannot be told apart and is

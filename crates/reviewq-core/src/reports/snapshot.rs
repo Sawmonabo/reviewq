@@ -24,11 +24,11 @@ use super::refusals;
 use super::tool_calls::{self, submit_from};
 use super::{FindingRecord, MAX_TICKET_LINKS, NoteRecord, OpenPass, PassId, ReportLinks};
 use crate::Error;
-use crate::hosts::identity::{HostProvider, LeadTarget};
 use crate::providers::agents::provider::{CallerLookup, ToolCaller};
 use crate::providers::git_hosting::MrIdentity;
 use crate::queue;
 use crate::rows::{parse, parsed_optional, stored, text};
+use crate::sessions::identity::{HostProvider, LeadTarget};
 
 /// What `submit_review` reads before composing.
 pub enum ClosingRead {

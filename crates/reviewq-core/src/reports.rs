@@ -189,10 +189,10 @@ pub async fn send_feedback(
     actor: Actor,
     run: RunId,
     submission_id: SubmissionId,
-    text: crate::hosts::MessageBody,
-    reference: crate::hosts::ReportRef,
-) -> Result<Snapshot<crate::hosts::DeliveryReceipt>, Error> {
-    use crate::hosts::{LeadStore, SubmitMessage};
+    text: crate::sessions::MessageBody,
+    reference: crate::sessions::ReportRef,
+) -> Result<Snapshot<crate::sessions::DeliveryReceipt>, Error> {
+    use crate::sessions::{LeadStore, SubmitMessage};
 
     let target = core
         .queue()

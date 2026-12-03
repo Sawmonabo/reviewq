@@ -12,10 +12,10 @@ use serde_json::{Value, json};
 
 use super::record_rows::{finding_id, from_json, note_key, note_title};
 use crate::Error;
-use crate::hosts::identity::HostProvider;
 use crate::providers::agents::provider::ToolCaller;
 use crate::reports::{HoldReceipt, NoteKey, RecordReceipt};
 use crate::rows::{parse, stored};
+use crate::sessions::identity::HostProvider;
 
 /// The runs that accepted a tool call from `session`, a session of `provider`: at most two.
 pub fn runs_called_from(

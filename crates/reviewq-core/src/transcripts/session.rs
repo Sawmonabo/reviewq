@@ -8,10 +8,10 @@ use rusqlite::{Connection, params};
 
 use crate::Error;
 use crate::actor::{Actor, ActorScope};
-use crate::hosts::identity::HostProvider;
 use crate::providers::agents::identity::{AgentBinding, AgentIdentity, SessionTarget};
 use crate::queue;
 use crate::rows::{parse, parsed, path, text};
+use crate::sessions::identity::HostProvider;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct TranscriptSession {

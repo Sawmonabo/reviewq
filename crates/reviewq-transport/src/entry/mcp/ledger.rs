@@ -2,8 +2,8 @@
 //! `_meta`, which Codex's own reader reads. A Claude client files through its plugin instead.
 
 use reviewq_core::Error;
-use reviewq_core::hosts::identity::HostProvider;
 use reviewq_core::providers::agents::provider::CallerClaim;
+use reviewq_core::sessions::identity::HostProvider;
 use reviewq_protocol::tools::{self, MAX_TOOL_RESULT_BYTES, TOOLS, ToolGroup};
 use rmcp::model::{CallToolResult, ContentBlock, JsonObject, RequestMetaObject, Tool};
 use serde_json::Value;

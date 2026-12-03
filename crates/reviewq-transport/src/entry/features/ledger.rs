@@ -12,9 +12,9 @@ use axum::routing::post;
 use axum::{Json, Router};
 use reviewq_agents::tools::draft_cursor;
 use reviewq_core::Error;
-use reviewq_core::hosts::identity::HostProvider;
 use reviewq_core::providers::agents::provider::{CallerClaim, CallerLookup};
 use reviewq_core::reports::{self, GateRequest, HookSession};
+use reviewq_core::sessions::identity::HostProvider;
 use reviewq_protocol::reply::Success;
 use reviewq_protocol::tools::calls::{
     CompactionReply, CompactionRequest, StopCheckReply, StopCheckRequest, ToolCallRequest,

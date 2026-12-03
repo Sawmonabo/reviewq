@@ -14,7 +14,6 @@ use super::artifacts::{read_artifact_bytes, section_text};
 use crate::Error;
 use crate::actor::{Actor, ActorScope};
 use crate::events::{Snapshot, snapshot};
-use crate::hosts::MessageBody;
 use crate::markdown::{project_table, require_markdown_budget};
 use crate::queue;
 use crate::reports::{
@@ -22,6 +21,7 @@ use crate::reports::{
     PublishedFinding, ReportContextRows, Reports,
 };
 use crate::rows::{parse, parsed_optional, text};
+use crate::sessions::MessageBody;
 
 /// The longest byte range one read of a version's text returns.
 const MAX_SOURCE_BYTES: u64 = 64 * 1024;
@@ -636,7 +636,7 @@ fn section(
 pub(crate) fn authorize_feedback(
     connection: &Connection,
     run: &RunId,
-    reference: &crate::hosts::ReportRef,
+    reference: &crate::sessions::ReportRef,
 ) -> Result<Option<ReceiptId>, Error> {
     let stored = version(connection, run, &reference.receipt_id)?;
     if stored.summary.reference.sha256 != reference.report_hash {

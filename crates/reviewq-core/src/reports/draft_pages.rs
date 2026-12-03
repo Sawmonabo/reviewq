@@ -20,9 +20,9 @@ use super::record_rows::{self, FINDING_COLUMNS, NOTE_COLUMNS, section_order};
 use super::records::{author_name, sequence};
 use super::{FindingRecord, NoteKey, NoteRecord, OpenPass, Reports, default_category, refusals};
 use crate::Error;
-use crate::hosts::identity::HostProvider;
 use crate::providers::agents::provider::CallerLookup;
 use crate::rows::{parse, stored, text};
+use crate::sessions::identity::HostProvider;
 use crate::sqlite::report_drafts::passes::lines;
 
 /// Budget of one `read_draft` page: the sum of the UTF-8 bytes of the text fields of the

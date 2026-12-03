@@ -23,11 +23,11 @@ use super::tool_calls;
 use super::{HookSession, ReportNotice, Reports, capitalized, push_quoted, refusals, sections};
 use crate::Error;
 use crate::followups::{frozen, hold_executing_batch, resume_batch};
-use crate::hosts::identity::HostProvider;
 use crate::notifications::{Observation, publish, record_notification};
 use crate::providers::agents::provider::CallerLookup;
 use crate::queue;
 use crate::rows::{parse, text};
+use crate::sessions::identity::HostProvider;
 use crate::sqlite::report_drafts::passes::mark_started;
 
 /// A pass's state as the lead sees it: a held pass reads as open once the lead's next input

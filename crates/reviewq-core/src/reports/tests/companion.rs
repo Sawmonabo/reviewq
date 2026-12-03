@@ -9,14 +9,14 @@ use super::{activity, lead_idle};
 use crate::Core;
 use crate::Error;
 use crate::actor::Actor;
-use crate::hosts::identity::LeadTarget;
-use crate::hosts::{
-    ClaudeClassicEvent, ClaudeHeartbeat, ClaudeHost, ClaudeTurnResult, HostActivity, HostPhase,
-    LeadStore, MessageBody, MessagePurpose, SubmitMessage,
-};
 use crate::providers::agents::provider::TranscriptAnchor;
 use crate::providers::agents::services::{Polling, Presence};
 use crate::queue;
+use crate::sessions::identity::LeadTarget;
+use crate::sessions::{
+    ClaudeClassicEvent, ClaudeHeartbeat, ClaudeHost, ClaudeTurnResult, HostActivity, HostPhase,
+    LeadStore, MessageBody, MessagePurpose, SubmitMessage,
+};
 use crate::transcripts::FilePosition;
 
 pub(super) async fn restarted_companion(store: &Core) {

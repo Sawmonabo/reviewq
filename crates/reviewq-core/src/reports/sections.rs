@@ -21,8 +21,8 @@ use super::records::{
 };
 use super::{RecordField, RecordWrite, Reports, WriteRefusal, capitalized};
 use crate::Error;
-use crate::hosts::identity::HostProvider;
 use crate::providers::agents::provider::{CallerLookup, ToolCaller};
+use crate::sessions::identity::HostProvider;
 
 /// `extra` notes one run may hold. The store refuses a write that would exceed it.
 pub const MAX_EXTRA_NOTES: u32 = 12;

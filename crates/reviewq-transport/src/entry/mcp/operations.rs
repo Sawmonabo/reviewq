@@ -2,9 +2,9 @@ use reviewq_agents::tools::managing::{alternatives, list_limit};
 use reviewq_core::Error;
 use reviewq_core::actor::Actor;
 use reviewq_core::events::Snapshot;
-use reviewq_core::hosts::{DeliveryReceipt, MessageBody, MessageReplay, SubmitMessage};
 use reviewq_core::queue::resolve::{self as targets, ResolvedReview, resolve};
 use reviewq_core::queue::{ManagementFilter, RunSummary, project_review};
+use reviewq_core::sessions::{DeliveryReceipt, MessageBody, MessageReplay, SubmitMessage};
 use reviewq_core::transcripts::{ContentRequest, PageRequest};
 use reviewq_protocol::ids::{ReviewId, RunId, SessionKey, SubmissionId};
 use reviewq_protocol::tools::managing::{
@@ -135,7 +135,7 @@ pub(super) async fn get(entry: &Entry, actor: Actor, args: GetReview) -> Result<
             .map(recovery::episode)
             .transpose()?;
         let delivery = if let Some(submission) = args.message_submission_id {
-            let stored = reviewq_core::hosts::receipt(
+            let stored = reviewq_core::sessions::receipt(
                 entry.store.as_ref(),
                 actor.clone(),
                 run.clone(),

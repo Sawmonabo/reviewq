@@ -2,8 +2,8 @@
 
 use std::collections::HashSet;
 
-use reviewq_core::hosts::{Question, QuestionOption};
 use reviewq_core::sessions::visible;
+use reviewq_core::sessions::{Question, QuestionOption};
 use serde::Deserialize;
 
 const MAX_QUESTIONS: usize = 16;

@@ -24,7 +24,6 @@ use super::{
 use crate::Core;
 use crate::Error;
 use crate::actor::Actor;
-use crate::hosts::identity::HostProvider::Claude;
 use crate::queue::ManagementFilter;
 use crate::reports::{
     CardSpan, ClosingCommit, ClosingRead, ClosingSnapshot, CommitKind, Composed, FailureRecord,
@@ -36,6 +35,7 @@ use crate::reports::{
     RevisionEvidence,
 };
 use crate::reports::{settle_due, submit_review};
+use crate::sessions::identity::HostProvider::Claude;
 use reviewq_protocol::api::followups::{NextAction, ResultKind};
 
 #[test]

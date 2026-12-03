@@ -10,8 +10,6 @@ use reviewq_protocol::ids::FindingId;
 use reviewq_protocol::ids::numbers::RecordRevision;
 use reviewq_utils::fs::AbsolutePath;
 
-use crate::hosts::identity::HostProvider::Claude;
-use crate::hosts::run_lead;
 use crate::providers::agents::provider::CallerLookup;
 use crate::reports::draft_pages::DraftEntries;
 use crate::reports::rules::{Settlement, settle};
@@ -19,6 +17,8 @@ use crate::reports::{
     DraftSelection, FindingFields, FindingPatch, NoteKey, NoteWrite, RecordField, RecordReceipt,
     RecordWrite, WriteRefusal,
 };
+use crate::sessions::identity::HostProvider::Claude;
+use crate::sessions::run_lead;
 use crate::{Core, Error};
 use reviewq_protocol::api::reports::{FindingBasis, FindingLocation};
 

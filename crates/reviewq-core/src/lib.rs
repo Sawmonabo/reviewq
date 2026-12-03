@@ -9,9 +9,6 @@ use reviewq_store::{Schema, StoppedStore, Store, StoreIdentity};
 use reviewq_utils::fs::AbsolutePath;
 
 pub use error::{Error, Result};
-/// The old path of `sessions`, for the files that still name it; it goes when the last reader
-/// is updated.
-pub use sessions as hosts;
 pub use sqlite::WATCH_TICK;
 
 use crate::reports::DISPLAY_CACHE;

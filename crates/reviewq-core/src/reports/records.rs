@@ -26,9 +26,9 @@ use super::{
     sections,
 };
 use crate::Error;
-use crate::hosts::identity::HostProvider;
 use crate::providers::agents::provider::{CallerLookup, ToolCaller};
 use crate::queue;
+use crate::sessions::identity::HostProvider;
 
 /// The session a host hook names: the stop gate and the read-back after compaction. A hook
 /// always speaks for the session's own agent, never for a subagent, so only a run's lead

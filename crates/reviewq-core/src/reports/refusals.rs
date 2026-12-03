@@ -7,9 +7,9 @@ use reviewq_protocol::tools::field_errors::FieldError;
 use rusqlite::Connection;
 
 use crate::Error;
-use crate::hosts::identity::HostProvider;
 use crate::providers::agents::provider::{CallerLookup, ToolCaller};
 use crate::reports::rules::may_call;
+use crate::sessions::identity::HostProvider;
 
 /// The caller `lookup` finds on `db`, when it may call `tool`. One check comes first: whether
 /// the call comes from a subagent of a linked review, which is `find` succeeding with a child.

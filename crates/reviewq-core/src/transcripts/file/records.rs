@@ -6,8 +6,8 @@ use struson::reader::{JsonReader, JsonStreamReader, ValueType};
 
 use super::json::{ID_BYTES, NameBudget, capture, display_id, invalid, object, string};
 use crate::Error;
-use crate::hosts::Question;
 use crate::providers::agents::transcript::TranscriptFormat;
+use crate::sessions::Question;
 use crate::transcripts::page::{VisibleKind, VisiblePartKind};
 use crate::transcripts::tools::{self, MAX_PARTS};
 

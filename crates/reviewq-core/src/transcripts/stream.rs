@@ -15,9 +15,9 @@ use super::session::TranscriptSession;
 use super::source::SourceAnchor;
 use super::{State, Transcripts};
 use crate::actor::Actor;
-use crate::hosts::identity::HostProvider;
 use crate::providers::agents::identity::SessionTarget;
 use crate::providers::agents::transcript::LiveTranscript;
+use crate::sessions::identity::HostProvider;
 use crate::{Core, Error};
 
 type SourceKey = (RunId, SessionKey);

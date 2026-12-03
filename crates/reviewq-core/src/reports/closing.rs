@@ -33,9 +33,9 @@ use super::{
     SnapshotFinding, SnapshotGuard, VersionFacts,
 };
 use crate::Error;
-use crate::hosts::identity::HostProvider;
 use crate::providers::agents::provider::{CallerLookup, ToolCaller};
 use crate::rows::parse;
+use crate::sessions::identity::HostProvider;
 
 /// Recomposes after a stale snapshot before a publish gives up.
 pub(super) const MAX_RECOMPOSES: usize = 3;

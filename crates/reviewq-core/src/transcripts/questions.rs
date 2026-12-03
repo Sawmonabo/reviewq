@@ -10,7 +10,7 @@ use reviewq_protocol::ids::ResourceId;
 use reviewq_protocol::ids::numbers::SafeCount;
 
 use crate::Error;
-use crate::hosts::{Question, QuestionOption};
+use crate::sessions::{Question, QuestionOption};
 
 #[derive(Clone, Debug)]
 pub enum QuestionOutcome {

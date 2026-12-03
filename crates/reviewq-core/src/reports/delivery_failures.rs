@@ -9,11 +9,11 @@ use reviewq_protocol::labelled;
 use rusqlite::{Connection, params};
 
 use crate::Error;
-use crate::hosts::identity::LeadTarget;
 use crate::notifications::Observation;
 use crate::notifications::record_notification;
 use crate::reports::{PassId, ReportNotice};
 use crate::rows::{parse, text};
+use crate::sessions::identity::LeadTarget;
 
 labelled!(
     /// Whether a delivery failure still stands, as its row stores it. A publish resolves it.
