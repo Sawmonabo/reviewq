@@ -36,6 +36,7 @@ use crate::{Core, Error};
 use file::FileTranscripts;
 use stream::Watchers;
 
+mod browser_json;
 pub mod content;
 mod cursors;
 pub mod document;

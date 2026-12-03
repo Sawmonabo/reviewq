@@ -3,12 +3,14 @@
 use std::collections::BTreeMap;
 
 use reviewq_protocol::api::sessions::questions as dto;
-use reviewq_protocol::api::transcripts::{TranscriptPart, TranscriptQuestionStatus};
+use reviewq_protocol::api::transcripts::{
+    RecordedAnswer, TranscriptPart, TranscriptQuestionStatus,
+};
 use reviewq_protocol::ids::ResourceId;
 use reviewq_protocol::ids::numbers::SafeCount;
 
 use crate::Error;
-use crate::hosts::Question;
+use crate::hosts::{Question, QuestionOption};
 
 #[derive(Clone, Debug)]
 pub enum QuestionOutcome {
@@ -36,9 +38,56 @@ pub(super) fn question_part(
             QuestionOutcome::Answered(_) => TranscriptQuestionStatus::Answered,
             QuestionOutcome::Closed => TranscriptQuestionStatus::Closed,
         }),
-        selected: outcome.and_then(|outcome| match outcome {
-            QuestionOutcome::Answered(selected) if !selected.is_empty() => Some(selected.clone()),
+        answers: match outcome {
+            Some(QuestionOutcome::Answered(selected)) => answers(questions, selected),
             _ => None,
-        }),
+        },
     })
+}
+
+/// The recorded answers by question ID, split against the shown question of that ID. An ID
+/// with no recorded answer has no entry.
+fn answers(
+    questions: &[Question],
+    selected: &BTreeMap<String, Vec<String>>,
+) -> Option<BTreeMap<String, RecordedAnswer>> {
+    let answers: BTreeMap<_, _> = selected
+        .iter()
+        .filter(|(_, recorded)| !recorded.is_empty())
+        .map(|(id, recorded)| {
+            let question = questions
+                .iter()
+                .find(|question| !question.secret && &question.id == id);
+            (id.clone(), split(question, recorded))
+        })
+        .collect();
+    (!answers.is_empty()).then_some(answers)
+}
+
+/// Which recorded answers mark an option chosen and which show as written. Some agents join
+/// several choices with commas, so when one answer holds a comma and so does an option label of
+/// a multiple-choice question, the answer cannot be split and shows as written. Otherwise every
+/// answer marks its option, and an answer that is no option's label also shows as written.
+fn split(question: Option<&Question>, recorded: &[String]) -> RecordedAnswer {
+    let (multi_select, options): (bool, &[QuestionOption]) = question
+        .map_or((false, &[]), |question| {
+            (question.multi_select, &question.options)
+        });
+    let ambiguous = multi_select
+        && matches!(recorded, [answer] if answer.contains(','))
+        && options.iter().any(|option| option.label.contains(','));
+    if ambiguous {
+        return RecordedAnswer {
+            chosen: Vec::new(),
+            written: recorded.to_vec(),
+        };
+    }
+    RecordedAnswer {
+        chosen: recorded.to_vec(),
+        written: recorded
+            .iter()
+            .filter(|answer| !options.iter().any(|option| &option.label == *answer))
+            .cloned()
+            .collect(),
+    }
 }

@@ -1,16 +1,17 @@
 import type { VirtualItem } from "@tanstack/react-virtual";
 import type { ComponentProps } from "react";
 import type { HostProviderDto } from "../../../api/generated";
-import { EntryBody } from "./EntryBody";
+import { ItemBody } from "./ItemBody";
 import { ItemHeading } from "./ItemHeading";
 import { messageAuthor } from "./message-author";
 import { historyId } from "./timeline-rows";
 import type { VisibleRow } from "./timeline-rows";
-import { FileReadPack, ToolRunHeader } from "./ToolActivity";
+import { FileReadPack } from "./FileReadPack";
+import { ToolRunHeader } from "./ToolActivity";
 import { toolOnly } from "./tool-activity";
 import type { ReadTarget, ToolRun } from "./tool-activity";
 
-type BodyProps = ComponentProps<typeof EntryBody>;
+type BodyProps = ComponentProps<typeof ItemBody>;
 type Props = Omit<
   BodyProps,
   "entry" | "delivery" | "provisional" | "generation" | "onMoreParts" | "onReference"
@@ -84,7 +85,7 @@ export function TimelineRow({
       {!justTools && <ItemHeading row={row} author={author} provider={provider} />}
       <div className="message-body stack">
         {generation && (
-          <EntryBody
+          <ItemBody
             key={generation}
             {...body}
             generation={generation}

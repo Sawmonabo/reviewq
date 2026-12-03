@@ -77,6 +77,10 @@ pub struct TranscriptPlan {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(with = "Vec<PlanTask>")]
     pub tasks: Option<Vec<PlanTask>>,
+    /// The agent's note above its tasks, when the plan was read from its text.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "String")]
+    pub explanation: Option<String>,
 }
 
 #[derive(Serialize)]

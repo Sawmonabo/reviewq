@@ -1,5 +1,6 @@
 import type { Question } from "../../../../api/generated";
-import { QuestionOptions, QuestionWording } from "./QuestionField";
+import { QuestionOptions } from "./QuestionOptions";
+import { QuestionWording } from "./QuestionWording";
 
 export function QuestionContent({
   items,

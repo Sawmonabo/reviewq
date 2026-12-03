@@ -346,8 +346,13 @@ pub enum TranscriptPart {
         call_id: TranscriptItemId,
         name: String,
         label: &'static str,
+        tool_kind: ToolKind,
         state: TranscriptToolState,
         text: TranscriptText,
+        /// The call's main argument, such as its command, path or query, cut short.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[schemars(with = "String")]
+        detail: Option<String>,
         content_ref: Option<TranscriptCursor>,
     },
     ToolResult {
@@ -390,10 +395,18 @@ pub enum TranscriptPart {
         #[serde(skip_serializing_if = "Option::is_none")]
         #[schemars(with = "TranscriptQuestionStatus")]
         status: Option<TranscriptQuestionStatus>,
+        /// The recorded answers, by question ID, for each question that has any.
         #[serde(skip_serializing_if = "Option::is_none")]
-        #[schemars(with = "BTreeMap<String, Vec<String>>")]
-        selected: Option<BTreeMap<String, Vec<String>>>,
+        #[schemars(with = "BTreeMap<String, RecordedAnswer>")]
+        answers: Option<BTreeMap<String, RecordedAnswer>>,
     },
+}
+
+/// A question's recorded answers: the options marked chosen, and the answers shown as written.
+#[derive(Debug, Serialize, schemars::JsonSchema)]
+pub struct RecordedAnswer {
+    pub chosen: Vec<String>,
+    pub written: Vec<String>,
 }
 
 labelled!(
@@ -409,6 +422,24 @@ labelled!(
         Completed => "completed",
         Failed => "failed",
         Unknown => "unknown",
+    }
+);
+
+labelled!(
+    /// What a tool call does, which sets how it is drawn.
+    ToolKind {
+        Command => "command",
+        Read => "read",
+        Search => "search",
+        Edit => "edit",
+        Web => "web",
+        Image => "image",
+        Agent => "agent",
+        Message => "message",
+        Plan => "plan",
+        Question => "question",
+        Plugin => "plugin",
+        Other => "other",
     }
 );
 

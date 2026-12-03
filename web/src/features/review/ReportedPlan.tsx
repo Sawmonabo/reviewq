@@ -1,4 +1,3 @@
-import type { PlanTask } from "../../api/generated";
 import { readPlan } from "../../api/review";
 import { MarkdownContent } from "../../components/markdown/MarkdownContent";
 import { Notice } from "../../components/Notice";
@@ -18,10 +17,8 @@ export function ReportedPlan({ runId, sessionKey }: Props) {
   );
   const part = plan.data?.plan?.part;
   const text = typeof part?.text === "string" ? part.text : undefined;
-  const normalized = plan.data?.tasks?.length ? plan.data.tasks : undefined;
-  const native = text && !normalized ? readNativePlan(text) : undefined;
-  const tasks = normalized ?? native?.tasks;
-  const prose = normalized ? undefined : native ? native.explanation : text;
+  const tasks = plan.data?.tasks;
+  const prose = tasks?.length ? plan.data?.explanation : text;
   if (!plan.error && !prose && !tasks?.length) return null;
   return (
     <div className="stack">
@@ -53,40 +50,4 @@ export function ReportedPlan({ runId, sessionKey }: Props) {
       ) : null}
     </div>
   );
-}
-
-function readNativePlan(source: string): { tasks: PlanTask[]; explanation?: string } | undefined {
-  if (source.length > 64_000) return;
-  const first = source.trimStart()[0];
-  if (first !== "[" && first !== "{") return;
-  let value: unknown;
-  try {
-    value = JSON.parse(source);
-  } catch {
-    return;
-  }
-  const plan = object(value);
-  const rows: unknown = plan?.plan ?? value;
-  if (!Array.isArray(rows) || !rows.length || rows.length > 100) return;
-  const tasks: PlanTask[] = [];
-  for (const [index, row] of rows.entries()) {
-    const task = object(row);
-    const status = task?.status === "inProgress" ? "in_progress" : task?.status;
-    if (
-      typeof task?.step !== "string" ||
-      !task.step.trim() ||
-      (status !== "pending" && status !== "in_progress" && status !== "completed")
-    )
-      return;
-    tasks.push({ id: String(index), title: task.step, status });
-  }
-  return {
-    tasks,
-    ...(typeof plan?.explanation === "string" ? { explanation: plan.explanation } : {}),
-  };
-}
-
-function object(value: unknown): Record<string, unknown> | undefined {
-  if (value && typeof value === "object" && !Array.isArray(value))
-    return value as Record<string, unknown>;
 }

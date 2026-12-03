@@ -1,9 +1,10 @@
 import { useId, useRef, useState } from "react";
-import type { Choice, Question } from "../../../../api/generated";
+import type { Question } from "../../../../api/generated";
 import { Notice } from "../../../../components/Notice";
 import { readQuestionDraft, writeQuestionDraft } from "../../../../lib/question-draft";
 import { useDraft } from "../../useDraft";
 import type { DraftStore } from "../../../../lib/drafts";
+import { QuestionWording } from "./QuestionWording";
 
 export function QuestionField({
   question,
@@ -115,123 +116,4 @@ export function QuestionField({
       {limited && <Notice>Draft storage full. Free space before adding more text.</Notice>}
     </fieldset>
   );
-}
-
-export function SecretQuestionField({ question }: { readonly question: Question }) {
-  const [other, setOther] = useState(false);
-  const options = question.options;
-  return (
-    <fieldset className="question-field" data-question={question.id}>
-      <legend>
-        <QuestionWording question={question} />
-      </legend>
-      {options.length > 0 && (
-        <label className="field">
-          Private selection
-          <select
-            name={secretName(question.id, "choice")}
-            data-private-answer
-            autoComplete="off"
-            defaultValue=""
-            onChange={(event) => setOther(event.currentTarget.value === "other")}
-          >
-            <option value="">Choose an answer</option>
-            {options.map((option, index) => (
-              <option key={option.label} value={index}>
-                {option.label}
-                {option.description && ` · ${option.description}`}
-              </option>
-            ))}
-            {question.isOther && <option value="other">Other</option>}
-          </select>
-        </label>
-      )}
-      {(!options.length || other) && (
-        <label className="field">
-          Secret answer
-          <input
-            type="password"
-            name={secretName(question.id, "text")}
-            data-private-answer
-            autoComplete="off"
-            maxLength={8192}
-          />
-        </label>
-      )}
-    </fieldset>
-  );
-}
-
-export function QuestionOptions({
-  options,
-  selected,
-  multiSelect = false,
-}: {
-  readonly options: readonly Choice[];
-  readonly multiSelect?: boolean;
-  readonly selected?: readonly string[] | undefined;
-}) {
-  // Claude joins multiple selections with commas, including commas inside native labels.
-  const ambiguous =
-    multiSelect &&
-    selected?.length === 1 &&
-    selected[0]?.includes(",") &&
-    options.some(({ label }) => label.includes(","));
-  const chosen = ambiguous ? undefined : selected;
-  const other = ambiguous
-    ? selected
-    : selected?.filter((answer) => !options.some(({ label }) => label === answer));
-  return (
-    <>
-      {options.length > 0 && (
-        <ul>
-          {options.map((option) => (
-            <li key={option.label}>
-              {option.label}
-              {chosen?.includes(option.label) && (
-                <small className="question-chosen">Selected</small>
-              )}
-              {option.description && ` · ${option.description}`}
-              {option.preview && <span className="question-preview">{option.preview}</span>}
-            </li>
-          ))}
-        </ul>
-      )}
-      {other?.map((answer) => (
-        <p className="question-written-answer" key={answer}>
-          <strong>Recorded answer</strong> {answer}
-        </p>
-      ))}
-    </>
-  );
-}
-
-export function QuestionWording({ question }: { readonly question: Question }) {
-  return (
-    <>
-      {question.header && question.question && question.header !== question.question && (
-        <small>{question.header}</small>
-      )}
-      {question.question || question.header}
-    </>
-  );
-}
-
-export function secretAnswer(form: HTMLFormElement, question: Question) {
-  const choice = form.elements.namedItem(secretName(question.id, "choice"));
-  if (choice instanceof HTMLSelectElement && choice.value !== "other")
-    return choice.value ? (question.options[Number(choice.value)]?.label ?? "") : "";
-  const input = form.elements.namedItem(secretName(question.id, "text"));
-  return input instanceof HTMLInputElement ? input.value : "";
-}
-
-export function clearSecrets(form: HTMLFormElement | null) {
-  for (const input of form?.querySelectorAll<HTMLInputElement | HTMLSelectElement>(
-    "[data-private-answer]",
-  ) ?? [])
-    input.value = "";
-}
-
-function secretName(id: string, kind: "choice" | "text") {
-  return `native-private-${kind}-${id}`;
 }

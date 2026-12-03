@@ -6,8 +6,9 @@ import type {
   TranscriptPart,
 } from "../../../api/generated";
 import type { SessionAddress } from "../../../api/transcripts";
+import { reasonLabel } from "../../../lib/presentation";
 import { ExpandedOutput } from "./output/ExpandedOutput";
-import { ToolHeading } from "./ToolActivity";
+import { ToolHeading } from "./ToolHeading";
 import { groupParts, openKey } from "./tool-activity";
 import type { ToolCatalog } from "./tool-activity";
 import { MarkdownContent } from "../../../components/markdown/MarkdownContent";
@@ -15,7 +16,7 @@ import type { ProvisionalReply } from "./timeline-rows";
 import { inlineProseReference } from "./useInlineProse";
 import type { InlineProse } from "./useInlineProse";
 import type { FoundOutput } from "./find/destination";
-import { QuestionEntry } from "./questions/QuestionEntry";
+import { QuestionRow } from "./questions/QuestionRow";
 import type { Questions } from "./questions/useQuestions";
 
 type Props = {
@@ -39,7 +40,7 @@ type Props = {
   readonly observeQuestion: (node: HTMLElement, key: string) => () => void;
 };
 
-export function EntryBody({
+export function ItemBody({
   entry,
   delivery,
   preferReceipt,
@@ -124,13 +125,13 @@ export function EntryBody({
   function value(current: TranscriptItem, part: TranscriptPart, key: string) {
     if (part.kind === "user_question")
       return (
-        <QuestionEntry
+        <QuestionRow
           key={key}
           requestId={part.requestId}
           turnId={current.turnId}
           itemId={current.entryId}
           {...(part.status ? { recordedStatus: part.status } : {})}
-          {...(part.selected ? { selected: part.selected } : {})}
+          {...(part.answers ? { answers: part.answers } : {})}
           items={part.questions}
           questions={questions}
           observe={observeQuestion}
@@ -228,7 +229,7 @@ export function EntryBody({
             </blockquote>
           )}
           {receiptText && <MarkdownContent source={receiptText} />}
-          {outcomeDetail && <small className="meta">{outcomeDetail}</small>}
+          {outcomeDetail && <small className="meta">{reasonLabel(outcomeDetail)}</small>}
         </div>
       )}
       {!receiptText && body}

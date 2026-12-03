@@ -1,11 +1,12 @@
-//! Tool parts of a transcript row: their bodies, labels and states.
+//! Tool parts of a transcript row: their bodies, labels, kinds, details and states.
 
 use std::io::{self, Read, Write};
 
-use reviewq_protocol::api::transcripts::TranscriptToolState;
+use reviewq_protocol::api::transcripts::{ToolKind, TranscriptToolState};
 use struson::reader::{JsonReader, JsonStreamReader, ValueType};
 use struson::writer::{JsonStreamWriter, JsonWriter};
 
+use super::browser_json::{self, cut_utf16, js_trim};
 use super::file::json::NameBudget;
 use super::file::json::{capture, invalid};
 use super::file::records::{StringSpan, Text, Window};
@@ -13,6 +14,21 @@ use crate::Error;
 
 pub const MAX_PARTS: u16 = 32;
 const AUX_PREVIEW_BYTES: usize = 256;
+/// The arguments a call's detail is taken from, the first that holds text.
+const DETAIL_KEYS: [&str; 8] = [
+    "file_path",
+    "filePath",
+    "path",
+    "command",
+    "cmd",
+    "query",
+    "pattern",
+    "url",
+];
+/// UTF-16 units of a command written as plain text that its detail keeps.
+const COMMAND_DETAIL_UNITS: usize = 180;
+/// UTF-16 units of an argument that a detail keeps.
+const ARGUMENT_DETAIL_UNITS: usize = 200;
 
 struct Slice<'a> {
     window: Window,
@@ -146,5 +162,96 @@ pub fn state(value: Option<&str>) -> TranscriptToolState {
         Some("completed" | "success") => TranscriptToolState::Completed,
         Some("failed" | "error" | "declined") => TranscriptToolState::Failed,
         _ => TranscriptToolState::Unknown,
+    }
+}
+
+/// What a call with this label does, tested in this order.
+pub(super) fn kind(label: &str) -> ToolKind {
+    match label {
+        "CommandExecution" | "CodeExecution" => ToolKind::Command,
+        "FileRead" => ToolKind::Read,
+        _ if label.ends_with("Search") && !label.starts_with("Web") => ToolKind::Search,
+        _ if label.ends_with("Edit") => ToolKind::Edit,
+        _ if label.starts_with("Web") => ToolKind::Web,
+        _ if label.starts_with("Image") => ToolKind::Image,
+        "AgentMessage" | "AgentFollowup" => ToolKind::Message,
+        _ if label.starts_with("Agent") => ToolKind::Agent,
+        "Plan" | "Task" => ToolKind::Plan,
+        "UserQuestion" => ToolKind::Question,
+        "MCP" | "McpToolCall" | "DynamicToolCall" => ToolKind::Plugin,
+        _ => ToolKind::Other,
+    }
+}
+
+/// A call's main argument from its text as sent: a command's first line when the text is not
+/// a JSON object, or else the first of `DETAIL_KEYS` whose last value is text that is not blank.
+/// A text cut short is not valid JSON, so it has no detail.
+pub(super) fn detail(kind: ToolKind, text: &str) -> Option<String> {
+    let value = js_trim(text);
+    if value.is_empty() {
+        return None;
+    }
+    if !value.starts_with('{') {
+        let line = value.split('\n').next().unwrap_or(value);
+        return (kind == ToolKind::Command).then(|| cut_utf16(line, COMMAND_DETAIL_UNITS));
+    }
+    let mut found: [Option<String>; DETAIL_KEYS.len()] = Default::default();
+    browser_json::read(value, |reader| {
+        reader.begin_object()?;
+        while reader.has_next()? {
+            let name = reader.next_name()?;
+            let Some(slot) = DETAIL_KEYS.iter().position(|key| *key == name) else {
+                reader.skip_value()?;
+                continue;
+            };
+            found[slot] = if reader.peek()? == ValueType::String {
+                let field = js_trim(reader.next_str()?);
+                (!field.is_empty()).then(|| cut_utf16(field, ARGUMENT_DETAIL_UNITS))
+            } else {
+                reader.skip_value()?;
+                None
+            };
+        }
+        reader.end_object()
+    })?;
+    found.into_iter().flatten().next()
+}
+
+#[cfg(test)]
+mod tests {
+    use reviewq_protocol::api::transcripts::ToolKind;
+
+    use super::detail;
+
+    /// The detail reads what `JSON.parse` reads and trims and cuts as the browser did; a JSON
+    /// reader with a depth limit, number limits or no lone surrogates would lose these.
+    #[test]
+    fn detail_reads_arguments_as_the_browser_did() {
+        let deep = format!(
+            r#"{{"x":{}{},"cmd":"deep"}}"#,
+            "[".repeat(300),
+            "]".repeat(300)
+        );
+        let paired = format!(r#"{{"url":"{}😀"}}"#, "a".repeat(199));
+        let cases = [
+            (r#"{"path":"\uD800x"}"#, Some("\u{FFFD}x".to_owned())),
+            (r#"{"path":"\\uD800"}"#, Some(r"\uD800".to_owned())),
+            (r#"{"n":1e400,"path":"big"}"#, Some("big".to_owned())),
+            (&deep, Some("deep".to_owned())),
+            (r#"{"path":"a","path":5,"cmd":"c"}"#, Some("c".to_owned())),
+            (r#"{"path":"  ","query":"q"}"#, Some("q".to_owned())),
+            (&paired, Some(format!("{}\u{FFFD}", "a".repeat(199)))),
+            ("\u{FEFF}{\"path\":\"p\"}\u{FEFF}", Some("p".to_owned())),
+            ("\u{85}{\"path\":\"p\"}", None),
+            (r#"{"path":"cut sho"#, None),
+        ];
+        for (text, expected) in cases {
+            assert_eq!(detail(ToolKind::Read, text), expected, "{text}");
+        }
+        assert_eq!(
+            detail(ToolKind::Command, " ls -la\r\nsecond"),
+            Some("ls -la\r".to_owned())
+        );
+        assert_eq!(detail(ToolKind::Read, "ls -la"), None);
     }
 }

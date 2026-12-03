@@ -15,7 +15,7 @@ use super::content::{self, ContentReference, FileContentRef};
 use super::cursors::{self, Address, Cursor, PAGE_CURSOR, parse, parts_cursor};
 use super::page::{VisibleItem, VisibleKind, VisiblePage, VisiblePart, VisiblePartKind};
 use super::source::Position;
-use super::{State, Transcripts, questions};
+use super::{State, Transcripts, questions, tools};
 use crate::actor::Actor;
 use crate::hosts::display_message_id;
 use crate::{Core, Error};
@@ -330,15 +330,20 @@ pub(super) fn visible_part(
             name,
             label,
             state,
-        } => TranscriptPart::ToolCall {
-            native_index: SafeCount::new(u64::from(part.index)),
-            call_id: TranscriptItemId::new(call.as_str()).map_err(|_| Error::Internal)?,
-            name: name.clone(),
-            label,
-            state: *state,
-            text,
-            content_ref,
-        },
+        } => {
+            let tool_kind = tools::kind(label);
+            TranscriptPart::ToolCall {
+                native_index: SafeCount::new(u64::from(part.index)),
+                call_id: TranscriptItemId::new(call.as_str()).map_err(|_| Error::Internal)?,
+                name: name.clone(),
+                label,
+                tool_kind,
+                state: *state,
+                detail: tools::detail(tool_kind, &part.text),
+                text,
+                content_ref,
+            }
+        }
         VisiblePartKind::ToolResult { call, state } => TranscriptPart::ToolResult {
             native_index: SafeCount::new(u64::from(part.index)),
             call_id: TranscriptItemId::new(call.as_str()).map_err(|_| Error::Internal)?,

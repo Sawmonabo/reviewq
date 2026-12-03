@@ -1,33 +1,29 @@
-import type { TranscriptItem, TranscriptPart, TranscriptToolState } from "../../../api/generated";
+import type {
+  ToolKind,
+  TranscriptItem,
+  TranscriptPart,
+  TranscriptToolState,
+} from "../../../api/generated";
 import { historyKey } from "./timeline-window";
 
 type CallPart = Extract<TranscriptPart, { kind: "tool_call" }>;
 type ToolPart = Extract<TranscriptPart, { kind: "tool_call" | "tool_result" }>;
 
-export type ToolKind =
-  | "command"
-  | "read"
-  | "search"
-  | "edit"
-  | "web"
-  | "image"
-  | "agent"
-  | "message"
-  | "plan"
-  | "question"
-  | "plugin"
-  | "other";
-
 export type ToolCall = {
   readonly label: string;
-  readonly nativeName?: string;
+  readonly kind: ToolKind;
+  readonly toolName?: string;
   readonly detail?: string;
 };
 
 export type ToolCatalog = ReadonlyMap<string, ToolCall>;
 
 export type ToolSummary = {
-  readonly families: readonly { readonly label: string; readonly count: number }[];
+  readonly families: readonly {
+    readonly label: string;
+    readonly kind: ToolKind;
+    readonly count: number;
+  }[];
   readonly count: number;
   readonly failed: number;
   readonly running: number;
@@ -53,14 +49,14 @@ export type ReadPack = {
   readonly summary: ToolSummary;
 };
 
-type NativeRow = {
+type ItemRow = {
   readonly kind: "native";
   readonly id: string;
   readonly entry: TranscriptItem;
   readonly grouped: boolean;
 };
 
-export type ActivityRow = NativeRow | ToolRun | ReadPack;
+export type ActivityRow = ItemRow | ToolRun | ReadPack;
 
 type PartGroup =
   | { readonly kind: "prose"; readonly part: TranscriptPart }
@@ -97,7 +93,7 @@ export function activityRows(
     const first = entries[index];
     if (!first) break;
     if (!canGroup(first, known)) {
-      rows.push(native(first));
+      rows.push(item(first));
       index += 1;
       continue;
     }
@@ -129,7 +125,7 @@ export function activityRows(
       rows.push({ kind: "tool-run", id, anchorId, members, summary, open });
       if (open) rows.push(...expandedRows(run, known, expandedReads, clipped, groupKeys));
     } else {
-      rows.push(...run.map((entry) => native(entry)));
+      rows.push(...run.map((entry) => item(entry)));
     }
     index = end;
   }
@@ -159,7 +155,7 @@ export function groupParts(
     const previous = groups.at(-1);
     const sameCall = previous?.kind === "tool" && previous.callId === part.callId;
     const call = local.get(part.callId) ??
-      known.get(callKey(entry, part.callId)) ?? { label: "ToolCall" };
+      known.get(callKey(entry, part.callId)) ?? { label: "ToolCall", kind: "other" };
     const state = part.state === "unknown" && sameCall ? previous.state : part.state;
     const group: PartGroup = {
       kind: "tool",
@@ -172,21 +168,6 @@ export function groupParts(
     else groups.push(group);
   }
   return groups;
-}
-
-export function toolKind(label: string): ToolKind {
-  if (label === "CommandExecution" || label === "CodeExecution") return "command";
-  if (label === "FileRead") return "read";
-  if (label.endsWith("Search") && !label.startsWith("Web")) return "search";
-  if (label.endsWith("Edit")) return "edit";
-  if (label.startsWith("Web")) return "web";
-  if (label.startsWith("Image")) return "image";
-  if (label === "AgentMessage" || label === "AgentFollowup") return "message";
-  if (label.startsWith("Agent")) return "agent";
-  if (label === "Plan" || label === "Task") return "plan";
-  if (label === "UserQuestion") return "question";
-  if (label === "MCP" || label === "McpToolCall" || label === "DynamicToolCall") return "plugin";
-  return "other";
 }
 
 export function openKey(entryId: string, callId: string) {
@@ -205,7 +186,7 @@ function expandedRows(
     const first = run[index];
     if (!first) break;
     if (!onlyReads(first, known)) {
-      rows.push(native(first, true));
+      rows.push(item(first, true));
       index += 1;
       continue;
     }
@@ -240,13 +221,13 @@ function expandedRows(
         files: [...files.values()],
         summary,
       });
-    } else rows.push(...reads.map((entry) => native(entry, true)));
+    } else rows.push(...reads.map((entry) => item(entry, true)));
     index = end;
   }
   return rows;
 }
 
-function native(entry: TranscriptItem, grouped = false): NativeRow {
+function item(entry: TranscriptItem, grouped = false): ItemRow {
   return { kind: "native", id: historyKey(entry), entry, grouped };
 }
 
@@ -259,14 +240,14 @@ function canGroup(entry: TranscriptItem, known: ToolCatalog) {
     !entry.partsCursor &&
     toolOnly(entry) &&
     entry.parts.every(
-      (part) => !isTool(part) || known.get(callKey(entry, part.callId))?.label !== "UserQuestion",
+      (part) => !isTool(part) || known.get(callKey(entry, part.callId))?.kind !== "question",
     )
   );
 }
 
 function onlyReads(entry: TranscriptItem, known: ToolCatalog) {
   return entry.parts.every(
-    (part) => isTool(part) && known.get(callKey(entry, part.callId))?.label === "FileRead",
+    (part) => isTool(part) && known.get(callKey(entry, part.callId))?.kind === "read",
   );
 }
 
@@ -275,7 +256,7 @@ function summarize(
   known: ToolCatalog,
   partial: boolean,
 ): ToolSummary {
-  const calls = new Map<string, { label: string; state: TranscriptToolState }>();
+  const calls = new Map<string, { label: string; kind: ToolKind; state: TranscriptToolState }>();
   for (const entry of entries) {
     for (const part of entry.parts) {
       if (!isTool(part)) continue;
@@ -283,19 +264,20 @@ function summarize(
       const call = known.get(key);
       if (!call) partial = true;
       const state = part.state === "unknown" ? (calls.get(key)?.state ?? part.state) : part.state;
-      calls.set(key, { label: call?.label ?? "ToolCall", state });
+      calls.set(key, { label: call?.label ?? "ToolCall", kind: call?.kind ?? "other", state });
     }
   }
-  const families = new Map<string, number>();
+  const families = new Map<string, { kind: ToolKind; count: number }>();
   let failed = 0;
   let running = 0;
-  for (const { label, state } of calls.values()) {
-    families.set(label, (families.get(label) ?? 0) + 1);
+  for (const { label, kind, state } of calls.values()) {
+    const family = families.get(label);
+    families.set(label, { kind: family?.kind ?? kind, count: (family?.count ?? 0) + 1 });
     if (state === "failed") failed += 1;
     if (state === "running") running += 1;
   }
   return {
-    families: [...families].map(([label, count]) => ({ label, count })),
+    families: [...families].map(([label, { kind, count }]) => ({ label, kind, count })),
     count: calls.size,
     failed,
     running,
@@ -309,36 +291,11 @@ function callKey(entry: TranscriptItem, callId: string) {
 
 function describeCall(part: CallPart): ToolCall {
   const label = part.label || "ToolCall";
-  const nativeName = part.name === label ? undefined : part.name;
-  const detail = argumentDetail(part.text, toolKind(label));
-  return { label, ...(nativeName ? { nativeName } : {}), ...(detail ? { detail } : {}) };
-}
-
-function argumentDetail(text: string, kind: ToolKind) {
-  const value = text.trim();
-  if (!value) return undefined;
-  if (!value.startsWith("{"))
-    return kind === "command" ? value.split("\n", 1)[0]?.slice(0, 180) : undefined;
-  try {
-    const parsed: unknown = JSON.parse(value);
-    if (!parsed || typeof parsed !== "object") return undefined;
-    for (const key of [
-      "file_path",
-      "filePath",
-      "path",
-      "command",
-      "cmd",
-      "query",
-      "pattern",
-      "url",
-    ] as const) {
-      if (key in parsed) {
-        const field: unknown = (parsed as Record<string, unknown>)[key];
-        if (typeof field === "string" && field.trim()) return field.trim().slice(0, 200);
-      }
-    }
-  } catch {
-    // A truncated native argument has no reliable structured summary.
-  }
-  return undefined;
+  const toolName = part.name === label ? undefined : part.name;
+  return {
+    label,
+    kind: part.toolKind,
+    ...(toolName ? { toolName } : {}),
+    ...(part.detail ? { detail: part.detail } : {}),
+  };
 }

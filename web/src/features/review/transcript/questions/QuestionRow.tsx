@@ -7,7 +7,7 @@ import {
   useSyncExternalStore,
 } from "react";
 import { ApiResponseError } from "../../../../api/client";
-import type { Form, Question } from "../../../../api/generated";
+import type { Form, Question, RecordedAnswer } from "../../../../api/generated";
 import { readQuestion } from "../../../../api/transcripts";
 import type { QuestionAddress } from "../../../../api/transcripts";
 import { Notice } from "../../../../components/Notice";
@@ -16,7 +16,7 @@ import { describeError } from "../../../../lib/presentation";
 import { questionDraftPrefix } from "../../../../lib/draft-keys";
 import { questionDraftValues } from "../../../../lib/question-draft";
 import { questionKey } from "./question-key";
-import { QuestionOptions } from "./QuestionField";
+import { QuestionOptions } from "./QuestionOptions";
 import { QuestionContent } from "./QuestionContent";
 import { QuestionPrompt } from "./QuestionPrompt";
 import { QuestionStatus } from "./QuestionStatus";
@@ -24,13 +24,14 @@ import { canAnswer, needsResponse, questionResources } from "./useQuestions";
 import type { Questions } from "./useQuestions";
 
 type Observe = (element: HTMLElement, key: string) => () => void;
+type Answers = Readonly<Record<string, RecordedAnswer>>;
 
-export function QuestionEntry({
+export function QuestionRow({
   requestId,
   itemId,
   turnId,
   recordedStatus,
-  selected,
+  answers,
   items,
   questions,
   observe,
@@ -39,12 +40,12 @@ export function QuestionEntry({
   readonly itemId: string;
   readonly turnId: string | null;
   readonly recordedStatus?: "answered" | "closed";
-  readonly selected?: Readonly<Record<string, readonly string[]>>;
+  readonly answers?: Answers;
   readonly items: readonly Question[];
   readonly questions: Questions;
   readonly observe: Observe;
 }) {
-  // Claude transcript rows identify the assistant message and tool invocation.
+  // Some agents' transcript rows identify the assistant message and tool invocation.
   // Only a live, scoped form supplies its native turn for answering.
   const address: QuestionAddress | null = turnId === null ? null : { requestId, itemId, turnId };
   const key = address ? questionKey(address) : requestId;
@@ -167,7 +168,7 @@ export function QuestionEntry({
           (address && !known && !recordedStatus) ||
           hasDraft ||
           displayed.some(
-            (question) => question.options.length || selected?.[question.id]?.length,
+            (question) => question.options.length || answered(answers?.[question.id]),
           )) && (
           <details
             className="question-inspection"
@@ -177,7 +178,7 @@ export function QuestionEntry({
             {inspecting && (
               <QuestionDetails
                 items={displayed}
-                selected={selected}
+                answers={answers}
                 form={form}
                 prefix={prefix}
                 store={store}
@@ -195,7 +196,7 @@ export function QuestionEntry({
 
 function QuestionDetails({
   items,
-  selected,
+  answers,
   form,
   prefix,
   store,
@@ -205,7 +206,7 @@ function QuestionDetails({
   onRetry,
 }: {
   readonly items: readonly Question[];
-  readonly selected: Readonly<Record<string, readonly string[]>> | undefined;
+  readonly answers: Answers | undefined;
   readonly form: Form | undefined;
   readonly prefix: string;
   readonly store: Questions["store"];
@@ -230,14 +231,10 @@ function QuestionDetails({
       {outcome && <p className="meta">{outcome}</p>}
       {items.map(
         (question) =>
-          (question.options.length > 0 || selected?.[question.id]?.length) && (
+          (question.options.length > 0 || answered(answers?.[question.id])) && (
             <div key={question.id}>
               {items.length > 1 && <strong>{question.header || question.question}</strong>}
-              <QuestionOptions
-                options={question.options}
-                multiSelect={question.multiSelect ?? false}
-                selected={selected?.[question.id]}
-              />
+              <QuestionOptions options={question.options} answer={answers?.[question.id]} />
             </div>
           ),
       )}
@@ -272,6 +269,10 @@ function QuestionDetails({
           ))}
     </div>
   );
+}
+
+function answered(answer: RecordedAnswer | undefined) {
+  return answer !== undefined && answer.chosen.length + answer.written.length > 0;
 }
 
 function outcomeLabel(status: Form["status"] | undefined) {

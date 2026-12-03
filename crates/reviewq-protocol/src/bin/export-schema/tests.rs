@@ -9,7 +9,7 @@ use reviewq_protocol::api::sessions::QuestionState;
 use reviewq_protocol::api::sessions::questions::{Choice, Form, Question};
 use reviewq_protocol::api::transcripts::navigation::{NavigationPage, PromptGroup, TranscriptPlan};
 use reviewq_protocol::api::transcripts::{
-    TranscriptAvailability, TranscriptItem, TranscriptPage, TranscriptPart,
+    RecordedAnswer, TranscriptAvailability, TranscriptItem, TranscriptPage, TranscriptPart,
     TranscriptQuestionStatus, TranscriptText, TranscriptWindow,
 };
 use reviewq_protocol::events::ResourceKey;
@@ -104,6 +104,7 @@ fn every_schema_override_accepts_its_own_json() {
             availability: TranscriptAvailability::Available,
             plan: None,
             tasks: Some(Vec::new()),
+            explanation: Some("Check the guard first.".into()),
         }),
         accepts(&form()),
         accepts(&choice()),
@@ -208,7 +209,13 @@ fn question_part() -> TranscriptPart {
         request_id: ResourceId::new("request-1").unwrap(),
         questions: vec![question()],
         status: Some(TranscriptQuestionStatus::Answered),
-        selected: Some(BTreeMap::from([("q1".into(), vec!["Yes".into()])])),
+        answers: Some(BTreeMap::from([(
+            "q1".into(),
+            RecordedAnswer {
+                chosen: vec!["Yes".into()],
+                written: Vec::new(),
+            },
+        )])),
     }
 }
 

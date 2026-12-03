@@ -831,12 +831,17 @@ export type TranscriptPart =
   | {
       callId: TranscriptItemId;
       contentRef: TranscriptCursor | null;
+      /**
+       * The call's main argument, such as its command, path or query, cut short.
+       */
+      detail?: string;
       kind: "tool_call";
       label: string;
       name: string;
       nativeIndex?: SafeCount;
       state: TranscriptToolState;
       text: TranscriptText;
+      toolKind: ToolKind;
       [k: string]: unknown;
     }
   | {
@@ -867,13 +872,16 @@ export type TranscriptPart =
       [k: string]: unknown;
     }
   | {
+      /**
+       * The recorded answers, by question ID, for each question that has any.
+       */
+      answers?: {
+        [k: string]: RecordedAnswer;
+      };
       kind: "user_question";
       nativeIndex?: SafeCount;
       questions: Question[];
       requestId: ResourceId;
-      selected?: {
-        [k: string]: string[];
-      };
       status?: TranscriptQuestionStatus;
       [k: string]: unknown;
     };
@@ -889,6 +897,25 @@ export type TranscriptText = string;
  * via the `definition` "TranscriptToolState".
  */
 export type TranscriptToolState = "running" | "completed" | "failed" | "unknown";
+/**
+ * What a tool call does, which sets how it is drawn.
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "ToolKind".
+ */
+export type ToolKind =
+  | "command"
+  | "read"
+  | "search"
+  | "edit"
+  | "web"
+  | "image"
+  | "agent"
+  | "message"
+  | "plan"
+  | "question"
+  | "plugin"
+  | "other";
 /**
  * This interface was referenced by `ApiSchema`'s JSON-Schema
  * via the `definition` "TranscriptQuestionStatus".
@@ -3356,6 +3383,17 @@ export interface PlanItem {
   [k: string]: unknown;
 }
 /**
+ * A question's recorded answers: the options marked chosen, and the answers shown as written.
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "RecordedAnswer".
+ */
+export interface RecordedAnswer {
+  chosen: string[];
+  written: string[];
+  [k: string]: unknown;
+}
+/**
  * This interface was referenced by `ApiSchema`'s JSON-Schema
  * via the `definition` "PlanTask".
  */
@@ -4816,6 +4854,10 @@ export interface TranscriptPartPageResponse {
  */
 export interface TranscriptPlan {
   availability: TranscriptAvailability;
+  /**
+   * The agent's note above its tasks, when the plan was read from its text.
+   */
+  explanation?: string;
   generation: TranscriptGeneration;
   plan: PlanItem | null;
   runId: RunId;
