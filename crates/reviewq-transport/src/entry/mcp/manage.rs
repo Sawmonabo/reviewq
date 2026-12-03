@@ -8,7 +8,9 @@ use axum::extract::{DefaultBodyLimit, State};
 use axum::routing::post;
 use axum::{Json, Router};
 use reviewq_agents::Dispatcher;
+use reviewq_agents::mcp::server::bounded;
 use reviewq_agents::tools::arguments;
+use reviewq_agents::tools::managing::{agents, reviews};
 use reviewq_core::Error;
 use reviewq_core::actor::Actor;
 use reviewq_protocol::reply::Success;
@@ -18,7 +20,7 @@ use rmcp::model::JsonObject;
 use serde_json::Value;
 use tokio::time::Instant;
 
-use super::{bounded_result, lookups, operations, workflow};
+use super::{operations, services, workflow};
 use crate::entry::auth::Bridge;
 use crate::entry::error::ApiBytes;
 use crate::entry::pages::success;
@@ -47,15 +49,16 @@ pub(super) async fn call(
     input: JsonObject,
     until: Instant,
 ) -> Result<Value, Error> {
+    let tools = services(entry);
     let result = match tool {
-        Tool::SearchReviews => operations::list(entry, actor, arguments(input)?).await,
+        Tool::SearchReviews => reviews::list(tools, actor, arguments(input)?).await,
         Tool::GetReview => operations::get(entry, actor, arguments(input)?).await,
-        Tool::GetFindings => lookups::findings(entry, actor, arguments(input)?).await,
-        Tool::ReadAgentTranscript => operations::transcript(entry, actor, arguments(input)?).await,
+        Tool::GetFindings => reviews::findings(tools, actor, arguments(input)?).await,
+        Tool::ReadAgentTranscript => agents::transcript(tools, actor, arguments(input)?).await,
         Tool::SendAgentMessage => operations::send(entry, actor, arguments(input)?).await,
-        Tool::StartReview => workflow::start(entry, actor, arguments(input)?, until).await,
+        Tool::StartReview => agents::start(tools, actor, arguments(input)?, until).await,
         Tool::AnswerAgentQuestion => workflow::answer(entry, actor, arguments(input)?).await,
-        Tool::SetThreadFollowups => workflow::followups(entry, actor, arguments(input)?).await,
+        Tool::SetThreadFollowups => agents::followups(tools, actor, arguments(input)?).await,
         Tool::SaveFinding
         | Tool::SetFindingOutcome
         | Tool::SaveSection
@@ -85,7 +88,7 @@ async fn route(
         .in_turn(tool.name(), bridge.arrived, async {
             let until = Dispatcher::cut(tool.name(), bridge.arrived);
             let result = call(&entry, Actor::agent(), tool, request.input, until).await?;
-            bounded_result(&result)?;
+            bounded(&result)?;
             Ok(result)
         })
         .await?;

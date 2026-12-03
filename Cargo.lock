@@ -1981,6 +1981,7 @@ dependencies = [
  "reviewq-platform",
  "reviewq-protocol",
  "reviewq-utils",
+ "rmcp",
  "rusqlite",
  "rustix",
  "serde",

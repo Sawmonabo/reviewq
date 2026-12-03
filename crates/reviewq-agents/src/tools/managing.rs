@@ -1,21 +1,84 @@
-//! The managing tools' own shaping: list and page sizes, and the reply to an ambiguous target.
+//! The managing tools' own shaping: list and page sizes, what the tools read and call, the run
+//! a call reads, the dashboard address, the reply to an ambiguous target and what an agent reads
+//! of a launch with no saved attempt.
 
-use reviewq_core::Error;
+use std::net::SocketAddr;
+
+use reviewq_core::actor::Actor;
+use reviewq_core::launch::{Unsaved, WaitCause};
+use reviewq_core::queue::RunSummary;
+use reviewq_core::sessions::identity::HostProvider;
+use reviewq_core::{Core, Error, launch, settings, transcripts};
+use reviewq_protocol::ids::{ReviewId, RunId, SessionKey};
+use reviewq_protocol::timestamp::Timestamp;
 use serde_json::{Value, json};
 
+use crate::providers::AGENT_PROVIDERS;
+use crate::tools::tool_error_text;
+
+pub mod agents;
+pub mod reviews;
+
+/// Runs read when a call names no session and the review may have several to choose from.
+pub const CHOICE_RUNS: u16 = 10;
 /// Findings per page when the call names no limit; a finding with its full text can run to
 /// about 40 KiB, so a default page stays near the size of a transcript page.
-pub const DEFAULT_FINDINGS: u16 = 10;
+const DEFAULT_FINDINGS: u16 = 10;
 /// Report versions per page when the call names no limit.
-pub const DEFAULT_VERSIONS: u16 = 10;
+const DEFAULT_VERSIONS: u16 = 10;
+const LAUNCH_QUEUED: &str = "A launch that has not started within a day of being queued ends. Check it with get_review, launchSubmissionId set to this submissionId.";
+const LAUNCH_STARTING: &str =
+    "Starting. Check it with get_review, launchSubmissionId set to this submissionId.";
+const LAUNCH_UNKNOWN: &str = "ReviewQ has no launch for this submissionId.";
 /// Reviews or runs per list when the call names no limit, and the most it may ask for.
 const LIST_SIZE: u16 = 25;
 /// The most findings or versions one page may ask for.
 const MAX_PAGE: u16 = 25;
 
+/// What the managing tools read and call: core, and the parts the service holds beside core
+/// until core holds them.
+#[derive(Clone, Copy)]
+pub struct Services<'a> {
+    pub core: &'a Core,
+    pub settings: &'a settings::State,
+    pub launch: &'a launch::State,
+    pub transcripts: &'a transcripts::State,
+    /// Whether this service may send to an agent: a message, an answer or a follow-up review.
+    pub sends_allowed: bool,
+    /// The browser's address, which every dashboard link names.
+    pub browser: SocketAddr,
+}
+
 /// The reply to a target that names more than one review: the reviews' addresses to choose from.
 pub fn alternatives(urls: Vec<String>) -> Value {
     json!({"state":"ambiguous", "choices": urls})
+}
+
+/// The dashboard address of `review`, at `run`'s agent tab when a run is named.
+pub fn dashboard(services: Services<'_>, review: &ReviewId, run: Option<&RunId>) -> String {
+    dashboard_session(services, review, run, None)
+}
+
+/// `dashboard`, with `session` selected.
+pub fn dashboard_session(
+    services: Services<'_>,
+    review: &ReviewId,
+    run: Option<&RunId>,
+    session: Option<&SessionKey>,
+) -> String {
+    let root = services.browser;
+    let mut query = url::form_urlencoded::Serializer::new(String::new());
+    query.append_pair("view", if run.is_some() { "runs" } else { "queue" });
+    query.append_pair("reviewId", review.as_str());
+    if let Some(run) = run {
+        query
+            .append_pair("runId", run.as_str())
+            .append_pair("tab", "agent");
+    }
+    if let Some(session) = session {
+        query.append_pair("sessionKey", session.as_str());
+    }
+    format!("http://{root}/?{}", query.finish())
 }
 
 /// The size of a list of reviews or runs: `value`, or `LIST_SIZE` when the call names none.
@@ -28,12 +91,104 @@ pub fn list_limit(value: Option<u16>) -> Result<u16, Error> {
         .ok_or(Error::InvalidRequest)
 }
 
+/// One run of `review` as a list of runs shows it.
+pub fn run_summary(services: Services<'_>, review: &ReviewId, run: &RunSummary) -> Value {
+    json!({
+        "runId":run.run_id.as_str(),
+        "leadSessionKey":run.lead_session_key.as_str(),
+        "provider":run.provider.as_str(),
+        "leadName":run.lead_name,
+        "startedAt":Timestamp::from_unix_milliseconds(run.started_at_ms),
+        "dashboard":dashboard(services, review, Some(&run.run_id)),
+    })
+}
+
+/// `selection`, for a call that needs a run.
+pub async fn select(
+    services: Services<'_>,
+    actor: &Actor,
+    id: ReviewId,
+    session: Option<SessionKey>,
+) -> Result<(RunId, SessionKey), Error> {
+    selection(services, actor, id, session)
+        .await?
+        .ok_or(Error::NotFound)
+}
+
+/// The run a call on review `id` reads: the run of `session`, or the lead's, which a review
+/// with no registered lead lacks.
+pub async fn selection(
+    services: Services<'_>,
+    actor: &Actor,
+    id: ReviewId,
+    session: Option<SessionKey>,
+) -> Result<Option<(RunId, SessionKey)>, Error> {
+    if let Some(session) = session {
+        let run = services
+            .core
+            .sessions()
+            .run_for_session(actor.clone(), id, session.clone())
+            .await?;
+        return Ok(Some((run, session)));
+    }
+    Ok(services
+        .core
+        .sessions()
+        .resolve_selection(actor.clone(), id, None)
+        .await?
+        .value
+        .lead()
+        .map(|lead| (lead.run_id().clone(), lead.session_key().clone())))
+}
+
+/// What an agent reads of a launch with no saved attempt.
+pub fn unsaved_status(unsaved: Unsaved) -> String {
+    match unsaved {
+        Unsaved::Queued(_, cause) => queued_status(cause),
+        Unsaved::Starting(_) => LAUNCH_STARTING.to_owned(),
+        Unsaved::Refused(error) => format!(
+            "Not started, and nothing was saved. {}",
+            tool_error_text(error)
+        ),
+        Unsaved::Unknown => LAUNCH_UNKNOWN.to_owned(),
+    }
+}
+
+/// The display name of the agent `provider`, as its descriptor gives it.
+fn agent_name(provider: HostProvider) -> &'static str {
+    AGENT_PROVIDERS
+        .iter()
+        .map(|registration| registration.descriptor)
+        .find(|descriptor| descriptor.id == provider.as_str())
+        .map_or(provider.as_str(), |descriptor| descriptor.name)
+}
+
+/// The sentence for a launch in line because `name` was busy or out of reach.
+fn busy(name: &str) -> String {
+    format!(
+        "Queued: {name} was busy or could not be reached, so ReviewQ waits and tries again by itself."
+    )
+}
+
 /// The size of a page of findings or versions: `limit`, or `default` when the call names none.
 /// `InvalidRequest` outside 1 to `MAX_PAGE`.
-pub fn page_limit(limit: Option<u16>, default: u16) -> Result<u16, Error> {
+fn page_limit(limit: Option<u16>, default: u16) -> Result<u16, Error> {
     let limit = limit.unwrap_or(default);
     (1..=MAX_PAGE)
         .contains(&limit)
         .then_some(limit)
         .ok_or(Error::InvalidRequest)
+}
+
+/// What an agent reads of a launch in line: what it waits for, as far as ReviewQ knows.
+fn queued_status(cause: Option<WaitCause>) -> String {
+    let waits = match cause {
+        None => "Queued for a free slot; ReviewQ starts it by itself when one frees.".to_owned(),
+        Some(WaitCause::Host(provider)) => busy(agent_name(provider)),
+        Some(WaitCause::GitLab) => busy("GitLab"),
+        Some(WaitCause::ReviewQ) => {
+            "Queued: ReviewQ was busy, so it waits and tries again by itself.".to_owned()
+        }
+    };
+    format!("{waits} {LAUNCH_QUEUED}")
 }

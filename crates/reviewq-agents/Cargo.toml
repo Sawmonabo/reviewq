@@ -11,6 +11,7 @@ reviewq-core.workspace = true
 reviewq-platform.workspace = true
 reviewq-protocol = { path = "../reviewq-protocol" }
 reviewq-utils.workspace = true
+rmcp = { version = "=3.11.0", default-features = false }
 rusqlite = { version = "0.43", default-features = false }
 rustix = { workspace = true, features = ["fs", "process"] }
 serde = { version = "1.0.229", features = ["derive"] }

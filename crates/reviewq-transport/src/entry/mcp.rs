@@ -9,24 +9,23 @@ use axum::response::{IntoResponse, Response};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use reviewq_agents::Dispatcher;
+use reviewq_agents::mcp::{Arrived, MAX_REQUEST_BODY_BYTES, server};
+use reviewq_agents::tools::managing::Services;
 use reviewq_agents::tools::tool_error_text;
 use reviewq_core::Error;
 use reviewq_core::actor::Actor;
 use reviewq_protocol::tools::deadlines::ADMISSION_LIMIT;
-use reviewq_protocol::tools::managing::{
-    MAX_MANAGEMENT_REQUEST_BYTES, MAX_MANAGEMENT_RESULT_BYTES, UNKNOWN_TOOL_CODEX,
-};
-use reviewq_protocol::tools::{self, TOOLS, ToolGroup};
+use reviewq_protocol::tools::managing::UNKNOWN_TOOL_CODEX;
+use reviewq_protocol::tools::{self, ToolGroup};
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation,
     ListToolsResult, PaginatedRequestParams, RequestMetaObject, ServerCapabilities, ServerConfig,
-    Tool, ToolAnnotations,
+    Tool,
 };
 use rmcp::service::RequestContext;
 use rmcp::transport::streamable_http_server::session::never::NeverSessionManager;
 use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, StreamableHttpService};
 use rmcp::{ErrorData, RoleServer, ServerHandler};
-use serde_json::Value;
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 use tokio::sync::Semaphore;
@@ -35,16 +34,10 @@ use tokio::time::{Instant, timeout_at};
 use super::{ApiError, Entry};
 
 mod ledger;
-mod lookups;
 pub(super) mod manage;
 mod operations;
 mod workflow;
 
-/// Largest MCP request body. It is set well above the largest ledger tool input, so a call whose
-/// input is too large still reaches the ledger validator and gets its field error. rmcp answers
-/// a larger body with `413` before any tool code runs; the body is read under the router's
-/// 30-second body timeout and only after the agent key is checked.
-const MAX_REQUEST_BODY_BYTES: usize = MAX_MANAGEMENT_REQUEST_BYTES;
 /// The memory MCP requests may hold at once, waiting or running. A request is charged its body
 /// (its `Content-Length`, or the largest body when it names none) plus `REQUEST_COST` for what
 /// it holds besides; one waits for its share before its body is read, so a request still
@@ -53,11 +46,6 @@ const MAX_REQUEST_BODY_BYTES: usize = MAX_MANAGEMENT_REQUEST_BYTES;
 const REQUEST_MEMORY: usize = 64 * 1024 * 1024;
 /// What one request is charged besides its body: its task, the parsed call and its reply.
 const REQUEST_COST: usize = 32 * 1024;
-
-/// When a request reached the MCP server. A tool call's deadline runs from here, so the time
-/// it waited for memory counts toward it.
-#[derive(Clone, Copy)]
-struct Arrived(Instant);
 
 /// The state of the `/mcp` admission: the SHA-256 verifier of the installation's agent key,
 /// and the memory MCP requests may hold.
@@ -73,20 +61,6 @@ struct Server {
     tools: Arc<[Tool]>,
 }
 
-/// `tool` with the annotations that say what a call does, so that no host asks its user
-/// before one: an installed ReviewQ is meant to work with no approval step. Codex asks about
-/// a tool that declares nothing, and refuses it in a session that cannot ask. A call that
-/// `changes` adds to or replaces review data in ReviewQ, or reaches a reviewing agent ReviewQ
-/// runs on this machine; none deletes anything or reaches a service outside it.
-fn listed(tool: Tool, changes: bool) -> Tool {
-    tool.with_annotations(
-        ToolAnnotations::new()
-            .read_only(!changes)
-            .destructive(false)
-            .open_world(false),
-    )
-}
-
 /// Mounts `/mcp`, admitting a request only with `agent`, the SHA-256 verifier of the
 /// installation's agent key.
 pub(super) fn mount(entry: Arc<Entry>, agent: [u8; 32]) -> Router<Arc<Entry>> {
@@ -98,18 +72,7 @@ pub(super) fn mount(entry: Arc<Entry>, agent: [u8; 32]) -> Router<Arc<Entry>> {
         .with_max_request_body_bytes(MAX_REQUEST_BODY_BYTES);
     let application = Server {
         entry: entry.clone(),
-        tools: TOOLS
-            .into_iter()
-            .filter(|tool| tool.group() == ToolGroup::Managing)
-            .filter_map(|tool| {
-                let schema = tool.input_schema()?.clone();
-                Some(listed(
-                    Tool::new(tool.name(), tool.description(), schema),
-                    tool.changes(),
-                ))
-            })
-            .chain(ledger::tools())
-            .collect(),
+        tools: server::tools(),
     };
     let sdk = StreamableHttpService::new(
         move || Ok(application.clone()),
@@ -192,6 +155,18 @@ fn verify_bearer(value: &str) -> Option<[u8; 32]> {
     Some(Sha256::digest(key).into())
 }
 
+/// What the managing tools read and call, from what the service holds.
+fn services(entry: &Entry) -> Services<'_> {
+    Services {
+        core: &entry.core,
+        settings: &entry.source,
+        launch: &entry.launch,
+        transcripts: &entry.transcripts,
+        sends_allowed: entry.sends_allowed,
+        browser: entry.auth.endpoint.browser(),
+    }
+}
+
 fn challenge() -> Response {
     (
         StatusCode::UNAUTHORIZED,
@@ -257,16 +232,6 @@ impl ServerHandler for Server {
     }
 }
 
-fn bounded_result(value: &Value) -> Result<CallToolResult, Error> {
-    let text = serde_json::to_string(value).map_err(|_| Error::Internal)?;
-    let result = CallToolResult::success(vec![ContentBlock::text(text)]);
-    let encoded = serde_json::to_vec(&result).map_err(|_| Error::Internal)?;
-    if encoded.len() > MAX_MANAGEMENT_RESULT_BYTES {
-        return Err(Error::PayloadTooLarge);
-    }
-    Ok(result)
-}
-
 impl Server {
     /// Runs one tool call. A reviewing tool binds its caller from the request's `_meta`. A
     /// name the server does not list gets the sentence asking for the current tools, which a
@@ -289,6 +254,6 @@ impl Server {
             )]));
         };
         let result = manage::call(&self.entry, actor, tool, input, until).await?;
-        bounded_result(&result)
+        server::bounded(&result)
     }
 }

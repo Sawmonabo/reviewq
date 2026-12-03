@@ -1,90 +1,33 @@
-use reviewq_agents::tools::managing::{alternatives, list_limit};
+//! The managing tools whose bodies still call the service's own routes: `get_review` reads a
+//! run's detail and its questions through them, and `send_agent_message` reads a finding's
+//! quote through the report feedback route's reader.
+
+use reviewq_agents::tools::managing::reviews::{offset_page, versions};
+use reviewq_agents::tools::managing::{
+    CHOICE_RUNS, alternatives, dashboard, dashboard_session, list_limit, run_summary, select,
+    selection, unsaved_status,
+};
 use reviewq_core::Error;
 use reviewq_core::actor::Actor;
 use reviewq_core::events::Snapshot;
 use reviewq_core::launch::{LaunchFound, project_receipt};
+use reviewq_core::queue::project_review;
 use reviewq_core::queue::resolve::{self as targets, ResolvedReview, resolve};
-use reviewq_core::queue::{ManagementFilter, RunSummary, project_review};
 use reviewq_core::sessions::messages::{project, recorded_state};
 use reviewq_core::sessions::{DeliveryReceipt, MessageBody, MessageReplay};
-use reviewq_core::transcripts::{ContentRequest, PageRequest};
-use reviewq_protocol::ids::{ReviewId, RunId, SessionKey, SubmissionId};
-use reviewq_protocol::tools::managing::{
-    GetReview, ReadAgentTranscript, ReportRead, ReviewFilter, SearchReviews, SendAgentMessage,
-    TranscriptRead,
-};
+use reviewq_protocol::ids::{RunId, SessionKey, SubmissionId};
+use reviewq_protocol::tools::managing::{GetReview, ReportRead, SendAgentMessage};
 use serde_json::{Value, json};
 
+use super::services;
 use crate::entry::features::reports;
 use crate::entry::pages::{PageQuery, parse, read_run};
 use crate::entry::{Entry, questions};
 
-pub(super) async fn list(entry: &Entry, actor: Actor, args: SearchReviews) -> Result<Value, Error> {
-    let limit = list_limit(args.limit)?;
-    let offset = args.offset.unwrap_or(0);
-    let search = args.query.unwrap_or_default();
-    // A search looks at every stage unless the caller narrows it: only Awaiting input, the
-    // listing's default, would hide most matches.
-    let default = if search.is_empty() {
-        ReviewFilter::NeedsInput
-    } else {
-        ReviewFilter::All
-    };
-    let filter = match args.filter.unwrap_or(default) {
-        ReviewFilter::All => ManagementFilter::All,
-        ReviewFilter::NeedsInput => ManagementFilter::NeedsInput,
-        ReviewFilter::AgentQuestions => ManagementFilter::AgentQuestions,
-        ReviewFilter::Working => ManagementFilter::Working,
-        ReviewFilter::Waiting => ManagementFilter::Waiting,
-        ReviewFilter::Archived => ManagementFilter::Archived,
-        ReviewFilter::Unstarted => ManagementFilter::Unstarted,
-    };
-    let page = entry
-        .core
-        .queue()
-        .management_reviews(actor, filter, search, offset, limit)
-        .await?
-        .value;
-    let mut values = Vec::with_capacity(page.items.len());
-    for item in &page.items {
-        let data = project_review(item)?;
-        let matched = page
-            .findings
-            .iter()
-            .find(|found| found.review_id == item.review_id)
-            .map(|found| {
-                json!({
-                    "findingId": found.finding_id,
-                    "title": found.title,
-                    "runId": found.run_id.as_str(),
-                    "sessionKey": found.lead_session_key.as_str(),
-                    "receiptId": found.receipt_id.as_str(),
-                    "currentVersion": found.current,
-                })
-            });
-        values.push(json!({
-            "summary": data,
-            "dashboard": dashboard(entry, &item.review_id, None),
-            "matchedFinding": matched,
-        }));
-    }
-    let active = entry.source.current().await?;
-    if active.revision != page.settings {
-        return Err(Error::StaleRevision);
-    }
-    let sync = reviewq_core::queue::queue_sync(&active, page.sync);
-    fit_page(&values, offset, page.total, |items, next| {
-        json!({
-            "lastSyncAt": sync.last_success_at,
-            "lastSyncAttemptAt": sync.last_attempt_at,
-            "syncFailed": sync.error.is_some(),
-            "reviews": items, "total": page.total,
-            "nextOffset": next,
-        })
-    })
-}
-
+/// `get_review`: a review with its runs, and for the selected run its sessions, report,
+/// questions, action, message delivery and recovery.
 pub(super) async fn get(entry: &Entry, actor: Actor, args: GetReview) -> Result<Value, Error> {
+    let tools = services(entry);
     let (review, target_session) =
         match resolve(&entry.core, &entry.source, &actor, &args.target).await? {
             ResolvedReview::Review(id, session) => (id, session),
@@ -108,14 +51,14 @@ pub(super) async fn get(entry: &Entry, actor: Actor, args: GetReview) -> Result<
                 LaunchFound::Saved(stored) => serde_json::to_value(project_receipt(stored.value)?)
                     .map_err(|_| Error::Internal)?,
                 LaunchFound::Unsaved(unsaved) => {
-                    json!({"status": super::workflow::unsaved_status(unsaved)})
+                    json!({"status": unsaved_status(unsaved)})
                 }
             },
         )
     } else {
         None
     };
-    let selected = selection(entry, &actor, review.clone(), session).await?;
+    let selected = selection(tools, &actor, review.clone(), session).await?;
     let question_id = args.question_id.map(|id| id.as_str().to_owned());
     let (report, questions, action, sessions, recovery, delivery) = if let Some((run, session)) =
         &selected
@@ -217,7 +160,7 @@ pub(super) async fn get(entry: &Entry, actor: Actor, args: GetReview) -> Result<
     let runs: Vec<Value> = page
         .runs
         .iter()
-        .map(|run| run_summary(entry, &review, run))
+        .map(|run| run_summary(tools, &review, run))
         .collect();
     let active = entry.source.current().await?;
     if active.revision != page.settings {
@@ -225,13 +168,13 @@ pub(super) async fn get(entry: &Entry, actor: Actor, args: GetReview) -> Result<
     }
     let sync = reviewq_core::queue::queue_sync(&active, page.sync);
     let item = project_review(&page.item)?;
-    fit_page(&runs, offset, page.total, |runs, next| {
+    offset_page(&runs, offset, page.total, |runs, next| {
         json!({
             "review": item,
             "runs":runs, "total":page.total,
             "nextOffset": next,
             "lastSyncAt":sync.last_success_at, "syncFailed":sync.error.is_some(),
-            "dashboard":dashboard_session(entry,&review,selected.as_ref().map(|(run,_)|run),
+            "dashboard":dashboard_session(tools,&review,selected.as_ref().map(|(run,_)|run),
                 selected.as_ref().map(|(_,key)|key)),
             "selectedSessionKey": selected.as_ref().map(|(_, key)| key.as_str()),
             "launch": launch,
@@ -282,137 +225,19 @@ async fn read_report(
             Ok(json!({"kind":"section","value":stored.value}))
         }
         ReportRead::Versions { cursor, limit } => {
-            super::lookups::versions(entry, actor, run, cursor, limit).await
+            versions(services(entry), actor, run, cursor, limit).await
         }
     }
 }
 
-pub(super) fn run_summary(entry: &Entry, review: &ReviewId, run: &RunSummary) -> Value {
-    json!({
-        "runId":run.run_id.as_str(),
-        "leadSessionKey":run.lead_session_key.as_str(),
-        "provider":run.provider.as_str(),
-        "leadName":run.lead_name,
-        "startedAt":reviewq_protocol::timestamp::Timestamp::from_unix_milliseconds(run.started_at_ms),
-        "dashboard":dashboard(entry, review, Some(&run.run_id)),
-    })
-}
-
-/// The longest page of at most `len` items whose result fits a tool result: `page(count)`
-/// projects the first `count`, which is halved until the result fits.
-pub(super) fn fit(
-    len: usize,
-    page: impl Fn(usize) -> Result<Value, Error>,
-) -> Result<Value, Error> {
-    let mut count = len;
-    loop {
-        let value = page(count)?;
-        match super::bounded_result(&value) {
-            Ok(_) => return Ok(value),
-            Err(Error::PayloadTooLarge) if count > 1 => count /= 2,
-            Err(error) => return Err(error),
-        }
-    }
-}
-
-/// An offset page through `fit`: a shortened page continues after its last item.
-fn fit_page(
-    items: &[Value],
-    offset: u32,
-    total: u64,
-    project: impl Fn(&[Value], Option<u32>) -> Value,
-) -> Result<Value, Error> {
-    fit(items.len(), |count| {
-        let next = offset.checked_add(count as u32);
-        let next = next.filter(|position| u64::from(*position) < total);
-        Ok(project(&items[..count], next))
-    })
-}
-
-pub(super) async fn transcript(
-    entry: &Entry,
-    actor: Actor,
-    args: ReadAgentTranscript,
-) -> Result<Value, Error> {
-    let (review, target_session) =
-        match resolve(&entry.core, &entry.source, &actor, &args.target).await? {
-            ResolvedReview::Review(id, session) => (id, session),
-            ResolvedReview::Alternatives(urls) => return Ok(alternatives(urls)),
-        };
-    let session = targets::session(
-        target_session,
-        args.session_key.as_ref().map(|key| key.as_str()),
-    )?;
-    let (run, session) = select(entry, &actor, review, session).await?;
-    match args.read {
-        TranscriptRead::Page {
-            cursor,
-            limit,
-            direction,
-            around_id,
-            locator,
-        } => {
-            let budget = if limit.is_none() {
-                16 * 1024
-            } else {
-                32 * 1024
-            };
-            let limit = limit.unwrap_or(10);
-            if !(1..=25).contains(&limit) {
-                return Err(Error::InvalidRequest);
-            }
-            let encoded = entry
-                .core
-                .transcripts()
-                .page(
-                    &entry.transcripts,
-                    actor,
-                    (run, session),
-                    PageRequest {
-                        limit: Some(limit),
-                        cursor,
-                        around_id: around_id.map(|id| id.as_str().to_owned()),
-                        locator,
-                        direction,
-                    },
-                    budget,
-                    None,
-                )
-                .await?;
-            let mut value: Value = serde_json::from_slice(&encoded).map_err(|_| Error::Internal)?;
-            Ok(value.get_mut("data").ok_or(Error::Internal)?.take())
-        }
-        TranscriptRead::Content { reference, cursor } => {
-            let source = entry
-                .core
-                .transcripts()
-                .content(
-                    &entry.transcripts,
-                    actor,
-                    run,
-                    session,
-                    ContentRequest { reference, cursor },
-                    8 * 1024,
-                )
-                .await?;
-            serde_json::to_value(source.data).map_err(|_| Error::Internal)
-        }
-        TranscriptRead::Search {
-            query,
-            cursor,
-            direction,
-        } => {
-            let target = (run, session);
-            super::lookups::search(entry, actor, target, &query, cursor.as_deref(), direction).await
-        }
-    }
-}
-
+/// `send_agent_message`: sends a message to the lead of the run the call names or the only
+/// run of the review, and answers with its delivery receipt.
 pub(super) async fn send(
     entry: &Entry,
     actor: Actor,
     args: SendAgentMessage,
 ) -> Result<Value, Error> {
+    let tools = services(entry);
     if !entry.sends_allowed {
         return Err(Error::Forbidden);
     }
@@ -456,23 +281,23 @@ pub(super) async fn send(
         return send_result(entry, actor, receipt).await;
     }
     let (run, session) = if let Some(session) = session {
-        select(entry, &actor, review.clone(), Some(session)).await?
+        select(tools, &actor, review.clone(), Some(session)).await?
     } else {
         let choices = entry
             .core
             .queue()
-            .management_runs(actor.clone(), review.clone(), 0, 10)
+            .management_runs(actor.clone(), review.clone(), 0, CHOICE_RUNS)
             .await?
             .value;
         if choices.total > 1 {
             let runs: Vec<_> = choices
                 .runs
                 .iter()
-                .map(|run| run_summary(entry, &review, run))
+                .map(|run| run_summary(tools, &review, run))
                 .collect();
             return Ok(json!({
                 "state":"ambiguous", "choices":runs, "total":choices.total,
-                "dashboard":dashboard(entry, &review, None),
+                "dashboard":dashboard(tools, &review, None),
             }));
         }
         let lead = choices.runs.into_iter().next().ok_or(Error::NotFound)?;
@@ -499,70 +324,7 @@ async fn send_result(
         .map(|available| json!({"available": available}));
     Ok(json!({
         "receipt":project(receipt)?.data,
-        "dashboard":dashboard(entry, target.review_id(), Some(target.run_id())),
+        "dashboard":dashboard(services(entry), target.review_id(), Some(target.run_id())),
         "companion":companion,
     }))
-}
-
-/// The run a call on review `id` reads: the run of `session`, or the lead's, which a review
-/// with no registered lead lacks.
-async fn selection(
-    entry: &Entry,
-    actor: &Actor,
-    id: ReviewId,
-    session: Option<SessionKey>,
-) -> Result<Option<(RunId, SessionKey)>, Error> {
-    if let Some(session) = session {
-        let run = entry
-            .core
-            .sessions()
-            .run_for_session(actor.clone(), id, session.clone())
-            .await?;
-        return Ok(Some((run, session)));
-    }
-    Ok(entry
-        .core
-        .sessions()
-        .resolve_selection(actor.clone(), id, None)
-        .await?
-        .value
-        .lead()
-        .map(|lead| (lead.run_id().clone(), lead.session_key().clone())))
-}
-
-/// `selection`, for a call that needs a run.
-pub(super) async fn select(
-    entry: &Entry,
-    actor: &Actor,
-    id: ReviewId,
-    session: Option<SessionKey>,
-) -> Result<(RunId, SessionKey), Error> {
-    selection(entry, actor, id, session)
-        .await?
-        .ok_or(Error::NotFound)
-}
-
-pub(super) fn dashboard(entry: &Entry, review: &ReviewId, run: Option<&RunId>) -> String {
-    dashboard_session(entry, review, run, None)
-}
-
-fn dashboard_session(
-    entry: &Entry,
-    review: &ReviewId,
-    run: Option<&RunId>,
-    session: Option<&SessionKey>,
-) -> String {
-    let root = entry.auth.endpoint.browser();
-    let mut query = url::form_urlencoded::Serializer::new(String::new());
-    query.append_pair("view", if run.is_some() { "runs" } else { "queue" });
-    query.append_pair("reviewId", review.as_str());
-    if let Some(run) = run {
-        query
-            .append_pair("runId", run.as_str())
-            .append_pair("tab", "agent");
-    }
-    if let Some(session) = session {
-        query.append_pair("sessionKey", session.as_str());
-    }
-    format!("http://{root}/?{}", query.finish())
 }

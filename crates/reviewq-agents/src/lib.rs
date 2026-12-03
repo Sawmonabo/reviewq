@@ -6,5 +6,6 @@ pub use dispatcher::Dispatcher;
 pub mod commands;
 mod dispatcher;
 pub mod link;
+pub mod mcp;
 pub mod providers;
 pub mod tools;

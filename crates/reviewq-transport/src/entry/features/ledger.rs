@@ -1,7 +1,6 @@
-//! The findings-ledger routes and the one handler every ledger tool call goes through. The
-//! Claude plugin's bridge posts the six tool routes, the Codex hooks post `gate` and
-//! `readback`, and the MCP server calls the same handler for Codex's tool calls, so a call is
-//! checked, bound and answered the same way on every path.
+//! The findings-ledger routes. The Claude plugin's bridge posts the six tool routes and the
+//! Codex hooks post `gate` and `readback`; the tool routes and the MCP server call the one
+//! reviewing handler in the agents crate.
 
 use std::sync::Arc;
 
@@ -10,9 +9,9 @@ use axum::extract::{DefaultBodyLimit, State};
 use axum::http::HeaderMap;
 use axum::routing::post;
 use axum::{Json, Router};
-use reviewq_agents::tools::draft_cursor;
+use reviewq_agents::tools::reviewing::{self, MAX_TOOL_BODY_BYTES, ReviewingResult};
 use reviewq_core::Error;
-use reviewq_core::providers::agents::provider::{CallerClaim, CallerLookup};
+use reviewq_core::providers::agents::provider::CallerClaim;
 use reviewq_core::reports::{self, GateRequest};
 use reviewq_core::sessions::HookSession;
 use reviewq_core::sessions::identity::HostProvider;
@@ -20,14 +19,7 @@ use reviewq_protocol::reply::Success;
 use reviewq_protocol::tools::calls::{
     CompactionReply, CompactionRequest, StopCheckReply, StopCheckRequest, ToolCallRequest,
 };
-use reviewq_protocol::tools::reviewing::ReviewingInput;
-use reviewq_protocol::tools::reviewing::results::{
-    FindingReceipt, HeldReceipt, NoteReceipt, ReadDraftReply, SubmitReceipt,
-};
-use reviewq_protocol::tools::validate::validate_reviewing_input;
 use reviewq_protocol::tools::{TOOLS, Tool};
-use serde::Serialize;
-use serde_json::Value;
 
 use crate::entry::auth::Bridge;
 use crate::entry::error::ApiBytes;
@@ -35,22 +27,8 @@ use crate::entry::hosts::claude::require_companion;
 use crate::entry::pages::{parse, success};
 use crate::entry::{ApiError, Entry};
 
-/// Largest tool route body: a 128 KiB input with its binding. The Claude bridge answers a
-/// larger input itself with the validator's own refusal.
-const MAX_TOOL_BODY_BYTES: usize = 160 * 1024;
 /// Largest `gate` or `readback` body.
 const MAX_HOOK_BODY_BYTES: usize = 4 * 1024;
-
-/// What one ledger tool returns, serialized as that tool's result.
-#[derive(Serialize)]
-#[serde(untagged)]
-pub(in crate::entry) enum LedgerResult {
-    Finding(FindingReceipt),
-    Note(NoteReceipt),
-    Page(ReadDraftReply),
-    Submitted(SubmitReceipt),
-    Held(HeldReceipt),
-}
 
 /// The six tool routes, at `Tool::route()` under `/native/ledger/`, and the two Codex
 /// hook routes. Each requires the bridge credential.
@@ -74,53 +52,6 @@ pub(in crate::entry::features) fn routes() -> Router<Arc<Entry>> {
             )
             .layer(DefaultBodyLimit::max(MAX_TOOL_BODY_BYTES)),
         )
-    })
-}
-
-/// Runs one ledger tool call from `caller`, an agent of `provider`: checks `input` with the
-/// protocol's validator and makes core's call. A `read_draft` cursor is opened before the call
-/// and the next page's position sealed after it.
-///
-/// Fails with `InvalidFields` listing every refused field, from the validator or from the
-/// app, uncapped: the reply writer caps the list. A call core cannot tie to a run's lead or a
-/// verified child fails with the app's error for it, and the app's other errors pass through.
-pub(in crate::entry) async fn call(
-    entry: &Entry,
-    provider: HostProvider,
-    caller: CallerLookup,
-    tool: Tool,
-    input: &Value,
-) -> Result<LedgerResult, Error> {
-    let input = validate_reviewing_input(tool, input).map_err(Error::InvalidFields)?;
-    let reports = entry.core.reports();
-    let core = &entry.core;
-    Ok(match input {
-        ReviewingInput::SaveFinding(input) => {
-            LedgerResult::Finding(reports::save_finding(&reports, provider, caller, input).await?)
-        }
-        ReviewingInput::SetFindingOutcome(input) => LedgerResult::Finding(
-            reports::set_finding_outcome(&reports, provider, caller, input).await?,
-        ),
-        ReviewingInput::SaveSection(input) => {
-            LedgerResult::Note(reports::save_section(&reports, provider, caller, input).await?)
-        }
-        ReviewingInput::ReadDraft(input) => {
-            let after = input
-                .cursor
-                .as_ref()
-                .map(|cursor| draft_cursor::decode(core, cursor))
-                .transpose()?;
-            let seal = |next| draft_cursor::encode(core, next);
-            LedgerResult::Page(
-                reports::read_draft(&reports, provider, caller, input, after, seal).await?,
-            )
-        }
-        ReviewingInput::SubmitReview(input) => LedgerResult::Submitted(
-            reports::submit_review(&reports, provider, caller, input).await?,
-        ),
-        ReviewingInput::WaitForUser(input) => {
-            LedgerResult::Held(reports::wait_for_user(&reports, provider, caller, input).await?)
-        }
     })
 }
 
@@ -158,14 +89,21 @@ async fn tool_route(
     headers: HeaderMap,
     bytes: Bytes,
     tool: Tool,
-) -> Result<Json<Success<LedgerResult>>, ApiError> {
+) -> Result<Json<Success<ReviewingResult>>, ApiError> {
     let request: ToolCallRequest = bridge.command(&bytes, MAX_TOOL_BODY_BYTES)?;
     let session = request.binding.session_key.clone();
     let caller = entry
         .claude_sessions
         .read_caller(CallerClaim::Bound(request.binding))?;
     require_companion(&entry, &headers, &session).await?;
-    let result = call(&entry, HostProvider::Claude, caller, tool, &request.input).await?;
+    let result = reviewing::call(
+        &entry.core,
+        HostProvider::Claude,
+        caller,
+        tool,
+        &request.input,
+    )
+    .await?;
     Ok(Json(success(result, entry.committed()?)?))
 }
 

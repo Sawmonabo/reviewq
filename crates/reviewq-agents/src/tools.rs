@@ -1,5 +1,7 @@
 //! The agent tools' own code: reading a call's arguments, the texts a model reads when a call
-//! fails, and the pieces of each tool group that need nothing but core and the protocol.
+//! fails, and each tool group's calls.
+
+use std::str::FromStr;
 
 use reviewq_core::Error;
 use reviewq_protocol::reply::ErrorBody;
@@ -10,6 +12,7 @@ use serde_json::{Map, Value};
 
 pub mod draft_cursor;
 pub mod managing;
+pub mod reviewing;
 
 /// A tool's input as its argument type. Fails with `InvalidRequest` when the input does not
 /// read as that type.
@@ -73,6 +76,12 @@ pub fn field_error_text(errors: &[FieldError]) -> String {
         }
     }));
     lines.join("\n")
+}
+
+/// `value` as the ID, hash or other text type a call's argument names. `InvalidRequest` when
+/// it is not one.
+pub(crate) fn parse<T: FromStr>(value: &str) -> Result<T, Error> {
+    value.parse().map_err(|_| Error::InvalidRequest)
 }
 
 /// Caps a refusal's field errors exactly once, whether they came from the protocol's validator
