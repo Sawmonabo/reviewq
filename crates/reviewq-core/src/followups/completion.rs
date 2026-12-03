@@ -8,10 +8,10 @@ use reviewq_protocol::ids::FindingId;
 use reviewq_protocol::tools::field_errors::FieldError;
 use rusqlite::{Connection, params};
 
+use super::checks::FrozenManifest;
 use crate::Error;
 use crate::reports::findings::retires_finding;
 use crate::reports::{FindingEdit, ReportEdits};
-use crate::sqlite::followups::work::FrozenManifest;
 
 /// The finding IDs one "Include" error names before counting the rest.
 const MAX_NAMED_IDS: usize = 20;

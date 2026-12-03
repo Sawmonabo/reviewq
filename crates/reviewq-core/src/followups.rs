@@ -11,6 +11,7 @@ pub(crate) use batches::{
     adopt_resumed_turn, apply_batch_delivery, complete_batch, hold_batch, hold_executing_batch,
     reserve_batch, resume_batch, settle_idle_batch,
 };
+pub(crate) use checks::{FrozenManifest, LEAD_CONTEXT_READY};
 pub use commands::{
     MonitorCommand, MonitorReceipt, MonitorReplay, MonitorRequest, OriginalMonitorRequest,
     Selection, UpdatePreferences, project_receipt, selection,
@@ -23,23 +24,19 @@ pub(crate) use observations::monitored_reviewers;
 pub use polling::MonitoredReview;
 pub(crate) use views::preferences;
 pub use views::{MAX_SELECTED_NOTES, Preferences, project_preferences};
-pub use work::{
-    CheckMember, ExecutingCheck, FollowupWorkerStore, MAX_FROZEN_OBSERVATIONS, PendingCheck,
-    PreparedCheck, run_due_followups,
-};
 
 use crate::actor::Actor;
 use crate::events::Snapshot;
 use crate::{Core, Error};
 
 mod batches;
+mod checks;
 mod commands;
 mod completion;
 mod monitors;
 mod observations;
 mod polling;
 mod views;
-mod work;
 
 /// The follow-up tables: the monitors, their threads and observations, the batches and their
 /// results, the command receipts and the discovery schedule.

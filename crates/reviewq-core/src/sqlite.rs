@@ -2,7 +2,6 @@
 //! read and write in `schema/`.
 
 pub(crate) mod actions;
-pub(crate) mod followups;
 pub(crate) mod hosts;
 pub(crate) mod notifications;
 pub(crate) mod report_drafts;

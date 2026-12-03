@@ -1,7 +1,6 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use reviewq_core::followups::run_due_followups;
 use reviewq_core::notifications::poll_native_attention;
 use reviewq_core::reports::settle_due;
 use reviewq_core::sessions::recovery::run_due_recoveries;
@@ -111,7 +110,7 @@ async fn work(
             _ = shutdown.changed() => break,
             _ = async {
                 let _ = tokio::join!(
-                    run_due_followups(store.as_ref(), source.as_ref(), native.as_ref()),
+                    followups.run_due(source.as_ref(), native.as_ref()),
                     run_due_recoveries(store.as_ref(),source.as_ref(),native.as_ref(),context.revision),
                     actions.run_due(source.as_ref(), native.as_ref()),
                 );

@@ -15,8 +15,11 @@ use reviewq_utils::clock::unix_millis;
 use rusqlite::{Connection, OptionalExtension, params};
 use uuid::Uuid;
 
+use super::checks::{
+    AWAITING_IDLE, ELIGIBLE, ExecutingCheck, FrozenManifest, FrozenMember, FrozenOriginal,
+    LEAD_CONTEXT_READY, PendingCheck, PreparedCheck, baseline, emit, free_slots, members,
+};
 use super::observations::transfer;
-use super::{ExecutingCheck, PendingCheck, PreparedCheck};
 use crate::Error;
 use crate::reports::passes::open_for_batch;
 use crate::rows::{parse, stored};
@@ -25,11 +28,6 @@ use crate::sessions::identity::LeadTarget;
 use crate::sessions::readiness::admit_automatic_message;
 use crate::sessions::readiness::{MessageAdmission, ReadinessBinding};
 use crate::settings;
-use crate::sqlite::followups::work::idle::AWAITING_IDLE;
-use crate::sqlite::followups::work::{
-    CODEX_CONTEXT_READY, ELIGIBLE, FrozenManifest, FrozenMember, FrozenOriginal, baseline, emit,
-    free_slots, members,
-};
 
 /// How long an automatic batch waits for more replies after its first one.
 const DEBOUNCE_MS: i64 = 60_000;
@@ -376,7 +374,7 @@ pub(crate) fn reserve_batch(
     let sql = format!(
         "SELECT EXISTS(SELECT 1 FROM followup_batches b JOIN followup_monitors m USING(review_id)
          JOIN reviews r USING(review_id) WHERE b.batch_id=?1 AND b.review_id=?2 AND b.run_id=?3
-           AND r.head_sha=?4 AND b.generation=?5 AND b.due_at_ms<=?6 AND {ELIGIBLE} AND {CODEX_CONTEXT_READY})"
+           AND r.head_sha=?4 AND b.generation=?5 AND b.due_at_ms<=?6 AND {ELIGIBLE} AND {LEAD_CONTEXT_READY})"
     );
     let current: bool = db.query_row(
         &sql,

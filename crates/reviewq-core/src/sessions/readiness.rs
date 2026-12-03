@@ -14,6 +14,7 @@ use sha2::{Digest, Sha256};
 
 use crate::Error;
 use crate::actor::Actor;
+use crate::followups::LEAD_CONTEXT_READY;
 use crate::providers::agents::provider::ActiveCall;
 use crate::providers::git_hosting::MrIdentity;
 use crate::queue;
@@ -29,7 +30,6 @@ use crate::sessions::{
     DeliveryClaim, DeliveryWork, MessageBody, MessagePurpose, Sessions, SubmitMessage,
 };
 use crate::settings;
-use crate::sqlite::followups::work::CODEX_CONTEXT_READY;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ReadyWorkflow {
@@ -48,20 +48,6 @@ pub enum ReadinessHold {
     UnknownSettings,
     PresenceUnavailable,
     IdleSendUnavailable,
-}
-
-impl ReadinessHold {
-    pub fn reason(self) -> &'static str {
-        match self {
-            Self::ProviderUnavailable => "agent_unavailable",
-            Self::SessionNotLoaded => "session_not_loaded",
-            Self::ActiveWork => "work_active",
-            Self::PendingInput => "input_required",
-            Self::UnknownSettings => "settings_unproved",
-            Self::PresenceUnavailable => "presence_unavailable",
-            Self::IdleSendUnavailable => "idle_only_delivery_unavailable",
-        }
-    }
 }
 
 pub enum Readiness {
@@ -514,7 +500,7 @@ pub(in crate::sessions) fn current(
                AND b.base_receipt_id IS h.receipt_id AND b.disposition_version=coalesce(h.disposition_version,0)
                AND NOT EXISTS(SELECT 1 FROM review_passes p WHERE p.run_id=b.run_id
                    AND p.kind='full_review' AND p.state<>'closed')
-               AND {CODEX_CONTEXT_READY})"),
+               AND {LEAD_CONTEXT_READY})"),
             params![batch,target.review_id().as_str(),target.run_id().as_str(),target.session_key().as_str(),
                 submission.as_str(),guard.head.as_str()],|row|row.get(0),
         )?),
@@ -592,7 +578,7 @@ pub(in crate::sessions) fn requirements(
         ReadinessBinding::Followup(batch) => {
             use std::collections::{BTreeMap, BTreeSet};
 
-            use crate::sqlite::followups::work::FrozenManifest;
+            use crate::followups::FrozenManifest;
 
             let (manifest,reviewer):(String,String)=db.query_row(
                 "SELECT b.private_manifest,m.reviewer_id FROM followup_batches b JOIN followup_monitors m USING(review_id)
