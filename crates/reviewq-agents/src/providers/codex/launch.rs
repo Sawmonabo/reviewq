@@ -126,10 +126,10 @@ impl Codex {
             Ok(started) => started,
             Err(result) => return result,
         };
-        let Ok(native) = thread.id.parse() else {
+        let Ok(thread_id) = thread.id.parse() else {
             return LaunchOutcome::NeverStarted;
         };
-        let Ok(proof) = self.proof(thread, native).await else {
+        let Ok(proof) = self.proof(thread, thread_id).await else {
             return LaunchOutcome::NeverStarted;
         };
         if proof.binding.cwd() != &input.checkout.root || cwd != input.checkout.root.as_path() {
@@ -154,7 +154,7 @@ impl Codex {
         {
             return LaunchOutcome::NeverStarted;
         }
-        let native = lead.binding().identity().agent_session_id();
+        let thread_id = lead.binding().identity().agent_session_id();
         let name: String = format!(
             "{}!{} {}",
             input.source.project_path,
@@ -170,7 +170,7 @@ impl Codex {
             .connection
             .launch(
                 "thread/name/set",
-                json!({"threadId":native.as_str(),"name":name}),
+                json!({"threadId":thread_id.as_str(),"name":name}),
                 progress.clone(),
                 Some(Instant::now() + ASIDE_LIMIT),
             )
@@ -183,7 +183,7 @@ impl Codex {
             return LaunchOutcome::NeverStarted;
         }
         if !self
-            .turns(native.as_str(), None, true, 1, false)
+            .turns(thread_id.as_str(), None, true, 1, false)
             .await
             .is_ok_and(|page| page.data.is_empty())
         {
@@ -195,7 +195,7 @@ impl Codex {
             items.push(json!({"type":"skill","name":skill.name,"path":skill.path.as_path()}));
         }
         let mut params = json!({
-            "threadId":native.as_str(), "input":items, "clientUserMessageId":delivery.as_str(),
+            "threadId":thread_id.as_str(), "input":items, "clientUserMessageId":delivery.as_str(),
             "turnTrigger":format!("reviewq:{delivery}"),
         });
         if let Some(model) = input.model {
@@ -334,7 +334,7 @@ impl Codex {
     /// never taken to mean the turn did not arrive.
     async fn never_turned(&self, lead: &LeadTarget) -> bool {
         let identity = lead.binding().identity();
-        if !DESCRIPTOR.owns(identity.provider()) || identity.agent_home() != &self.profile {
+        if !DESCRIPTOR.owns(identity.provider()) || identity.agent_home() != &self.home {
             return false;
         }
         let Ok(thread) = self.read_thread(identity.agent_session_id()).await else {
@@ -353,7 +353,7 @@ impl Codex {
         id: DeliveryId,
     ) -> Result<Option<ObservedInput>, Error> {
         let identity = lead.binding().identity();
-        if !DESCRIPTOR.owns(identity.provider()) || identity.agent_home() != &self.profile {
+        if !DESCRIPTOR.owns(identity.provider()) || identity.agent_home() != &self.home {
             return Ok(None);
         }
         let thread = self.read_thread(identity.agent_session_id()).await?;

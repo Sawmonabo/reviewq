@@ -69,13 +69,12 @@ impl Server {
     }
 
     /// Runs one reviewing tool call from the agent that reaches its tools here, through the
-    /// handler the Claude routes use, and returns its result as JSON text. The agent reads the
-    /// caller from `meta`.
+    /// handler the plugin bridge's tool routes use, and returns its result as JSON text. The
+    /// agent reads the caller from `meta`.
     ///
-    /// Fails as the agent's reader does (Codex's: `Forbidden` when `_meta` names no thread or
-    /// no call, `InvalidRequest` for a malformed thread or turn ID), and with
-    /// `PayloadTooLarge` for a result text above `MAX_TOOL_RESULT_BYTES`, the limit the Claude
-    /// bridge applies too. Otherwise fails as the handler does.
+    /// Fails as the agent's reader does, and with `PayloadTooLarge` for a result text above
+    /// `MAX_TOOL_RESULT_BYTES`, the limit the plugin bridge applies too. Otherwise fails as the
+    /// handler does.
     async fn review(
         &self,
         tool: tools::Tool,
@@ -219,8 +218,8 @@ fn group(kind: ToolGroup, names: &ToolNames) -> impl Iterator<Item = Tool> {
 }
 
 /// `tool` with the annotations that say what a call does, so that no host asks its user
-/// before one: an installed ReviewQ is meant to work with no approval step. Codex asks about
-/// a tool that declares nothing, and refuses it in a session that cannot ask. A call that
+/// before one: an installed ReviewQ is meant to work with no approval step, and an agent may
+/// refuse an unannotated tool in a session that cannot ask. A call that
 /// `changes` adds to or replaces review data in ReviewQ, or reaches a reviewing agent ReviewQ
 /// runs on this machine; none deletes anything or reaches a service outside it.
 fn listed(tool: Tool, changes: bool) -> Tool {
@@ -233,7 +232,7 @@ fn listed(tool: Tool, changes: bool) -> Tool {
 }
 
 /// A reviewing call's result as the server sends it: its JSON text. Fails with
-/// `PayloadTooLarge` for a text above `MAX_TOOL_RESULT_BYTES`, the limit the Claude bridge
+/// `PayloadTooLarge` for a text above `MAX_TOOL_RESULT_BYTES`, the limit the plugin bridge
 /// applies too.
 fn reviewing_result(result: &ReviewingResult) -> Result<CallToolResult, Error> {
     let text = serde_json::to_string(result).map_err(|_| Error::Internal)?;

@@ -173,35 +173,35 @@ pub(super) enum Content {
 }
 
 impl Codex {
-    /// Proves that `native_id` is a lead thread of this Codex: `Conflict` for a subagent's.
+    /// Proves that `thread_id` is a lead thread of this Codex: `Conflict` for a subagent's.
     pub(super) async fn prove_lead(
         &self,
-        native_id: AgentSessionId,
+        thread_id: AgentSessionId,
     ) -> Result<SessionProof, Error> {
-        validate_native_id(&native_id)?;
-        let thread = self.read_thread(&native_id).await?;
+        validate_thread_id(&thread_id)?;
+        let thread = self.read_thread(&thread_id).await?;
         if !thread.is_lead() {
             return Err(Error::Conflict);
         }
-        self.proof(thread, native_id).await
+        self.proof(thread, thread_id).await
     }
 
     pub(super) async fn proof(
         &self,
         thread: Thread,
-        native_id: AgentSessionId,
+        thread_id: AgentSessionId,
     ) -> Result<SessionProof, Error> {
-        self.prove_thread(thread, native_id, None).await
+        self.prove_thread(thread, thread_id, None).await
     }
 
     pub(super) async fn prove_thread(
         &self,
         thread: Thread,
-        native_id: AgentSessionId,
+        thread_id: AgentSessionId,
         parent: Option<reviewq_core::transcripts::TranscriptParent>,
     ) -> Result<SessionProof, Error> {
-        validate_native_id(&native_id)?;
-        if thread.id != native_id.as_str()
+        validate_thread_id(&thread_id)?;
+        if thread.id != thread_id.as_str()
             || thread.parent_thread_id.as_deref()
                 != parent.as_ref().map(|owner| owner.session_id.as_str())
         {
@@ -213,7 +213,7 @@ impl Codex {
             .unwrap_or(thread.cwd);
         let cwd = AbsolutePath::from_canonical(cwd).map_err(|_| Error::Unavailable)?;
         let binding = AgentBinding::new(
-            AgentIdentity::new(DESCRIPTOR.provider_id()?, self.profile.clone(), native_id),
+            AgentIdentity::new(DESCRIPTOR.provider_id()?, self.home.clone(), thread_id),
             cwd,
         );
         let source = match thread.path {
@@ -237,7 +237,7 @@ impl Codex {
 
     pub(super) async fn verified_thread(&self, lead: &LeadTarget) -> Result<Thread, Error> {
         let expected = lead.binding().identity();
-        if expected.agent_home() != &self.profile || !DESCRIPTOR.owns(expected.provider()) {
+        if expected.agent_home() != &self.home || !DESCRIPTOR.owns(expected.provider()) {
             return Err(Error::NotFound);
         }
         let thread = self.read_thread(expected.agent_session_id()).await?;
@@ -249,7 +249,7 @@ impl Codex {
 
     pub(super) async fn retained_thread(&self, lead: &LeadTarget) -> Result<Thread, Error> {
         let expected = lead.binding().identity();
-        if expected.agent_home() != &self.profile || !DESCRIPTOR.owns(expected.provider()) {
+        if expected.agent_home() != &self.home || !DESCRIPTOR.owns(expected.provider()) {
             return Err(Error::NotFound);
         }
         let thread = self.read_thread(expected.agent_session_id()).await?;
@@ -264,7 +264,7 @@ impl Codex {
         session: &TranscriptSession,
     ) -> Result<Thread, Error> {
         let identity = session.binding.identity();
-        if !DESCRIPTOR.owns(identity.provider()) || identity.agent_home() != &self.profile {
+        if !DESCRIPTOR.owns(identity.provider()) || identity.agent_home() != &self.home {
             return Err(Error::NotFound);
         }
         let thread = self.read_thread(identity.agent_session_id()).await?;
@@ -280,16 +280,16 @@ impl Codex {
         Ok(thread)
     }
 
-    pub(super) async fn read_thread(&self, native_id: &AgentSessionId) -> Result<Thread, Error> {
+    pub(super) async fn read_thread(&self, thread_id: &AgentSessionId) -> Result<Thread, Error> {
         let found: ThreadRead = self
             .connection
             .read(
                 "thread/read",
-                json!({"threadId":native_id.as_str(),"includeTurns":false}),
+                json!({"threadId":thread_id.as_str(),"includeTurns":false}),
                 None,
             )
             .await?;
-        if found.thread.id != native_id.as_str() {
+        if found.thread.id != thread_id.as_str() {
             return Err(Error::Conflict);
         }
         Ok(found.thread)
@@ -344,7 +344,7 @@ pub(super) async fn canonical_cwd(path: PathBuf) -> Result<AbsolutePath, Error> 
     AbsolutePath::from_canonical(cwd).map_err(|_| Error::Unavailable)
 }
 
-fn validate_native_id(id: &AgentSessionId) -> Result<(), Error> {
+fn validate_thread_id(id: &AgentSessionId) -> Result<(), Error> {
     let value = Uuid::parse_str(id.as_str()).map_err(|_| Error::InvalidRequest)?;
     if value.is_nil() || value.hyphenated().to_string() != id.as_str() {
         return Err(Error::InvalidRequest);

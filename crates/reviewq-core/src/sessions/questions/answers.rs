@@ -49,7 +49,7 @@ impl QuestionAnswer {
         }
     }
 
-    /// Native reply channels require a captured browser turn and item address.
+    /// The agent's own reply channels require a captured browser turn and item address.
     pub fn require_address(&self) -> Result<(), Error> {
         self.address
             .as_ref()
@@ -88,7 +88,7 @@ impl QuestionAnswer {
     }
 
     /// The message that answers `form`, a question its agent keeps for a later answer.
-    pub fn message_body(&self, form: &QuestionForm) -> Result<MessageBody, Error> {
+    pub fn agent_question_body(&self, form: &QuestionForm) -> Result<MessageBody, Error> {
         use std::fmt::Write as _;
 
         if form.mode != QuestionMode::Async || self.validate(form)? {
@@ -315,7 +315,7 @@ impl Sessions<'_> {
         if form.state != QuestionState::Pending {
             return Err(Error::PreconditionFailed);
         }
-        let body = answer.message_body(&form)?;
+        let body = answer.agent_question_body(&form)?;
         form.state = self
             .admit_agent_answer(actor, session, answer.submission, evidence, body, digest)
             .await?;
@@ -323,7 +323,7 @@ impl Sessions<'_> {
     }
 }
 
-/// Canonical comparison shared by admission and exact native result observation.
+/// Canonical comparison shared by admission and the exact observation of the agent's result.
 pub fn answer_digest(answers: &BTreeMap<String, Vec<String>>) -> Result<[u8; 32], Error> {
     if answers.len() > 16 {
         return Err(Error::InvalidRequest);

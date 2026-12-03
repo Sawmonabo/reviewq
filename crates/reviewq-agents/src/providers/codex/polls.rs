@@ -4,7 +4,7 @@
 //! that records the poll's notifications.
 
 use reviewq_core::Error;
-use reviewq_core::providers::agents::provider::{AgentStep, NativeChildCursor};
+use reviewq_core::providers::agents::provider::{AgentStep, ChildCursor};
 use reviewq_protocol::ids::{SessionKey, TurnId};
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -12,7 +12,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 pub(super) fn last_poll(
     db: &Connection,
     session: &SessionKey,
-) -> Result<(Option<TurnId>, Option<NativeChildCursor>), Error> {
+) -> Result<(Option<TurnId>, Option<ChildCursor>), Error> {
     let row = db
         .prepare_cached(
             "SELECT failed_turn_id,subagent_cursor,subagents_archived FROM codex_session_polls
@@ -32,7 +32,7 @@ pub(super) fn last_poll(
     let failure = failure
         .map(|turn| turn.parse().map_err(|_| Error::Internal))
         .transpose()?;
-    let cursor = cursor.map(|cursor| NativeChildCursor {
+    let cursor = cursor.map(|cursor| ChildCursor {
         cursor,
         archived: archived.unwrap_or(false),
     });
@@ -46,7 +46,7 @@ pub(super) fn last_poll(
 pub(super) fn record_poll(
     session: SessionKey,
     failed: Option<TurnId>,
-    subagents: Option<Option<NativeChildCursor>>,
+    subagents: Option<Option<ChildCursor>>,
 ) -> AgentStep<()> {
     Box::new(move |db| {
         if let Some(turn) = failed {

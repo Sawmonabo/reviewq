@@ -9,7 +9,7 @@ use crate::providers::agents::capabilities::{Delivery, Metadata};
 use crate::providers::agents::registry::RegisteredAgent;
 use crate::reports::passes::{lead_started, mark_started};
 
-/// Bounded presentation facts observed from the exact native session.
+/// Bounded presentation facts observed from the agent's exact session.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct SessionMetadata {
     pub name: Option<String>,

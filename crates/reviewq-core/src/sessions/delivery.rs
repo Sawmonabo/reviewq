@@ -112,7 +112,7 @@ pub struct DeliveryReceipt {
     pub updated_at_ms: i64,
 }
 
-/// An exact native input address within the receipt's run/session.
+/// An exact address of the input in the agent, within the receipt's run/session.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ObservedInput {
     pub turn_id: TurnId,
@@ -142,7 +142,7 @@ impl DeliveryOutcome {
     }
 }
 
-/// Exact accepted delivery, attempt fence and native binding checked before dispatch.
+/// Exact accepted delivery, attempt fence and agent binding checked before dispatch.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DeliveryClaim {
     pub delivery_id: DeliveryId,
@@ -152,7 +152,7 @@ pub struct DeliveryClaim {
     pub work: DeliveryWork,
 }
 
-/// Only an exact queued claim carries input authorized for native dispatch.
+/// Only an exact queued claim carries input authorized for dispatch to the agent.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum DeliveryWork {
     Dispatch {
@@ -170,9 +170,9 @@ pub enum DeliveryWork {
 /// An outcome established by the host adapter for this exact claim.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum DeliveryObservation {
-    /// The host proved no native input occurred and the same delivery can retry.
+    /// The host proved the agent received no input and the same delivery can retry.
     NotSubmitted,
-    /// The native call succeeded. Exact input readback is still pending.
+    /// The call to the agent succeeded. Exact input readback is still pending.
     Acknowledged,
     /// New capacity evidence was acquired before a recovery was sent.
     RecoveryAllowanceChanged(ReportHash),
@@ -181,18 +181,18 @@ pub enum DeliveryObservation {
         delivery_id: DeliveryId,
         input: ObservedInput,
     },
-    /// A native input provably correlated with this delivery ID.
+    /// An input in the agent provably correlated with this delivery ID.
     Started {
         delivery_id: DeliveryId,
         input: ObservedInput,
     },
     /// The host rejected the input definitively.
     Rejected,
-    /// A separately observed native answer made the unsent reply obsolete.
+    /// An answer separately observed in the agent made the unsent reply obsolete.
     QuestionAlreadyAnswered,
     /// The call might have taken effect, requiring reconciliation before retry.
     Uncertain,
-    /// Exact readback can continue at an older native page. No dispatch is authorized.
+    /// Exact readback can continue at an older page of the agent's. No dispatch is authorized.
     ReconcileFrom(String),
 }
 
@@ -232,9 +232,9 @@ impl ClaimKind {
 }
 
 impl Core {
-    /// Reopens claims left by the previous exclusive profile owner: read-only reconciliation
-    /// for an attempt that may have reached the host, and a new dispatch for one that provably
-    /// did not. Answers it left reserved become uncertain.
+    /// Reopens claims left by the data directory's previous exclusive owner: read-only
+    /// reconciliation for an attempt that may have reached the host, and a new dispatch for one
+    /// that provably did not. Answers it left reserved become uncertain.
     pub async fn recover_on_start(&self) -> Result<(), Error> {
         self.store().write(|tx| {
             tx.execute("UPDATE interrupts SET state='uncertain' WHERE state='reserved'",[])?;
@@ -357,7 +357,7 @@ fn send_authorized(connection: &Connection, delivery: &DeliveryId) -> Result<boo
     )?)
 }
 
-/// Notes, just before the native send, that the claim's attempt may reach the host.
+/// Notes, just before the send to the agent, that the claim's attempt may reach the host.
 pub(super) fn mark_sent(connection: &Connection, claim: &DeliveryClaim) -> Result<(), Error> {
     connection.execute(
         "UPDATE outbox SET sent_fence=?2 WHERE delivery_id=?1 AND fence=?2",

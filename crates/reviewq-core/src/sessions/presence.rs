@@ -460,13 +460,13 @@ fn heartbeat(
     steps: PresenceSteps,
 ) -> Result<Result<Snapshot<PresenceReply>, Error>, Error> {
     let db = &**tx;
-    let native = lead.binding().identity();
+    let identity = lead.binding().identity();
     if !reports_presence
         || crate::sessions::lead_for_run(db, lead.run_id())?.as_ref() != Some(&lead)
     {
         return Err(Error::NotFound);
     }
-    allow_target(db, &Actor::agent_session(native.clone()), &lead)?;
+    allow_target(db, &Actor::agent_session(identity.clone()), &lead)?;
     let key = lead.session_key().as_str();
     let now = unix_millis().ok_or(Error::Internal)?;
     // Whether the stored presence's process is proven dead, whether the queue showed the
@@ -552,14 +552,14 @@ fn heartbeat(
         } else {
             None
         };
-        if let Some((kind, native_ref)) = kind
+        if let Some((kind, event_ref)) = kind
             && let Some(id) = crate::notifications::record_agent_attention(
                 db,
                 lead.binding().identity().provider(),
                 lead.target(),
-                crate::notifications::NativeOccurrence {
+                crate::notifications::Occurrence {
                     kind,
-                    native_ref,
+                    event_ref,
                     at_ms: Some(now),
                     desktop_episode: None,
                     label: None,
@@ -687,9 +687,9 @@ fn permission_alert(
     lead: &LeadTarget,
     turn: String,
 ) -> Result<Option<NotificationId>, Error> {
-    let occurrence = crate::notifications::NativeOccurrence {
+    let occurrence = crate::notifications::Occurrence {
         kind: NotificationKind::AgentPermission,
-        native_ref: turn,
+        event_ref: turn,
         at_ms: Some(unix_millis().ok_or(Error::Internal)?),
         desktop_episode: None,
         label: None,

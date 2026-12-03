@@ -23,20 +23,20 @@ use crate::providers::codex::descriptor::DESCRIPTOR;
 #[tokio::test]
 async fn only_followup_can_prepare_and_resume_the_exact_saved_lead() {
     let root = tempfile::tempdir().unwrap();
-    let profile = root.path().canonicalize().unwrap();
-    let session_dir = profile.join("sessions");
+    let home = root.path().canonicalize().unwrap();
+    let session_dir = home.join("sessions");
     fs::create_dir(&session_dir).unwrap();
     let rollout = session_dir.join("rollout-thread.jsonl");
     let thread_id = "00000000-0000-4000-8000-000000000001";
     let turn_id = "saved-completed-turn";
     let tail = "{\"type\":\"event_msg\",\"payload\":{\"type\":\"token_count\"}}\n".repeat(10_000);
     fs::write(&rollout, format!("{}\n{}\n{tail}",
-        json!({"type":"session_meta","payload":{"id":thread_id,"cwd":profile}}),
+        json!({"type":"session_meta","payload":{"id":thread_id,"cwd":home}}),
         json!({"type":"turn_context","payload":{"turn_id":turn_id,"model":"gpt-test","effort":"high"}}),
     )).unwrap();
-    let socket = profile.join("control.sock");
+    let socket = home.join("control.sock");
     let listener = UnixListener::bind(&socket).unwrap();
-    let executable = profile.join("discover-codex");
+    let executable = home.join("discover-codex");
     fs::write(
         &executable,
         format!(
@@ -55,18 +55,18 @@ async fn only_followup_can_prepare_and_resume_the_exact_saved_lead() {
     let recorded_turn_reads = turn_reads.clone();
     let latest_turn = Arc::new(Mutex::new(("completed", Some(1))));
     let saved_turn = latest_turn.clone();
-    let host_profile = profile.clone();
+    let server_home = home.clone();
     let server = tokio::spawn(async move {
         let (stream, _) = listener.accept().await.unwrap();
         let mut ws = accept_async(stream).await.unwrap();
         let mut thread =
-            json!({"id":thread_id,"cwd":host_profile,"path":rollout,"status":{"type":"notLoaded"}});
+            json!({"id":thread_id,"cwd":server_home,"path":rollout,"status":{"type":"notLoaded"}});
         while let Some(Ok(Message::Text(request))) = ws.next().await {
             let request: Value = serde_json::from_str(&request).unwrap();
             let id = &request["id"];
             let params = &request["params"];
             let data = match request["method"].as_str().unwrap() {
-                "initialize" => json!({"codexHome":host_profile}),
+                "initialize" => json!({"codexHome":server_home}),
                 "initialized" => continue,
                 "thread/read" => {
                     assert_eq!(*params, json!({"threadId":thread_id,"includeTurns":false}));
@@ -87,7 +87,7 @@ async fn only_followup_can_prepare_and_resume_the_exact_saved_lead() {
                     let mut response = thread.clone();
                     response["status"] = json!({"type":"idle"});
                     match recorded_resumes.fetch_add(1, Ordering::Relaxed) {
-                        0 => response["path"] = json!(host_profile.join("other.jsonl")),
+                        0 => response["path"] = json!(server_home.join("other.jsonl")),
                         1 => {
                             response["status"] =
                                 json!({"type":"active","activeFlags":["waitingOnApproval"]})
@@ -111,11 +111,11 @@ async fn only_followup_can_prepare_and_resume_the_exact_saved_lead() {
             .unwrap();
         }
     });
-    let mut codex = Codex::new(executable.clone(), profile.clone(), None).unwrap();
+    let mut codex = Codex::new(executable.clone(), home.clone(), None).unwrap();
     // The synthetic daemon has just started; it restores nothing.
     codex.restore_grace = std::time::Duration::ZERO;
     let codex = Arc::new(codex);
-    let profile = AbsolutePath::from_canonical(profile).unwrap();
+    let home = AbsolutePath::from_canonical(home).unwrap();
     let lead = LeadTarget::new(
         SessionTarget::new(
             "review".parse().unwrap(),
@@ -125,10 +125,10 @@ async fn only_followup_can_prepare_and_resume_the_exact_saved_lead() {
         AgentBinding::new(
             AgentIdentity::new(
                 DESCRIPTOR.provider_id().unwrap(),
-                profile.clone(),
+                home.clone(),
                 thread_id.parse().unwrap(),
             ),
-            profile,
+            home,
         ),
     );
 
@@ -237,7 +237,7 @@ async fn only_followup_can_prepare_and_resume_the_exact_saved_lead() {
     let _ = server.await;
 
     // Discovery now fails, as it does when its 2-second probe gets no answer. The session is
-    // idle only while no daemon command runs, no daemon accepts a connection on the profile's
+    // idle only while no daemon command runs, no daemon accepts a connection on the home's
     // control socket and no process holds the thread. Threads a daemon saved at shutdown do not
     // count once no command that restarts it runs.
     fs::write(&executable, "#!/bin/sh\nexit 1\n").unwrap();

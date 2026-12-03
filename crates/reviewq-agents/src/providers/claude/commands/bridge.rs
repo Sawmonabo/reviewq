@@ -145,9 +145,9 @@ pub(crate) async fn run_bridge(
     operation: BridgeOperation,
     session_id: String,
 ) -> Result<(), Failure> {
-    let native: AgentSessionId = session_id.parse()?;
+    let session: AgentSessionId = session_id.parse()?;
     let (path, limit) = match operation {
-        BridgeOperation::Ledger => return reviewing_call(daemon, &native).await,
+        BridgeOperation::Ledger => return reviewing_call(daemon, &session).await,
         BridgeOperation::Manage => return managing_call(daemon).await,
         BridgeOperation::Heartbeat => (HEARTBEAT, SESSION_INPUT_LIMIT),
         BridgeOperation::DeliveryCheck => (DELIVERY_CHECK, SESSION_INPUT_LIMIT),
@@ -179,14 +179,14 @@ pub(crate) async fn run_bridge(
     }
     match operation {
         BridgeOperation::Action | BridgeOperation::ActionStatus => {
-            fields.insert("sessionKey".into(), session_key(&native)?.into());
+            fields.insert("sessionKey".into(), session_key(&session)?.into());
         }
         _ => {
             fields.insert(
                 "context".into(),
                 serde_json::json!({
                     "protocolVersion": 1,
-                    "sessionId": native.as_str(),
+                    "sessionId": session.as_str(),
                     "cwd": std::env::current_dir()?.canonicalize()?,
                     "agentHome": home()?.canonicalize()?,
                 }),

@@ -31,6 +31,7 @@ use crate::{Core, Error};
 
 mod batches;
 mod checks;
+mod command_bounds;
 mod commands;
 mod completion;
 mod monitors;

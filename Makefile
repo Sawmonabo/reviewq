@@ -27,7 +27,7 @@ EXPORT_SCHEMA = $(RUST_COMMAND) run --locked --quiet -p reviewq-protocol --bin e
 .PHONY: check provider-names file-names deny schema types types-check rust-check fmt-check lint test doc-test
 .PHONY: web-check web-build web-install web-test dev-backend fmt check-low check-cached test-package package release-assets
 
-check: file-names deny types-check rust-check web-check
+check: file-names provider-names deny types-check rust-check web-check
 
 # A provider's name under crates/ appears only in its own folder and in its kind's list file.
 # rg exits 1 when it finds nothing, which is the pass; 0 (a hit) and 2 (an error) fail.

@@ -13,7 +13,7 @@ use reviewq_store::Schema;
 use reviewq_store::events::Topic;
 
 pub(crate) use activity::{collect, observe_head, occurrence_for};
-pub use attention::NativeOccurrence;
+pub use attention::Occurrence;
 pub(crate) use attention::record_agent_attention;
 pub use desktop::{DesktopClaim, DesktopFallback, DesktopReason, DesktopReceiptState};
 pub(crate) use recording::{publish, record_notification, withdraw};

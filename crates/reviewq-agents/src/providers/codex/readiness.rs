@@ -155,9 +155,9 @@ impl Codex {
             .await?
             .data
             .pop()
-            .filter(|native| {
-                native.status == TurnState::InProgress
-                    && turn.is_none_or(|turn| native.id == turn.as_str())
+            .filter(|latest| {
+                latest.status == TurnState::InProgress
+                    && turn.is_none_or(|turn| latest.id == turn.as_str())
             })
             .ok_or(Error::NotFound)?;
         Ok((thread, active))

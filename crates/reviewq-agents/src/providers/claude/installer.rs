@@ -666,6 +666,31 @@ fn string(path: &Path) -> Result<&str, InstallFailure> {
 mod tests {
     use super::*;
 
+    /// The unit names Claude Code's home only when `CLAUDE_CONFIG_DIR` named it, and unsets
+    /// the variable otherwise.
+    #[test]
+    fn the_unit_names_the_claude_home_only_when_its_variable_did() {
+        for explicit in [true, false] {
+            let home = PathBuf::from("/home/someone");
+            let cx = InstallContext {
+                data_dir: home.join(".local/share/reviewq"),
+                launcher: home.join(".local/bin/reviewq"),
+                state: home.join(".local/state/reviewq"),
+                config: home.join(".config/reviewq"),
+                agent_home: home.join(".claude"),
+                user_home: home,
+                agent_home_is_explicit: explicit,
+                agent_command: None,
+                bundle_root: None,
+                mcp_url: None,
+                daemon: None,
+            };
+            let setting = ClaudeInstaller.unit_setting(&cx);
+            assert_eq!(setting.key, "CLAUDE_CONFIG_DIR");
+            assert_eq!(setting.value, explicit.then_some(cx.agent_home));
+        }
+    }
+
     #[test]
     fn only_reviewqs_entry_of_a_claude_list_has_to_be_readable() -> Result<(), InstallFailure> {
         let listed = |own: serde_json::Value| {

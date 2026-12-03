@@ -128,7 +128,7 @@ pub struct FindingRecord {
     pub evidence: FindingBasis,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proposed_comment: Option<String>,
-    /// The GitLab note the proposed comment answers, when one was named.
+    /// The Git host's note the proposed comment answers, when one was named.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reply_to_note: Option<NoteId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -257,44 +257,45 @@ fn entry<'a>(release: &'a Release, agent: &AgentRegistration) -> ReleaseEntry<'a
 mod tests {
     use std::path::{Path, PathBuf};
 
-    use super::{Folders, contexts, unit_settings};
+    use super::{AGENT_PROVIDERS, Folders, contexts, unit_settings};
     use crate::install::{Failure, unit};
 
-    /// Each agent renders its own line of the unit as the unit had it before: Codex's home
-    /// always, Claude Code's only when its variable named it and unset otherwise. An uninstall
-    /// reads that choice back from the unit's bytes rather than from its own environment.
+    /// Each agent renders the unit line of the setting its installer gives: its variable set
+    /// to its home for a value, unset for none. An uninstall reads back that the home was
+    /// named exactly when the unit names the variable, from the unit's bytes rather than from
+    /// its own environment.
     #[test]
     fn each_agent_renders_its_unit_line_and_reads_it_back() -> Result<(), Failure> {
         let template = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/reviewq.service.in");
         let home = PathBuf::from("/home/someone");
         for named in [true, false] {
             let paths = |explicit| Folders {
-                agent_homes: vec![
-                    ("codex", home.join("codex home"), false),
-                    ("claude", home.join("claude"), explicit),
-                ],
+                agent_homes: AGENT_PROVIDERS
+                    .iter()
+                    .map(|agent| {
+                        let id = agent.descriptor.id;
+                        (id, home.join(format!("{id} home")), explicit)
+                    })
+                    .collect(),
                 ..Folders::under(home.clone())
             };
             let agents = contexts(&paths(named), None, None, None);
-            let unit = unit::render(&paths(named), &template, &unit_settings(&agents))?;
+            let settings = unit_settings(&agents);
+            let unit = unit::render(&paths(named), &template, &settings)?;
             let text = String::from_utf8(unit.clone())?;
-            let claude = if named {
-                r#"Environment="CLAUDE_CONFIG_DIR=/home/someone/claude""#
-            } else {
-                "UnsetEnvironment=CLAUDE_CONFIG_DIR"
-            };
-            for line in [
-                r#"Environment="CODEX_HOME=/home/someone/codex home""#,
-                claude,
-            ] {
+            for setting in &settings {
+                let line = match &setting.value {
+                    Some(value) => format!(r#"Environment="{}={}""#, setting.key, value.display()),
+                    None => format!("UnsetEnvironment={}", setting.key),
+                };
                 assert!(text.lines().any(|held| held == line), "{line}\n{text}");
             }
             let read = contexts(&paths(!named), Some(&unit), None, None);
-            let (_, claude) = read
-                .iter()
-                .find(|(agent, _)| agent.descriptor.id == "claude")
-                .ok_or("Claude Code is not listed.")?;
-            assert_eq!(claude.agent_home_is_explicit, named);
+            assert_eq!(read.len(), settings.len());
+            for ((agent, cx), setting) in read.iter().zip(&settings) {
+                let id = agent.descriptor.id;
+                assert_eq!(cx.agent_home_is_explicit, setting.value.is_some(), "{id}");
+            }
         }
         Ok(())
     }

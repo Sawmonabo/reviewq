@@ -34,7 +34,7 @@ use crate::queue;
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Author {
     Lead,
-    /// A child, by the Claude subagent's ID or the Codex child's thread ID.
+    /// A child, by the ID its agent gives it: a subagent's ID or a child thread's ID.
     Subagent(String),
 }
 

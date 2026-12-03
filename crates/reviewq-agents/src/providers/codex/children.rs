@@ -3,7 +3,7 @@
 use std::os::unix::ffi::OsStrExt;
 
 use reviewq_core::Error;
-use reviewq_core::providers::agents::provider::{DiscoveredChild, NativeChildCursor};
+use reviewq_core::providers::agents::provider::{ChildCursor, DiscoveredChild};
 use reviewq_core::transcripts::{TranscriptParent, TranscriptSession};
 use reviewq_protocol::ids::ReportHash;
 use serde::Deserialize;
@@ -28,8 +28,8 @@ impl Codex {
     pub(super) async fn children(
         &self,
         owner: &TranscriptSession,
-        position: Option<&NativeChildCursor>,
-    ) -> Result<(Vec<DiscoveredChild>, Option<NativeChildCursor>), Error> {
+        position: Option<&ChildCursor>,
+    ) -> Result<(Vec<DiscoveredChild>, Option<ChildCursor>), Error> {
         let parent = owner.binding.identity().agent_session_id();
         let home = owner.binding.identity().agent_home().as_path().as_os_str();
         let mut archived = position.is_some_and(|value| value.archived);
@@ -80,7 +80,7 @@ impl Codex {
                 if value.is_empty() || value.len() > 4096 || Some(value.as_str()) == cursor {
                     return Err(Error::Unavailable);
                 }
-                next = Some(NativeChildCursor {
+                next = Some(ChildCursor {
                     cursor: value,
                     archived,
                 });

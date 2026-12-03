@@ -19,9 +19,9 @@ use crate::Error;
 use crate::sessions::HookSession;
 
 /// Longest reminder, in bytes of UTF-8, the one bound every part of it is measured against.
-/// Both hosts put a hook's text in front of the model whole up to 10,000, Claude Code counting
-/// characters and Codex bytes; past that, each saves the text to a file and shows a preview.
-/// A byte bound keeps both whole, since a character takes at least one byte.
+/// An agent puts a hook's text in front of the model whole up to 10,000 characters or bytes;
+/// past that, it saves the text to a file and shows a preview. A byte bound keeps the text
+/// whole either way, since a character takes at least one byte.
 const MAX_REMINDER_BYTES: usize = 8_000;
 
 /// Longest finding title in a reminder line, in Unicode scalar values, ellipsis included.

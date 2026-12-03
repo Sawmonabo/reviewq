@@ -11,11 +11,11 @@ pub use reviewq_protocol::providers::Preselect;
 /// An agent's declared data. Every value is fixed when ReviewQ is built.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct AgentDescriptor {
-    /// The stored ID, such as `codex`.
+    /// The stored ID.
     pub id: &'static str,
-    /// The display name, such as `Claude Code`.
+    /// The display name.
     pub name: &'static str,
-    /// The short name, such as `Claude`.
+    /// The short name.
     pub short_name: &'static str,
     pub mark: AgentMark,
     /// How a person types ReviewQ's command in the agent, such as `/reviewq`.
@@ -28,7 +28,7 @@ pub struct AgentDescriptor {
     pub add_on: &'static str,
     /// What ReviewQ's key for a session puts before the agent's session ID, if anything.
     pub session_key_prefix: Option<&'static str>,
-    /// The runtime setting that names the agent's program, such as `codexCommand`.
+    /// The runtime setting that names the agent's program.
     pub command_config_key: &'static str,
     pub home: AgentHome,
     pub texts: AgentTexts,

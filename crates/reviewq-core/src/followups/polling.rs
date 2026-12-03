@@ -87,6 +87,7 @@ impl Followups<'_> {
         after: Option<ReviewId>,
     ) -> Result<Option<ReviewId>, Error> {
         let store = self.core.store();
+        let git_hosting = settings::git_hosting(self.core)?.descriptor().short_name;
         let rows = store.read(move |db| list(db, after, POLL_PAGE)).await?;
         let next = (rows.len() == usize::from(POLL_PAGE))
             .then(|| rows.last().map(|row| row.review.clone()))
@@ -103,7 +104,11 @@ impl Followups<'_> {
                     .await
             } else {
                 match source.workflow_snapshot(row.identity.clone()).await {
-                    Ok(observation) => store.write(move |tx| record(tx, row, observation)).await,
+                    Ok(observation) => {
+                        store
+                            .write(move |tx| record(tx, row, observation, git_hosting))
+                            .await
+                    }
                     Err(_) => match row.monitor {
                         Some(monitor) => self.record_unavailable(monitor).await,
                         None => continue,
@@ -281,6 +286,7 @@ fn record(
     tx: &mut WriteTransaction<'_>,
     tracked: TrackedReview,
     observation: WorkflowSnapshot,
+    git_hosting: &'static str,
 ) -> Result<(), Error> {
     let db = &**tx;
     if tracked.settings != settings::revision(db)?
@@ -307,7 +313,7 @@ fn record(
         |row| row.get::<_, bool>(0),
     )?;
     let events = if owned {
-        collect(db, &tracked.review, &observation, &reviewers)?
+        collect(db, &tracked.review, &observation, &reviewers, git_hosting)?
     } else {
         if !db.query_row(
             "SELECT EXISTS(SELECT 1 FROM review_discoveries WHERE review_id=?1)",

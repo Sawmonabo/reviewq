@@ -4,9 +4,9 @@ use std::path::Path;
 use std::time::Duration;
 
 use reviewq_core::Error;
-use reviewq_core::notifications::NativeOccurrence;
+use reviewq_core::notifications::Occurrence;
 use reviewq_core::providers::agents::provider::{Attention, TrackedSession};
-use reviewq_core::sessions::recovery::{NativeFailure, RecoveryKind};
+use reviewq_core::sessions::recovery::{AgentFailure, RecoveryKind};
 use reviewq_core::sessions::{SessionActivity, SessionMetadata, SessionState};
 use reviewq_platform::process;
 use reviewq_protocol::api::notifications::NotificationKind;
@@ -127,7 +127,7 @@ impl Codex {
                         {
                             event.desktop_episode = usage.quota_episode(seconds);
                         }
-                        recoverable = Some(NativeFailure {
+                        recoverable = Some(AgentFailure {
                             turn: id.clone(),
                             kind,
                             account: usage.as_ref().and_then(|usage| usage.account_hash()),
@@ -193,23 +193,23 @@ impl Codex {
         if matches!(self.connection.reach(), Reach::Bound(_)) {
             return Err(Error::Unavailable);
         }
-        let profile = self.profile.as_path().to_owned();
-        let Some(lifecycle) = tokio::task::spawn_blocking(move || lifecycle_paused(&profile))
+        let home = self.home.as_path().to_owned();
+        let Some(lifecycle) = tokio::task::spawn_blocking(move || lifecycle_paused(&home))
             .await
             .ok()
             .flatten()
         else {
             return Err(Error::Unavailable);
         };
-        let socket = self.profile.as_path().join(CONTROL_SOCKET);
+        let socket = self.home.as_path().join(CONTROL_SOCKET);
         let no_listener = matches!(
             timeout(PROBE_LIMIT, UnixStream::connect(socket)).await,
             Ok(Err(error)) if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::ConnectionRefused)
         );
-        let (profile, owned) = (self.profile.as_path().to_owned(), thread.to_owned());
+        let (home, owned) = (self.home.as_path().to_owned(), thread.to_owned());
         let free = no_listener
             && tokio::task::spawn_blocking(move || {
-                let free = !daemon_alive(&profile) && writer_gone(&profile, &owned);
+                let free = !daemon_alive(&home) && writer_gone(&home, &owned);
                 drop(lifecycle);
                 free
             })
@@ -247,14 +247,14 @@ impl Codex {
 
     /// Whether no process holds the thread, probed off the async runtime.
     async fn thread_free(&self, thread: &str) -> bool {
-        let (profile, thread) = (self.profile.as_path().to_owned(), thread.to_owned());
-        tokio::task::spawn_blocking(move || writer_gone(&profile, &thread))
+        let (home, thread) = (self.home.as_path().to_owned(), thread.to_owned());
+        tokio::task::spawn_blocking(move || writer_gone(&home, &thread))
             .await
             .unwrap_or(false)
     }
 }
 
-/// The control socket Codex binds in its profile for the daemon it runs.
+/// The control socket Codex binds in its home for the daemon it runs.
 const CONTROL_SOCKET: &str = "app-server-control/app-server-control.sock";
 /// The longest the lifecycle lock is held for a connection attempt to that socket.
 const PROBE_LIMIT: Duration = Duration::from_secs(1);
@@ -273,9 +273,9 @@ impl Drop for SharedLock {
 /// restart, update or stop the daemon until the hold ends. Every such command takes
 /// `app-server-daemon/daemon.lock` exclusively without waiting and retries while it is taken,
 /// so a short hold only delays it. A missing lock file means no command has run in the
-/// profile. `None` while a command runs or the lock cannot be read.
-fn lifecycle_paused(profile: &Path) -> Option<Option<SharedLock>> {
-    match File::open(profile.join("app-server-daemon/daemon.lock")) {
+/// home. `None` while a command runs or the lock cannot be read.
+fn lifecycle_paused(home: &Path) -> Option<Option<SharedLock>> {
+    match File::open(home.join("app-server-daemon/daemon.lock")) {
         Ok(file) => file.try_lock_shared().ok().map(|()| Some(SharedLock(file))),
         Err(error) if error.kind() == ErrorKind::NotFound => Some(None),
         Err(_) => None,
@@ -289,7 +289,7 @@ fn lifecycle_paused(profile: &Path) -> Option<Option<SharedLock>> {
 /// does not match. Codex records no pid namespace; it runs beside ReviewQ, so the pid is read
 /// in ReviewQ's own. An empty or missing record names no process; anything unclear counts as
 /// alive.
-fn daemon_alive(profile: &Path) -> bool {
+fn daemon_alive(home: &Path) -> bool {
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct Record {
@@ -306,7 +306,7 @@ fn daemon_alive(profile: &Path) -> bool {
     }
     let alive = |name: &str| {
         let mut text = String::new();
-        match File::open(profile.join("app-server-daemon").join(name)) {
+        match File::open(home.join("app-server-daemon").join(name)) {
             Ok(file) => {
                 if file.take(4096).read_to_string(&mut text).is_err() {
                     return true;
@@ -355,16 +355,16 @@ async fn saved_turn_activity(
 }
 
 /// Whether no process holds the thread. A Codex process keeps an exclusive lock on
-/// `thread-writer-locks/<thread>.lock` in its profile for every thread it has loaded, and the
+/// `thread-writer-locks/<thread>.lock` in its home for every thread it has loaded, and the
 /// system releases it when the process ends, however it ends. The probe first takes the
 /// folder's coordination lock without waiting, as Codex does before it checks that a thread
 /// is idle, so it never meets a process in the middle of taking a thread. A missing thread
 /// lock means no process holds the thread. Anything else unclear counts as held.
-fn writer_gone(profile: &Path, thread: &str) -> bool {
+fn writer_gone(home: &Path, thread: &str) -> bool {
     let Ok(thread) = Uuid::parse_str(thread) else {
         return false;
     };
-    let locks = profile.join("thread-writer-locks");
+    let locks = home.join("thread-writer-locks");
     let Ok(coordination) = File::open(locks.join(".coordination.lock")) else {
         return false;
     };
@@ -377,10 +377,10 @@ fn writer_gone(profile: &Path, thread: &str) -> bool {
     }
 }
 
-fn occurrence(kind: NotificationKind, native_ref: String, at_ms: Option<i64>) -> NativeOccurrence {
-    NativeOccurrence {
+fn occurrence(kind: NotificationKind, event_ref: String, at_ms: Option<i64>) -> Occurrence {
+    Occurrence {
         kind,
-        native_ref,
+        event_ref,
         at_ms,
         desktop_episode: None,
         label: (kind == NotificationKind::Quota).then_some(USAGE_LIMITED),

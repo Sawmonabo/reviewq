@@ -14,7 +14,7 @@ use serde_json::{Map, Value};
 
 use crate::Result;
 use crate::launch::{LaunchCheck, LaunchCheckResult, LaunchInput, LaunchOutcome, LaunchProgress};
-use crate::notifications::NativeOccurrence;
+use crate::notifications::Occurrence;
 use crate::providers::agents::descriptor::AgentDescriptor;
 use crate::providers::agents::identity::LeadTarget;
 use crate::providers::agents::identity::{AgentBinding, AgentIdentity};
@@ -23,7 +23,7 @@ use crate::providers::agents::services::{AgentStore, Presence};
 use crate::providers::agents::transcript::{LiveTranscript, TranscriptFormat};
 use crate::sessions::interrupt::{InterruptClaim, InterruptGuard, InterruptState};
 use crate::sessions::readiness::{Readiness, ReadinessCheck, ReadyWorkflow};
-use crate::sessions::recovery::{Candidate, NativeFailure, RecoveryAuthorization};
+use crate::sessions::recovery::{AgentFailure, Candidate, RecoveryAuthorization};
 use crate::sessions::{
     DeliveryObservation, DispatchGuard, MessageBody, ObservedAgentQuestion, PresenceGeneration,
     QuestionAccess, QuestionAnswer, QuestionForm, ReportRef, SessionActivity, SessionMetadata,
@@ -262,7 +262,7 @@ pub trait AttentionPoll: Send + Sync {
         &self,
         db: &Connection,
         session: &SessionKey,
-    ) -> Result<(Option<TurnId>, Option<NativeChildCursor>)>;
+    ) -> Result<(Option<TurnId>, Option<ChildCursor>)>;
 
     fn observe_attention(
         &self,
@@ -434,7 +434,7 @@ pub struct TrackedSession {
     pub session: TranscriptSession,
     /// What the agent's `last_poll` read for the session.
     pub known_failure: Option<TurnId>,
-    pub child_cursor: Option<NativeChildCursor>,
+    pub child_cursor: Option<ChildCursor>,
     pub started_at_ms: i64,
     pub questions: Vec<ObservedAgentQuestion>,
     /// The session is its run's lead, and the run has an open pass that is not waiting, or
@@ -446,7 +446,7 @@ pub struct TrackedSession {
 }
 
 /// Where the next read of a session's subagents starts.
-pub struct NativeChildCursor {
+pub struct ChildCursor {
     pub cursor: String,
     pub archived: bool,
 }
@@ -468,8 +468,8 @@ pub struct Attention {
     /// where its next read of subagents starts, in the same write that records the
     /// notifications.
     pub record: AgentStep<()>,
-    pub recoverable: Option<NativeFailure>,
-    pub events: Vec<NativeOccurrence>,
+    pub recoverable: Option<AgentFailure>,
+    pub events: Vec<Occurrence>,
     pub async_questions: Vec<ObservedAgentQuestion>,
 }
 

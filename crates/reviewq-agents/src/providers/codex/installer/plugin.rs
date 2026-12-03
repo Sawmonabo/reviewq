@@ -1,6 +1,6 @@
 //! ReviewQ's Codex plugin, which brings the management tools to every Codex conversation. The
 //! release ships the marketplace's static files; the installer assembles the marketplace in the
-//! profile with the `.mcp.json` that names this service's MCP address and header helper, and
+//! data directory with the `.mcp.json` that names this service's MCP address and header helper, and
 //! installs it into the Codex home the hooks go into with Codex's own plugin commands, which
 //! write Codex's config. ReviewQ never edits that config itself.
 
@@ -28,7 +28,7 @@ use super::hooks;
 use crate::providers::codex::MCP_SERVER;
 use crate::providers::own;
 
-/// The assembled marketplace's folder in the profile.
+/// The assembled marketplace's folder in the data directory.
 pub(super) const FOLDER: &str = "codex-marketplace";
 /// The marketplace's name, and the plugin's ID in Codex.
 const MARKETPLACE: &str = "reviewq";
@@ -98,8 +98,8 @@ fn earlier_homes(folder: &Path, current: &Path) -> Vec<PathBuf> {
 }
 
 /// The marketplace's folder by its real path, which is how Codex names a marketplace's root
-/// and its plugins' sources. A profile that cannot be resolved, as when it is gone, keeps the
-/// name it has.
+/// and its plugins' sources. A data directory that cannot be resolved, as when it is gone,
+/// keeps the name it has.
 fn real_folder(cx: &InstallContext) -> PathBuf {
     cx.data_dir
         .canonicalize()
@@ -140,6 +140,12 @@ impl Wanted {
         // Codex runs the helper through a shell once per connection, so the command is one
         // string, quoted as the hook commands are.
         let helper = format!("{}mcp-headers", hooks::own_prefix(cx)?);
+        // Codex connects to the address's `localhost` as the machine resolves it: IPv4 alone
+        // where the hosts file names only `127.0.0.1`. Codex 0.172.0 waits for the server's
+        // `tool_timeout_sec`, 300 seconds when it is unset, and this entry sets none, so
+        // ReviewQ's answer within 60 seconds always reaches it. Codex asks its user about a
+        // tool that declares no annotations, and refuses it in a session that cannot ask, so
+        // the server annotates every tool it lists.
         let mut servers = serde_json::Map::new();
         servers.insert(
             MCP_SERVER.to_owned(),
@@ -411,9 +417,9 @@ pub(super) async fn install(
         cx,
         home,
     };
-    // A record that does not load, such as one an earlier profile or an uninstall that could
-    // not ask Codex left, is ReviewQ's to replace; a marketplace that loads may be someone
-    // else's.
+    // A record that does not load, such as one an earlier data directory or an uninstall that
+    // could not ask Codex left, is ReviewQ's to replace; a marketplace that loads may be
+    // someone else's.
     let in_codex = match codex.marketplace(&folder).await? {
         Listing::Unsupported => return Ok(Installed::Unsupported),
         Listing::Broken => {
@@ -449,7 +455,7 @@ pub(super) async fn install(
     if !in_codex {
         let path = folder
             .to_str()
-            .ok_or("ReviewQ's profile path is not UTF-8.")?;
+            .ok_or("ReviewQ's data directory path is not UTF-8.")?;
         codex.must(&["plugin", "marketplace", "add", path]).await?;
     }
     codex.must(&["plugin", "add", PLUGIN, "--json"]).await?;

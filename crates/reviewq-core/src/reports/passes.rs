@@ -29,7 +29,7 @@ use crate::queue;
 use crate::rows::{parse, text};
 
 /// A pass's state as the lead sees it: a held pass reads as open once the lead's next input
-/// is newer than the hold, a started ReviewQ message or a new Claude turn. Writes that see a
+/// is newer than the hold, a started ReviewQ message or a new turn the agent reports. Writes that see a
 /// reopened pass store it (`resume_pass`). Uses the alias `p` for `review_passes`.
 pub(crate) const EFFECTIVE_STATE: &str = "CASE WHEN p.state='waiting' AND (
       EXISTS(SELECT 1 FROM runs r JOIN messages m ON m.run_id=r.run_id AND m.session_key=r.lead_session_key

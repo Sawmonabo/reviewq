@@ -20,7 +20,7 @@ use crate::providers::codex;
 use crate::providers::codex::descriptor::DESCRIPTOR;
 
 /// A Codex call is bound by its thread alone, with no credential of its own: the thread that
-/// leads a run of a configured project files in that run. A thread two profiles registered
+/// leads a run of a configured project files in that run. A thread two homes registered
 /// cannot be told apart, so its call is refused.
 #[tokio::test]
 async fn a_codex_call_binds_by_its_thread() {
@@ -55,12 +55,12 @@ async fn a_codex_call_binds_by_its_thread() {
         IssueTrackerRegistry::new(&[], &trackers).unwrap(),
     );
     core.install_providers(registries.unwrap()).unwrap();
-    let lead = |run: &str, profile: &str| {
+    let lead = |run: &str, home: &str| {
         format!(
             "INSERT INTO runs VALUES('{run}','review','codex:{run}',0);
              INSERT INTO sessions(session_key,run_id,provider,agent_home,agent_id,cwd,state,
                delivery,reports_presence,run_activity_holds_messages)
-               VALUES('codex:{run}','{run}','codex',CAST('{profile}' AS BLOB),'thread',CAST('/work' AS BLOB),'idle',
+               VALUES('codex:{run}','{run}','codex',CAST('{home}' AS BLOB),'thread',CAST('/work' AS BLOB),'idle',
                'direct',0,1);"
         )
     };
@@ -101,7 +101,7 @@ async fn a_codex_call_binds_by_its_thread() {
     assert_eq!(run, "codex-run");
     register(lead("other-run", "/other-codex")).await.unwrap();
     let Err(Error::InvalidFields(refusal)) = file("codex-again").await else {
-        panic!("a thread two profiles registered is refused")
+        panic!("a thread two homes registered is refused")
     };
     assert!(
         refusal[0]

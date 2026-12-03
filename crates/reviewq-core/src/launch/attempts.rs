@@ -674,7 +674,7 @@ fn register_bound(
             agent_session_id: identity.agent_session_id().clone(),
             session_key,
             cwd: proof.binding.cwd().clone(),
-            native_source: proof.source,
+            source_path: proof.source,
             activity: proof.activity,
             metadata: proof.metadata,
             metadata_told: descriptor.capabilities.metadata,

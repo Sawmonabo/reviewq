@@ -8,6 +8,8 @@ use reviewq_protocol::api::reports::{
 };
 use reviewq_protocol::ids::FindingId;
 use reviewq_protocol::ids::numbers::RecordRevision;
+use reviewq_protocol::ids::provider::IdForm;
+use reviewq_protocol::tools::ToolNames;
 use reviewq_utils::fs::AbsolutePath;
 
 use crate::providers::agents::provider::CallerLookup;
@@ -35,7 +37,8 @@ fn run(test: impl std::future::Future<Output = ()>) {
         .block_on(test);
 }
 
-/// Opens the store and, on a fresh database, registers one Claude lead on one review.
+/// Opens the store with stand-in provider names and, on a fresh database, registers one
+/// agent's lead on one review.
 async fn open(path: AbsolutePath) -> Core {
     let store = Core::open(crate::Options {
         database: path,
@@ -48,16 +51,32 @@ async fn open(path: AbsolutePath) -> Core {
     .await
     .unwrap();
     store
+        .install_tool_names(ToolNames {
+            git_hosting: "Host".into(),
+            issue_tracker: "Tracker".into(),
+            answers_by_tool: "Agent".into(),
+            answers_elsewhere: "Other agent".into(),
+            note_id: IdForm {
+                pattern: "[1-9][0-9]{0,18}",
+                example: "123456",
+                hint: "in digits only, such as 123456",
+                exact: "[1-9][0-9]{0,18}",
+                description: "A note ID.",
+            },
+            agents: Vec::new(),
+        })
+        .unwrap();
+    store
         .store()
         .write(|tx| {
             tx.execute_batch(
                 "INSERT OR IGNORE INTO settings_projects VALUES('https://git.example',1);
                  INSERT OR IGNORE INTO reviews(review_id,origin,project_id,iid,project_path,title,head_sha,state,updated_at_ms)
                    VALUES('review','https://git.example',1,7,'billing/api','Bound invoice retries',printf('%040d',0),'open',0);
-                 INSERT OR IGNORE INTO runs VALUES('run','review','claude:lead',0);
+                 INSERT OR IGNORE INTO runs VALUES('run','review','agent:lead',0);
                  INSERT OR IGNORE INTO sessions(session_key,run_id,provider,agent_home,agent_id,cwd,state,
                    delivery,reports_presence,run_activity_holds_messages)
-                   VALUES('claude:lead','run','claude',CAST('/claude' AS BLOB),'lead',CAST('/work' AS BLOB),'idle',
+                   VALUES('agent:lead','run','agent',CAST('/agent' AS BLOB),'lead',CAST('/work' AS BLOB),'idle',
                    'polling',1,0);",
             )?;
             Ok::<_, Error>(())
@@ -69,7 +88,7 @@ async fn open(path: AbsolutePath) -> Core {
 
 /// The lead's agent, as the store names it.
 fn agent() -> ProviderId {
-    "claude".parse().unwrap()
+    "agent".parse().unwrap()
 }
 
 /// A read by the lead, which is not replayed.
@@ -77,12 +96,12 @@ fn lead() -> CallerLookup {
     call("read")
 }
 
-/// A call by the lead's own Claude session, as Claude's lookup finds it.
+/// A call by the lead's own session, as its agent's lookup finds it.
 fn call(id: &str) -> CallerLookup {
     CallerLookup {
         call_id: id.into(),
         turn: Some("turn-1".parse().unwrap()),
-        find: Arc::new(|db| Ok((run_lead(db, &"claude:lead".parse().unwrap())?, None))),
+        find: Arc::new(|db| Ok((run_lead(db, &"agent:lead".parse().unwrap())?, None))),
     }
 }
 
@@ -125,7 +144,7 @@ async fn activity(store: &Core, phase: impl Into<Option<&'static str>>) {
     store
         .store()
         .write(move |tx| {
-            crate::sessions::session_state::record_session_state(tx, "claude:lead", phase, false)
+            crate::sessions::session_state::record_session_state(tx, "agent:lead", phase, false)
         })
         .await
         .unwrap();
@@ -175,8 +194,8 @@ fn pass_hold_and_start_follow_lead_activity() {
                     "INSERT INTO launch_attempts(id,actor,submission_id,review_id,request_digest,
                        settings_revision,source_sha,provider,needs_turn,checkout,common_dir,invocation,
                        agent_home,agent_id,run_id,state,created_at_ms,updated_at_ms)
-                     VALUES('launch',zeroblob(32),'launch','review',zeroblob(32),0,?1,'claude',0,
-                       CAST('/work' AS BLOB),CAST('/work' AS BLOB),'{}',CAST('/claude' AS BLOB),'lead',
+                     VALUES('launch',zeroblob(32),'launch','review',zeroblob(32),0,?1,'agent',0,
+                       CAST('/work' AS BLOB),CAST('/work' AS BLOB),'{}',CAST('/agent' AS BLOB),'lead',
                        'run','confirmed',0,0)",
                     [SHA],
                 )?;
@@ -184,7 +203,7 @@ fn pass_hold_and_start_follow_lead_activity() {
             })
             .await
             .unwrap();
-        // A lead whose activity is unknown, as for a Codex thread running in another
+        // A lead whose activity is unknown, as for an agent's thread running in another
         // process, does not settle; the same lead stored idle does.
         activity(&store, None).await;
         assert_eq!(settlements(&store).await, [Settlement::Nothing]);

@@ -3,7 +3,7 @@
 -- (`review_passes`), the closing calls (`report_tool_calls`, by `report_tool_call_closing`),
 -- a published finding's title (`report_draft_changes` at `run_id`, `finding` and `revision`,
 -- for the queue's title search), the unresolved delivery failures (`report_delivery_failures`),
--- and the runs an idle lead would let settling decide (`report_settle_waiting`, which the Codex
+-- and the runs an idle lead would let settling decide (`report_settle_waiting`, which an agent's
 -- poll reads). Every other table here is read and written by reports alone.
 
 CREATE TABLE artifacts (

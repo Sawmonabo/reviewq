@@ -146,10 +146,17 @@ impl Compare<'_> {
         hash: Option<&str>,
         version: i64,
     ) -> Result<(), Error> {
+        let label = match kind {
+            NotificationKind::Reply => "New reply on a review discussion",
+            NotificationKind::EditedReply => "A reply on a review discussion changed",
+            NotificationKind::Resolved => "A review discussion was resolved",
+            NotificationKind::Reopened => "A review discussion was reopened",
+            _ => return Err(Error::Internal),
+        };
         if let Some(id) = observe(
             self.db,
             self.review,
-            kind,
+            (kind, label.to_owned()),
             identity,
             Some(note_id.unwrap_or(&discussion.id).to_owned()),
             version,
@@ -217,7 +224,10 @@ pub(crate) fn observe_head(
     observe(
         db,
         review,
-        NotificationKind::NewHead,
+        (
+            NotificationKind::NewHead,
+            "New code after review".to_owned(),
+        ),
         "head",
         Some(head.to_string()),
         version,
@@ -225,11 +235,14 @@ pub(crate) fn observe_head(
     )
 }
 
+/// Records what changed on the merge request since it was last seen. `git_hosting` is the Git
+/// hosting provider's short name, which names the withdrawn approval.
 pub(crate) fn collect(
     db: &Connection,
     review: &ReviewId,
     snapshot: &WorkflowSnapshot,
     reviewers: &BTreeSet<UserId>,
+    git_hosting: &str,
 ) -> Result<Vec<NotificationId>, Error> {
     let mut events = Vec::new();
     if let Some(id) = observe_head(
@@ -263,7 +276,10 @@ pub(crate) fn collect(
         && let Some(id) = observe(
             db,
             review,
-            NotificationKind::ApprovalWithdrawn,
+            (
+                NotificationKind::ApprovalWithdrawn,
+                format!("Your {git_hosting} approval was withdrawn"),
+            ),
             "approval",
             None,
             version,
@@ -316,24 +332,16 @@ pub(crate) fn occurrence_for(
     found.as_deref().map(parse).transpose()
 }
 
+/// Records one change, `kind` with the label the user reads, as the Git host's notification.
 fn observe(
     db: &Connection,
     review: &ReviewId,
-    kind: NotificationKind,
+    (kind, label): (NotificationKind, String),
     identity: &str,
     event_ref: Option<String>,
     version: i64,
     at: i64,
 ) -> Result<Option<NotificationId>, Error> {
-    let label = match kind {
-        NotificationKind::NewHead => "New code after review",
-        NotificationKind::ApprovalWithdrawn => "Your GitLab approval was withdrawn",
-        NotificationKind::Reply => "New reply on a review discussion",
-        NotificationKind::EditedReply => "A reply on a review discussion changed",
-        NotificationKind::Resolved => "A review discussion was resolved",
-        NotificationKind::Reopened => "A review discussion was reopened",
-        _ => return Err(Error::Internal),
-    };
     // The connection the activity was read through; gone when settings changed since.
     let provider: Option<String> = db
         .prepare_cached("SELECT provider FROM connections WHERE kind='git_hosting'")?
@@ -351,7 +359,7 @@ fn observe(
             run: None,
             session: None,
             event_ref,
-            label: label.to_owned(),
+            label,
             occurred_at_ms: at,
             desktop_episode: None,
         },

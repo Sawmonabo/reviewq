@@ -234,7 +234,7 @@ async fn search_entry(
             && entry.kind != VisibleKind::User
             && entry.at_ms.is_none()
         {
-            // The native window requires a completed item. Its literal output
+            // Codex's window requires a completed item. Its literal output
             // remains readable through the original scoped content operation.
             markdown = false;
             None

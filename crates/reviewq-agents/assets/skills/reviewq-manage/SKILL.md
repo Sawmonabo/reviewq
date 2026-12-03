@@ -7,4 +7,4 @@ ReviewQ's tools work in any folder and reach the reviews of every project config
 
 Use read_agent_transcript for the selected agent and follow its continuation when needed. To find something the agent said, use read kind search with a query, then read kind page with aroundId set to a match's entryId to see it in place.
 
-Use send_agent_message only when the user asks you to send a message to a confirmed lead agent. Preserve the user's text, create a new submission UUID once for that message, and reuse it only to retry the same message. Report the returned receipt and distinguish a queued delivery from a confirmed native entry. When the requested review or agent is ambiguous, ask the user to select it.
+Use send_agent_message only when the user asks you to send a message to a confirmed lead agent. Preserve the user's text, create a new submission UUID once for that message, and reuse it only to retry the same message. Report the returned receipt and distinguish a queued delivery from a confirmed entry. When the requested review or agent is ambiguous, ask the user to select it.

@@ -40,7 +40,7 @@ const DISCOVERY_LIMIT: u64 = 16 * 1024;
 
 pub(super) struct Daemon {
     pub(super) executable: PathBuf,
-    pub(super) profile: PathBuf,
+    pub(super) home: PathBuf,
     pub(super) owner: u32,
 }
 
@@ -133,7 +133,7 @@ impl Daemon {
         }
     }
 
-    /// Connects to the profile's daemon socket and reads when it was bound.
+    /// Connects to the home's daemon socket and reads when it was bound.
     pub(super) async fn open(&self) -> Result<(UnixStream, Option<SystemTime>), Error> {
         let discovery = self.discover().await?;
         let socket_path = self.verified_socket(&discovery.socket_path).await?;
@@ -163,7 +163,7 @@ impl Daemon {
         let result = exchange(&mut ws, 1, "initialize", initialize_params())
             .await
             .map_err(|_| Error::Unavailable)??;
-        let (home, initialized) = accept_initialize(result, &self.profile)?;
+        let (home, initialized) = accept_initialize(result, &self.home)?;
         send(&mut ws, initialized)
             .await
             .map_err(|_| Error::Unavailable)?;
@@ -172,7 +172,7 @@ impl Daemon {
 
     async fn verified_socket(&self, locator: &Path) -> Result<PathBuf, Error> {
         let parent = locator.parent().ok_or(Error::Forbidden)?;
-        if !parent.starts_with(&self.profile)
+        if !parent.starts_with(&self.home)
             || tokio::fs::canonicalize(parent).await.ok().as_deref() != Some(parent)
         {
             return Err(Error::Forbidden);
@@ -214,7 +214,7 @@ impl Daemon {
         let mut child = Command::new(&self.executable)
             .args(["app-server", "daemon", "version"])
             .current_dir(Path::new("/"))
-            .env("CODEX_HOME", &self.profile)
+            .env("CODEX_HOME", &self.home)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -251,11 +251,11 @@ impl Daemon {
     }
 }
 
-/// The user whose Codex daemon ReviewQ may talk to for the Codex home `profile`, a real
+/// The user whose Codex daemon ReviewQ may talk to for the Codex home `home`, a real
 /// path: its owner, and only for a folder no other user can write to. The one rule for both
 /// ways ReviewQ talks to a daemon, the service's connection and a single request.
-pub(in crate::providers::codex) fn home_owner(profile: &Path) -> Result<u32, Error> {
-    let metadata = std::fs::metadata(profile).map_err(|_| Error::Unavailable)?;
+pub(in crate::providers::codex) fn home_owner(home: &Path) -> Result<u32, Error> {
+    let metadata = std::fs::metadata(home).map_err(|_| Error::Unavailable)?;
     if !metadata.is_dir() || metadata.mode() & 0o022 != 0 {
         return Err(Error::Forbidden);
     }

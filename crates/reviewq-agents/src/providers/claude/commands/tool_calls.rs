@@ -63,7 +63,7 @@ struct ManagingCall {
     input: serde_json::Map<String, serde_json::Value>,
 }
 
-/// Sends one reviewing tool call for the Claude session `native` to the tool's route and
+/// Sends one reviewing tool call for the Claude session `session` to the tool's route and
 /// prints what the plugin returns to the model: the reply body unchanged for a result, whose
 /// `data` is the tool's result, or `{"error":text}` for a refusal, with the text the MCP server
 /// gives Codex for the same refusal. It makes the signed status check and that one call,
@@ -76,7 +76,7 @@ struct ManagingCall {
 /// readable reply, or with the tool's timeout sentence when its deadline passes.
 pub(super) async fn reviewing_call(
     daemon: &dyn DaemonClient,
-    native: &AgentSessionId,
+    session: &AgentSessionId,
 ) -> Result<(), Failure> {
     let Some(call) = read_within(REVIEWING_CALL_LIMIT)? else {
         return print_refusal(&field_error_text(&[oversized_input()]));
@@ -89,7 +89,7 @@ pub(super) async fn reviewing_call(
     };
     let body = serde_json::to_vec(&ToolCallRequest {
         binding: CallerBinding {
-            session_key: SessionKey::new(&session_key(native)?)
+            session_key: SessionKey::new(&session_key(session)?)
                 .map_err(|_| "Invalid Claude session.")?,
             call_id: call.call_id,
             turn_id: call.turn_id,

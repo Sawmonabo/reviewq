@@ -23,8 +23,8 @@ pub(crate) fn arguments<T: DeserializeOwned>(object: Map<String, Value>) -> Resu
 /// The text a model reads when a tool call fails with `error`: for refused fields,
 /// `field_error_text` of the errors capped as the HTTP reply caps them; for a call that did not
 /// start or finish in time, its sentence alone; for any other failure, the protocol's error
-/// object as JSON. The MCP server gives it, and the Claude bridge for a call it refuses before
-/// sending, such as one too large.
+/// object as JSON. The MCP server gives it, and an agent plugin's bridge for a call it refuses
+/// before sending, such as one too large.
 pub fn tool_error_text(error: Error) -> String {
     match error {
         Error::InvalidFields(errors) => field_error_text(&capped(errors)),
@@ -37,7 +37,7 @@ pub fn tool_error_text(error: Error) -> String {
 }
 
 /// The text a model reads for a refused reviewing or management tool call that arrived as a tool
-/// route's error reply, which is how the Claude bridge receives it. It is the text
+/// route's error reply, which is how an agent plugin's bridge receives it. It is the text
 /// `tool_error_text` gives the MCP server for the same refusal. `None` when `body` is not the
 /// common error reply.
 pub fn tool_refusal_text(body: &[u8]) -> Option<String> {

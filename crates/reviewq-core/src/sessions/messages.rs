@@ -32,7 +32,7 @@ const MAX_MESSAGE_CHARACTERS: usize = 12_000;
 const MAX_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
 pub const MAX_MESSAGE_HISTORY_PAGE: u16 = 20;
 
-/// A user message admitted to the native outbox.
+/// A user message admitted to the outbox for the agent.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SubmitMessage {
     pub target: LeadTarget,
@@ -181,8 +181,8 @@ pub struct RecordedMessage {
     pub followup_batch_id: Option<String>,
     pub text: String,
     pub attachment: Option<MessageAttachment>,
-    pub native_turn_id: Option<TurnId>,
-    pub native_entry_id: Option<InputId>,
+    pub agent_turn_id: Option<TurnId>,
+    pub agent_input_id: Option<InputId>,
     pub service_admitted: bool,
     pub updated_at_ms: i64,
 }
@@ -351,11 +351,11 @@ pub fn project(stored: Snapshot<DeliveryReceipt>) -> Result<DeliveryReceiptRespo
 pub fn display_message_id(
     run: &RunId,
     session: &SessionKey,
-    native_correlation: &str,
+    correlation: &str,
 ) -> Result<ResourceId, Error> {
     let mut hash = Sha256::new();
     hash.update(b"reviewq-message-display-v1");
-    for value in [run.as_str(), session.as_str(), native_correlation] {
+    for value in [run.as_str(), session.as_str(), correlation] {
         hash.update((value.len() as u64).to_be_bytes());
         hash.update(value.as_bytes());
     }
@@ -486,8 +486,8 @@ fn decode(row: &Row<'_>) -> Result<RecordedMessage, Error> {
         state,
         text: row.get(4)?,
         attachment: has_attachment.then_some(attachment),
-        native_turn_id: parsed_optional(row, 10)?,
-        native_entry_id: parsed_optional(row, 11)?,
+        agent_turn_id: parsed_optional(row, 10)?,
+        agent_input_id: parsed_optional(row, 11)?,
         service_admitted: row.get(12)?,
         outcome_detail: row
             .get::<_, Option<String>>(15)?
@@ -530,9 +530,9 @@ fn project_message(
             .transpose()?,
         text: value.text,
         attachment,
-        agent_turn_id: value.native_turn_id,
+        agent_turn_id: value.agent_turn_id,
         transcript_item_id: value
-            .native_entry_id
+            .agent_input_id
             .map(|id| TranscriptItemId::new(id.as_str()).map_err(|_| Error::Internal))
             .transpose()?,
         service_admitted: value.service_admitted,

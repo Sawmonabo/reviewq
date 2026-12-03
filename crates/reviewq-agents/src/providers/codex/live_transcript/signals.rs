@@ -37,7 +37,7 @@ impl Codex {
         generation: String,
     ) -> Result<Option<broadcast::Receiver<LiveSignal>>, Error> {
         let identity = source.binding.identity();
-        if !DESCRIPTOR.owns(identity.provider()) || identity.agent_home() != &self.profile {
+        if !DESCRIPTOR.owns(identity.provider()) || identity.agent_home() != &self.home {
             return Ok(None);
         }
         let thread = self.bound_history_thread(&source).await?;

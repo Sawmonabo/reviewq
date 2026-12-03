@@ -1,4 +1,4 @@
-//! The eight managing tools: the one switch the MCP server and the Claude bridge's management
+//! The eight managing tools: the one switch the MCP server and the plugin bridge's management
 //! route run, which answers with the result's JSON text, encoded and measured once, and the
 //! tools' own shaping: list and page sizes, what the tools read and call, the run a call reads,
 //! the dashboard address, the reply to an ambiguous target and what an agent reads of a launch

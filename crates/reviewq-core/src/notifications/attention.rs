@@ -31,9 +31,9 @@ use crate::{Error, events, queue};
 const MAX_REFERENCE_BYTES: usize = 512;
 
 /// One thing in an agent's session that asks for the reviewer's attention.
-pub struct NativeOccurrence {
+pub struct Occurrence {
     pub kind: NotificationKind,
-    pub native_ref: String,
+    pub event_ref: String,
     pub at_ms: Option<i64>,
     pub desktop_episode: Option<String>,
     /// The agent's own text for a kind whose text only that agent writes: the usage limit.
@@ -92,9 +92,9 @@ pub(crate) fn record_agent_attention(
     db: &Connection,
     provider: &ProviderId,
     target: &SessionTarget,
-    event: NativeOccurrence,
+    event: Occurrence,
 ) -> Result<Option<NotificationId>, Error> {
-    if !bounded_line(&event.native_ref, MAX_REFERENCE_BYTES) {
+    if !bounded_line(&event.event_ref, MAX_REFERENCE_BYTES) {
         return Err(Error::InvalidRequest);
     }
     let label = match (event.kind, event.label) {
@@ -108,7 +108,7 @@ pub(crate) fn record_agent_attention(
     let kind = event.kind.to_string();
     let (scope, occurrence) = match (event.kind, event.desktop_episode.as_deref()) {
         (NotificationKind::Quota, Some(episode)) => (target.review_id().as_str(), episode),
-        _ => (target.session_key().as_str(), event.native_ref.as_str()),
+        _ => (target.session_key().as_str(), event.event_ref.as_str()),
     };
     for part in [scope, kind.as_str(), occurrence] {
         update_framed(&mut identity, part.as_bytes());
@@ -123,7 +123,7 @@ pub(crate) fn record_agent_attention(
             review: target.review_id().clone(),
             run: Some(target.run_id().clone()),
             session: Some(target.session_key().clone()),
-            event_ref: Some(event.native_ref),
+            event_ref: Some(event.event_ref),
             label: label.to_owned(),
             occurred_at_ms: event.at_ms.unwrap_or(unix_millis().ok_or(Error::Internal)?),
             desktop_episode: event.desktop_episode,
@@ -202,9 +202,9 @@ fn record(
                 db,
                 session.binding.identity().provider(),
                 target,
-                NativeOccurrence {
+                Occurrence {
                     kind: NotificationKind::AgentQuestion,
-                    native_ref: evidence.key.request,
+                    event_ref: evidence.key.request,
                     at_ms: Some(evidence.occurred_at_ms),
                     desktop_episode: None,
                     label: None,

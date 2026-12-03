@@ -162,7 +162,7 @@ pub(crate) async fn register(
     proof_stdin: bool,
     transcript: Option<PathBuf>,
 ) -> Result<(), Failure> {
-    let native: AgentSessionId = session_id.parse()?;
+    let session: AgentSessionId = session_id.parse()?;
     let proof = if proof_stdin {
         Some(request_proof(
             serde_json::from_slice::<Proof>(&read_input(PROOF_INPUT_LIMIT)?)?.proof,
@@ -175,7 +175,7 @@ pub(crate) async fn register(
     let transcript = transcript.map(in_home).transpose()?;
     let body = serde_json::to_vec(&serde_json::json!({
         "protocolVersion": 1,
-        "sessionId": native.as_str(),
+        "sessionId": session.as_str(),
         "cwd": cwd,
         "agentHome": home,
         "transcript": transcript,
@@ -337,6 +337,6 @@ fn request_proof(proof: String) -> RequestProof {
 }
 
 /// ReviewQ's key for a linked Claude session.
-fn session_key(native: &AgentSessionId) -> Result<String, Failure> {
-    Ok(DESCRIPTOR.session_key(native)?.to_string())
+fn session_key(session: &AgentSessionId) -> Result<String, Failure> {
+    Ok(DESCRIPTOR.session_key(session)?.to_string())
 }

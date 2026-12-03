@@ -171,7 +171,7 @@ fn bound_child_lead(
 }
 
 /// The lead of the run whose discovered children include `thread`. A thread recorded twice,
-/// even by one run under two profiles, has no lead.
+/// even by one run under two homes, has no lead.
 fn discovered_lead(
     db: &Connection,
     codex: &ProviderId,

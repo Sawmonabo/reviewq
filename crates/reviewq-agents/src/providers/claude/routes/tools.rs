@@ -65,7 +65,9 @@ pub(super) async fn managing(
 }
 
 /// The read-back text for a host's hook after compaction, which is empty when `session` is
-/// `None` or leads no review.
+/// `None` or leads no review. Claude Code shows a hook's text whole up to 10,000 characters,
+/// past which it saves the text to a file and shows a preview; the reminder's byte bound stays
+/// below it.
 pub(super) async fn read_back(
     core: &Core,
     session: Option<HookSession>,

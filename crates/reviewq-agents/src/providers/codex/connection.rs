@@ -150,12 +150,12 @@ struct Initialized {
 }
 
 impl Connection {
-    pub(super) fn new(executable: PathBuf, profile: PathBuf, owner: u32) -> Self {
+    pub(super) fn new(executable: PathBuf, home: PathBuf, owner: u32) -> Self {
         let (plain, plain_commands) = mpsc::channel(PLAIN_LIMIT);
         let (guarded, guarded_commands) = mpsc::channel(CHECK_LIMIT);
         let daemon = Daemon {
             executable,
-            profile,
+            home,
             owner,
         };
         let questions = Arc::new(Mutex::new(Questions::default()));
@@ -388,19 +388,19 @@ impl AnswerSlot {
     }
 }
 
-/// Sends one request to the running daemon of the Codex home `profile`, a real path, on a
+/// Sends one request to the running daemon of the Codex home `home`, a real path, on a
 /// session of its own, and returns the reply. For a caller with no `Connection`, such as the
 /// installer. Discovery starts no daemon, so with none running this fails at once.
 pub(super) async fn request_once(
     executable: &Path,
-    profile: &Path,
+    home: &Path,
     method: &str,
     params: Value,
 ) -> Result<Value, Error> {
-    let owner = home_owner(profile)?;
+    let owner = home_owner(home)?;
     let daemon = Daemon {
         executable: executable.into(),
-        profile: profile.into(),
+        home: home.into(),
         owner,
     };
     let (stream, _) = daemon.open().await?;
@@ -439,12 +439,12 @@ pub(super) fn initialize_params() -> Value {
 }
 
 /// Accepts an `initialize` result only from a server whose Codex home leads to the real path
-/// `profile`, and returns that home as the server names it with the `initialized`
+/// `home`, and returns that home as the server names it with the `initialized`
 /// notification to send next.
-pub(super) fn accept_initialize(result: Value, profile: &Path) -> Result<(PathBuf, Value), Error> {
+pub(super) fn accept_initialize(result: Value, home: &Path) -> Result<(PathBuf, Value), Error> {
     let initialized: Initialized =
         serde_json::from_value(result).map_err(|_| Error::Unavailable)?;
-    if initialized.codex_home.canonicalize().ok().as_deref() != Some(profile) {
+    if initialized.codex_home.canonicalize().ok().as_deref() != Some(home) {
         return Err(Error::Forbidden);
     }
     Ok((initialized.codex_home, json!({"method":"initialized"})))

@@ -104,7 +104,7 @@ CREATE TABLE outbox (
     due_at_ms INTEGER NOT NULL,
     retry_count INTEGER NOT NULL DEFAULT 0 CHECK (retry_count BETWEEN 0 AND 7),
     reconcile_cursor TEXT CHECK (length(CAST(reconcile_cursor AS BLOB)) BETWEEN 1 AND 2048),
-    -- The fence of the dispatch claim whose native send was authorized; NULL from each new
+    -- The fence of the dispatch claim whose send to the agent was authorized; NULL from each new
     -- dispatch claim until then, so a claim cut off before it provably sent nothing.
     sent_fence INTEGER CHECK (sent_fence >= 0),
     uncertain_turn_id TEXT,

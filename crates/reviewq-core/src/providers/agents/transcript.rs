@@ -100,10 +100,10 @@ pub trait LiveTranscript: Send + Sync {
     ) -> BoxFuture<'_, Result<Navigation>>;
 }
 
-/// Where an agent keeps its transcript files under its profile folder.
+/// Where an agent keeps its transcript files under its home.
 #[derive(Clone, Copy)]
 pub struct FileLayout {
-    /// The folders under the profile that hold transcript files.
+    /// The folders under the home that hold transcript files.
     pub folders: &'static [&'static str],
     /// How many folders deep below each of them a file may lie.
     pub depth: usize,

@@ -17,12 +17,12 @@ use super::session::{Item, ThreadState, TurnState, canonical_cwd};
 
 use crate::providers::codex::descriptor::DESCRIPTOR;
 
-/// The part of a delivery attempt kept after the native submit must be written: up to
+/// The part of a delivery attempt kept after Codex's submit must be written: up to
 /// `DEADLINE` for the write, as much for its reply, and the rest for the readback that finds
 /// the submitted input.
 const AFTER_SUBMIT: Duration = Duration::from_secs(20);
 
-/// A native submit ready to be written.
+/// A submit to Codex, ready to be written.
 struct Prepared {
     method: &'static str,
     params: Value,
@@ -355,7 +355,7 @@ impl Codex {
         latest_only: bool,
     ) -> DeliveryObservation {
         let identity = lead.binding().identity();
-        if !DESCRIPTOR.owns(identity.provider()) || identity.agent_home() != &self.profile {
+        if !DESCRIPTOR.owns(identity.provider()) || identity.agent_home() != &self.home {
             return DeliveryObservation::Uncertain;
         }
         let Ok(thread) = self.read_thread(identity.agent_session_id()).await else {

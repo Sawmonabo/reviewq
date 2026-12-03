@@ -15,7 +15,7 @@ use serde_json::Value;
 
 use crate::tools::draft_cursor;
 
-/// Largest tool route body: a 128 KiB input with its binding. The Claude bridge answers a
+/// Largest tool route body: a 128 KiB input with its binding. The plugin bridge answers a
 /// larger input itself with the validator's own refusal.
 pub const MAX_TOOL_BODY_BYTES: usize = 160 * 1024;
 

@@ -320,13 +320,13 @@ impl Codex {
 
     pub(super) async fn history_generation(&self, thread: &Thread) -> Result<String, Error> {
         let mut hash = Sha256::new();
-        hash.update(self.profile.as_path().as_os_str().as_bytes());
+        hash.update(self.home.as_path().as_os_str().as_bytes());
         hash.update([0]);
         hash.update(thread.id.as_bytes());
         if let Some(path) = &thread.path
             && let Ok(canonical) = tokio::fs::canonicalize(path).await
         {
-            if !canonical.starts_with(self.profile.as_path()) {
+            if !canonical.starts_with(self.home.as_path()) {
                 return Err(Error::Forbidden);
             }
             let metadata = tokio::fs::metadata(&canonical)
@@ -463,7 +463,7 @@ pub(super) fn visible(
             status,
             sender_thread_id,
         } if tool == "wait" && sender_thread_id.as_deref() == Some(thread) => {
-            // The native RPC item reports its lifecycle state. Its invocation
+            // Codex's RPC item reports its lifecycle state. Its invocation
             // arguments and function output are only available in the rollout.
             parts = rpc_tool(&id, "wait_agent", status, String::new(), None)?;
             (

@@ -101,6 +101,9 @@ fn entry(tool: Tool, tools: &ToolNames) -> Value {
             )
         }
     };
+    // Claude Code's hook budget does not count "a `tool.call` or `tool.run` hook on a tool its
+    // own plugin registered", so the plugin's wait on `$.process.run`, this one, is the only
+    // limit on a call.
     let wait = u64::try_from(tool.deadline().plugin_wait().as_millis()).unwrap_or(u64::MAX);
     json!({
         "description": tool.description(tools),

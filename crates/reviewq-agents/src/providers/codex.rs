@@ -65,7 +65,7 @@ const UNUSABLE: Error = Error::Provider(ProviderProblem {
 
 pub(crate) struct Codex {
     executable: PathBuf,
-    profile: AbsolutePath,
+    home: AbsolutePath,
     hook_command: Option<String>,
     trust_record: Option<hooks::trust::TrustRecord>,
     last_hook_check: hooks::trust::LastCheck,
@@ -83,15 +83,15 @@ pub(crate) struct Codex {
 }
 
 impl Codex {
-    /// Selects one provider executable and profile without starting a host or a turn.
+    /// Selects one provider executable and home without starting a host or a turn.
     pub(crate) fn new(
         executable: PathBuf,
-        profile: PathBuf,
+        home: PathBuf,
         turn_settings: Option<(String, String)>,
     ) -> Result<Self, Error> {
         let terminal = TerminalProgram {
             executable: executable.clone(),
-            home: profile.clone(),
+            home: home.clone(),
             home_is_explicit: true,
             wsl_distribution: None,
         };
@@ -99,8 +99,8 @@ impl Codex {
         if !executable.is_file() {
             return Err(Error::InvalidRequest);
         }
-        let profile = profile.canonicalize().map_err(|_| Error::Unavailable)?;
-        let owner = connection::home_owner(&profile)?;
+        let home = home.canonicalize().map_err(|_| Error::Unavailable)?;
+        let owner = connection::home_owner(&home)?;
         if turn_settings.as_ref().is_some_and(|(model, effort)| {
             model.is_empty()
                 || model.len() > 256
@@ -113,14 +113,14 @@ impl Codex {
             return Err(Error::InvalidRequest);
         }
         Ok(Self {
-            connection: connection::Connection::new(executable.clone(), profile.clone(), owner),
+            connection: connection::Connection::new(executable.clone(), home.clone(), owner),
             executable,
             hook_command: None,
             trust_record: None,
             last_hook_check: Default::default(),
             question_proofs: tokio::sync::Semaphore::new(4),
             capacity: tokio::sync::Mutex::new(None),
-            profile: AbsolutePath::from_canonical(profile).map_err(|_| Error::InvalidRequest)?,
+            home: AbsolutePath::from_canonical(home).map_err(|_| Error::InvalidRequest)?,
             turn_settings,
             turn_lookups: live_transcript::turn_lookup::TurnLookups::default(),
             document: Default::default(),
@@ -136,7 +136,7 @@ impl Codex {
         self
     }
 
-    /// Names the command of ReviewQ's own hooks in this profile, which `approve_hooks` may
+    /// Names the command of ReviewQ's own hooks in this home, which `approve_hooks` may
     /// trust. Only the installed service knows it.
     pub(crate) fn with_hook_command(mut self, command: Option<String>) -> Self {
         self.hook_command = command;
@@ -181,7 +181,7 @@ impl Codex {
         };
         let metadata = home.canonicalize()?.metadata()?;
         if metadata.uid() != rustix::process::getuid().as_raw() {
-            return Err("the selected Codex profile must belong to the service user".into());
+            return Err("The selected Codex home must belong to the service user.".into());
         }
         let installed = runtime.installed.as_ref();
         Ok(Codex::new(executable.clone(), home.clone(), None)?

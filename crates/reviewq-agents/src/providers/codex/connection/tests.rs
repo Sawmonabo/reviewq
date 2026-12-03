@@ -20,10 +20,10 @@ use super::{Connection, DEADLINE, Effect, Tools, home_owner};
 #[tokio::test]
 async fn a_slow_guard_check_leaves_the_session_serving_other_calls() {
     let root = tempfile::tempdir().unwrap();
-    let (profile, listener, executable) = synthetic_daemon(root.path());
+    let (codex_home, listener, executable) = synthetic_daemon(root.path());
     let written = Arc::new(Mutex::new(Vec::new()));
     let seen = written.clone();
-    let home = profile.clone();
+    let home = codex_home.clone();
     tokio::spawn(async move {
         let (stream, _) = listener.accept().await.unwrap();
         let mut ws = accept_async(stream).await.unwrap();
@@ -44,7 +44,11 @@ async fn a_slow_guard_check_leaves_the_session_serving_other_calls() {
         }
     });
 
-    let connection = Connection::new(executable, profile.clone(), home_owner(&profile).unwrap());
+    let connection = Connection::new(
+        executable,
+        codex_home.clone(),
+        home_owner(&codex_home).unwrap(),
+    );
     let (release, held) = oneshot::channel();
     let guarded = connection.round_trip("guarded", json!({}), Some(Effect::Wait(held)), None);
     let others = async {
@@ -84,9 +88,9 @@ async fn a_slow_guard_check_leaves_the_session_serving_other_calls() {
 #[tokio::test]
 async fn a_tool_startup_report_reaches_the_launch_before_or_after_the_reply() {
     let root = tempfile::tempdir().unwrap();
-    let (profile, listener, executable) = synthetic_daemon(root.path());
+    let (codex_home, listener, executable) = synthetic_daemon(root.path());
     let (send_ready, ready) = oneshot::channel::<()>();
-    let home = profile.clone();
+    let home = codex_home.clone();
     tokio::spawn(async move {
         let (stream, _) = listener.accept().await.unwrap();
         let mut ws = accept_async(stream).await.unwrap();
@@ -123,7 +127,11 @@ async fn a_tool_startup_report_reaches_the_launch_before_or_after_the_reply() {
         }
     });
 
-    let connection = Connection::new(executable, profile.clone(), home_owner(&profile).unwrap());
+    let connection = Connection::new(
+        executable,
+        codex_home.clone(),
+        home_owner(&codex_home).unwrap(),
+    );
     let by = || Instant::now() + Duration::from_secs(10);
     let (_, session) = connection.request("first", json!({})).await.unwrap();
     let failed = session.tools.connected("one", by(), by()).await;
@@ -140,14 +148,14 @@ async fn a_tool_startup_report_reaches_the_launch_before_or_after_the_reply() {
     assert!(matches!(silent, Tools::Unreported(_)));
 }
 
-/// A private profile folder holding a daemon socket to accept and a discovery program that
+/// A private Codex home holding a daemon socket to accept and a discovery program that
 /// names it, as `codex app-server daemon version` does. No Codex runs.
 fn synthetic_daemon(root: &Path) -> (PathBuf, UnixListener, PathBuf) {
-    let profile = root.canonicalize().unwrap();
-    fs::set_permissions(&profile, fs::Permissions::from_mode(0o700)).unwrap();
-    let socket = profile.join("control.sock");
+    let home = root.canonicalize().unwrap();
+    fs::set_permissions(&home, fs::Permissions::from_mode(0o700)).unwrap();
+    let socket = home.join("control.sock");
     let listener = UnixListener::bind(&socket).unwrap();
-    let executable = profile.join("discover-codex");
+    let executable = home.join("discover-codex");
     let discovery = json!({"status":"running","socketPath":socket,"appServerVersion":"synthetic"});
     fs::write(
         &executable,
@@ -155,5 +163,5 @@ fn synthetic_daemon(root: &Path) -> (PathBuf, UnixListener, PathBuf) {
     )
     .unwrap();
     fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
-    (profile, listener, executable)
+    (home, listener, executable)
 }

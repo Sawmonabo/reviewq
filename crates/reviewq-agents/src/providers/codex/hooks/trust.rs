@@ -56,20 +56,20 @@ pub(in crate::providers::codex) struct TrustRecord {
     pub(in crate::providers::codex) note: Box<dyn Fn(SystemTime) + Send + Sync>,
 }
 
-/// Modification time and length of the profile's `hooks.json` and `config.toml` and of the
+/// Modification time and length of the home's `hooks.json` and `config.toml` and of the
 /// Codex executable; `None` for a file that cannot be read.
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(in crate::providers::codex) struct Stamps([Option<(SystemTime, u64)>; 3]);
 
 impl Stamps {
-    fn read(executable: &Path, profile: &Path) -> Self {
+    fn read(executable: &Path, home: &Path) -> Self {
         let stamp = |path: &Path| {
             let metadata = std::fs::metadata(path).ok()?;
             Some((metadata.modified().ok()?, metadata.len()))
         };
         Self([
-            stamp(&profile.join("hooks.json")),
-            stamp(&profile.join("config.toml")),
+            stamp(&home.join("hooks.json")),
+            stamp(&home.join("config.toml")),
             stamp(executable),
         ])
     }
@@ -83,7 +83,7 @@ impl Codex {
             .and_then(|record| (record.read)())
     }
 
-    /// Trusts ReviewQ's own hooks in this profile and returns what Codex says of them. A
+    /// Trusts ReviewQ's own hooks in this home and returns what Codex says of them. A
     /// Codex child starts only when `hooks.json`, `config.toml` or the executable changed
     /// since the last completed check; otherwise, and for callers that waited behind a
     /// running check, the remembered outcome returns at once. A failure is logged and not
@@ -96,9 +96,9 @@ impl Codex {
         let Some(command) = &self.hook_command else {
             return Ok(HookApproval::NotListed);
         };
-        let profile = self.profile.as_path();
+        let home = self.home.as_path();
         let mut last = self.last_hook_check.lock().await;
-        let stamps = Stamps::read(&self.executable, profile);
+        let stamps = Stamps::read(&self.executable, home);
         if let Some((seen, outcome)) = *last
             && seen == stamps
         {
@@ -106,7 +106,7 @@ impl Codex {
         }
         // Taken before the write, so the recorded time is never later than the write.
         let asked = SystemTime::now();
-        let outcome = approve_hooks(&self.executable, profile, command).await;
+        let outcome = approve_hooks(&self.executable, home, command).await;
         if let (Ok(HookApproval::Approved(_)), Some(record)) = (&outcome, &self.trust_record) {
             (record.note)(asked);
         }
@@ -114,7 +114,7 @@ impl Codex {
         *last = outcome
             .as_ref()
             .ok()
-            .map(|outcome| (Stamps::read(&self.executable, profile), *outcome));
+            .map(|outcome| (Stamps::read(&self.executable, home), *outcome));
         match &outcome {
             Ok(HookApproval::Approved(count)) => {
                 eprintln!("ReviewQ approved {count} of its Codex hooks.");
@@ -129,18 +129,18 @@ impl Codex {
     }
 }
 
-/// Starts `executable app-server` for the Codex home `profile` and trusts the hooks there
-/// that are ReviewQ's own: `profile/hooks.json` user command hooks that run exactly
+/// Starts `executable app-server` for the Codex home `home` and trusts the hooks there
+/// that are ReviewQ's own: `home/hooks.json` user command hooks that run exactly
 /// `command`. Reports success only once Codex lists each of them as trusted. Fails when the
 /// server cannot be started or answers out of turn, refuses the write, or the exchange
 /// outlasts its deadline; the server is stopped and reaped either way. Once this wrote trust,
 /// the running Codex daemon is asked to reload it into its open conversations.
 pub(crate) async fn approve_hooks(
     executable: &Path,
-    profile: &Path,
+    home: &Path,
     command: &str,
 ) -> Result<HookApproval, Error> {
-    let approval = exchange(executable, profile, async |server, hooks_file| {
+    let approval = exchange(executable, home, async |server, hooks_file| {
         let Some(own) = own_hooks(&server.list().await?, hooks_file, command) else {
             return Ok(HookApproval::Unsupported);
         };
@@ -160,12 +160,12 @@ pub(crate) async fn approve_hooks(
     })
     .await?;
     if let HookApproval::Approved(_) = approval {
-        reload_open_conversations(executable, profile).await;
+        reload_open_conversations(executable, home).await;
     }
     Ok(approval)
 }
 
-/// Removes Codex's trust entries for ReviewQ's own hooks in `profile`, chosen as
+/// Removes Codex's trust entries for ReviewQ's own hooks in `home`, chosen as
 /// `approve_hooks` chooses them, while they are still listed, so a later hook in the same
 /// place starts untrusted. Codex removes an entry when its key is written as `null`. Reports
 /// success only once Codex lists each of them as untrusted, and fails as `approve_hooks` does.
@@ -173,10 +173,10 @@ pub(crate) async fn approve_hooks(
 /// holds open stops running hooks whose command the uninstall then removes.
 pub(crate) async fn revoke_hooks(
     executable: &Path,
-    profile: &Path,
+    home: &Path,
     command: &str,
 ) -> Result<HookRevocation, Error> {
-    let revocation = exchange(executable, profile, async |server, hooks_file| {
+    let revocation = exchange(executable, home, async |server, hooks_file| {
         let Some(own) = own_hooks(&server.list().await?, hooks_file, command) else {
             return Ok(HookRevocation::Unsupported);
         };
@@ -199,31 +199,31 @@ pub(crate) async fn revoke_hooks(
     })
     .await?;
     if let HookRevocation::Revoked(_) = revocation {
-        reload_open_conversations(executable, profile).await;
+        reload_open_conversations(executable, home).await;
     }
     Ok(revocation)
 }
 
-/// Runs `work` against a private `executable app-server` for the Codex home `profile` once
+/// Runs `work` against a private `executable app-server` for the Codex home `codex_home` once
 /// it has answered `initialize` for that home, within the deadline. `work` gets the server and
 /// the `hooks.json` path Codex names its hooks by.
 ///
 /// Codex names hooks by its home as it resolves it: the real path of `CODEX_HOME` when that
-/// is set, and `$HOME/.codex` as written otherwise. When `$HOME/.codex` leads to `profile`,
+/// is set, and `$HOME/.codex` as written otherwise. When `$HOME/.codex` leads to `codex_home`,
 /// the child derives its home the same way, so a symlinked home gets the keys the user's
 /// Codex looks up.
 async fn exchange<T>(
     executable: &Path,
-    profile: &Path,
+    codex_home: &Path,
     work: impl AsyncFnOnce(&mut Server, &Path) -> Result<T, Error>,
 ) -> Result<T, Error> {
-    let profile = profile.canonicalize().map_err(|_| Error::Unavailable)?;
+    let codex_home = codex_home.canonicalize().map_err(|_| Error::Unavailable)?;
     let mut command = Command::new(executable);
     let default_home = std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".codex"));
-    if default_home.and_then(|home| home.canonicalize().ok()) == Some(profile.clone()) {
+    if default_home.and_then(|home| home.canonicalize().ok()) == Some(codex_home.clone()) {
         command.env_remove("CODEX_HOME");
     } else {
-        command.env("CODEX_HOME", &profile);
+        command.env("CODEX_HOME", &codex_home);
     }
     let mut child = command
         .arg("app-server")
@@ -243,7 +243,7 @@ async fn exchange<T>(
             };
             timeout(DEADLINE, async {
                 let result = server.call("initialize", initialize_params()).await?;
-                let (home, initialized) = accept_initialize(result, &profile)?;
+                let (home, initialized) = accept_initialize(result, &codex_home)?;
                 server.send(initialized).await?;
                 work(&mut server, &home.join("hooks.json")).await
             })

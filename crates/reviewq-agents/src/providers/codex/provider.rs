@@ -8,8 +8,8 @@ use reviewq_core::providers::agents::descriptor::AgentDescriptor;
 use reviewq_core::providers::agents::identity::LeadTarget;
 use reviewq_core::providers::agents::provider::{
     ActiveCall, AgentInterrupts, AgentLauncher, AgentProvider, AgentQuestions, AgentSessions,
-    Attention, AttentionPoll, CallerClaim, CallerLookup, DirectSend, HookApproval, HookTrust,
-    LostSessionRecovery, NativeChildCursor, SessionProof, TrackedSession,
+    Attention, AttentionPoll, CallerClaim, CallerLookup, ChildCursor, DirectSend, HookApproval,
+    HookTrust, LostSessionRecovery, SessionProof, TrackedSession,
 };
 use reviewq_core::providers::agents::routes::Route;
 use reviewq_core::providers::agents::services::AgentStore;
@@ -216,7 +216,7 @@ impl AttentionPoll for Codex {
         &self,
         db: &Connection,
         session: &SessionKey,
-    ) -> Result<(Option<TurnId>, Option<NativeChildCursor>), Error> {
+    ) -> Result<(Option<TurnId>, Option<ChildCursor>), Error> {
         super::polls::last_poll(db, session)
     }
 

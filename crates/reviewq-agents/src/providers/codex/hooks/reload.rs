@@ -50,21 +50,18 @@ fn reload_request() -> (&'static str, Value) {
     )
 }
 
-/// Asks the running Codex daemon of the Codex home `profile` to reload hook trust into the
+/// Asks the running Codex daemon of the Codex home `home` to reload hook trust into the
 /// conversations it holds, once, right after ReviewQ changed that trust. Starts no daemon:
 /// with none running there is nothing to reload. A failure only leaves those conversations
 /// as they were, so it is ignored.
-pub(in crate::providers::codex) async fn reload_open_conversations(
-    executable: &Path,
-    profile: &Path,
-) {
-    let Ok(profile) = profile.canonicalize() else {
+pub(in crate::providers::codex) async fn reload_open_conversations(executable: &Path, home: &Path) {
+    let Ok(home) = home.canonicalize() else {
         return;
     };
     let (method, params) = reload_request();
     let _ = timeout(
         RELOAD_DEADLINE,
-        request_once(executable, &profile, method, params),
+        request_once(executable, &home, method, params),
     )
     .await;
 }

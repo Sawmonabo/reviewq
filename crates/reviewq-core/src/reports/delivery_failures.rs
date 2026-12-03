@@ -45,7 +45,7 @@ pub struct FailureRecord {
     /// The run's draft sequence the failure was found at. Settling leaves out a run whose
     /// unresolved failure carries the current sequence.
     pub sequence: Revision,
-    /// The native turn of a refused closing call, when the host named it. `None` for a
+    /// The agent's turn of a refused closing call, when the host named it. `None` for a
     /// failure found by settling, which belongs to no call.
     pub turn: Option<TurnId>,
 }

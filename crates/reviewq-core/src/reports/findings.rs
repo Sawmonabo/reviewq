@@ -49,7 +49,7 @@ pub struct FindingFields {
     pub consequence: String,
     pub evidence: FindingBasis,
     pub proposed_comment: Option<String>,
-    /// The GitLab note, as its ID's digits, that the proposed comment replies to. It exists
+    /// The Git host's note, as its ID's digits, that the proposed comment replies to. It exists
     /// only with a proposed comment and links the finding to no discussion.
     pub reply_to_note: Option<String>,
     pub details: Option<String>,

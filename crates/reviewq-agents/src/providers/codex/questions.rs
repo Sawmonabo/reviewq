@@ -91,7 +91,7 @@ pub(super) struct Questions(HashMap<String, Live>);
 
 struct Live {
     thread: String,
-    native_id: Value,
+    server_request_id: Value,
     form: QuestionForm,
     seen: Instant,
     submission: Option<Submission>,
@@ -103,7 +103,7 @@ struct Submission {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct NativeForm {
+struct UserInputRequest {
     thread_id: String,
     turn_id: String,
     item_id: String,
@@ -116,7 +116,7 @@ impl AgentQuestions for Codex {
         &self,
         identity: &reviewq_core::providers::agents::identity::AgentIdentity,
     ) -> bool {
-        identity.agent_home() == &self.profile && DESCRIPTOR.owns(identity.provider())
+        identity.agent_home() == &self.home && DESCRIPTOR.owns(identity.provider())
     }
 
     fn questions(
@@ -126,13 +126,13 @@ impl AgentQuestions for Codex {
     ) -> BoxFuture<'_, Result<Vec<QuestionForm>, Error>> {
         Box::pin(async move {
             let session = access.session();
-            let native = session.binding.identity();
-            if native.agent_home() != &self.profile || !DESCRIPTOR.owns(native.provider()) {
+            let identity = session.binding.identity();
+            if identity.agent_home() != &self.home || !DESCRIPTOR.owns(identity.provider()) {
                 return Err(Error::NotFound);
             }
             let mut forms = self
                 .connection
-                .questions(native.agent_session_id().as_str(), request.as_deref())?;
+                .questions(identity.agent_session_id().as_str(), request.as_deref())?;
             // A remembered socket handle can only describe the currently bound cwd and lineage.
             // Durable receipts below remain readable with their independently verified file.
             let live_path = if forms.is_empty() {
@@ -217,7 +217,7 @@ impl AgentQuestions for Codex {
         // a place, for the reservation and for its check included.
         let write_by = tokio::time::Instant::now() + LONG;
         Box::pin(async move {
-            if answer.identity().agent_home() != &self.profile
+            if answer.identity().agent_home() != &self.home
                 || !DESCRIPTOR.owns(answer.identity().provider())
             {
                 return Err(Error::NotFound);
@@ -483,11 +483,11 @@ impl Questions {
     pub(super) fn frames(&mut self, frame: &Value) {
         match frame.get("method").and_then(Value::as_str) {
             Some("item/tool/requestUserInput") => {
-                if let Some(id) = frame.get("id").filter(|id| valid_native_id(id))
+                if let Some(id) = frame.get("id").filter(|id| valid_server_request_id(id))
                     && let Some(params) = frame.get("params")
                     && let Ok(encoded) = serde_json::to_vec(params)
                     && encoded.len() <= FRAME_BUDGET
-                    && let Ok(input) = serde_json::from_slice::<NativeForm>(&encoded)
+                    && let Ok(input) = serde_json::from_slice::<UserInputRequest>(&encoded)
                 {
                     self.insert(id.clone(), input);
                 }
@@ -502,7 +502,7 @@ impl Questions {
                 for live in self
                     .0
                     .values_mut()
-                    .filter(|live| live.thread == thread && &live.native_id == id)
+                    .filter(|live| live.thread == thread && &live.server_request_id == id)
                 {
                     live.form.state = match live.form.state {
                         QuestionState::Pending
@@ -533,25 +533,25 @@ impl Questions {
         }
     }
 
-    fn insert(&mut self, native_id: Value, native: NativeForm) {
+    fn insert(&mut self, server_request_id: Value, input: UserInputRequest) {
         self.prune();
         if self.0.len() >= MAX_FORMS
-            || !visible(&native.thread_id, 256, false)
+            || !visible(&input.thread_id, 256, false)
             || self.0.values().any(|live| {
-                live.thread == native.thread_id
-                    && live.native_id == native_id
+                live.thread == input.thread_id
+                    && live.server_request_id == server_request_id
                     && (live.form.state != QuestionState::Unavailable || live.submission.is_some())
             })
         {
             return;
         }
-        let (Ok(turn), Ok(item)) = (native.turn_id.parse(), native.item_id.parse()) else {
+        let (Ok(turn), Ok(item)) = (input.turn_id.parse(), input.item_id.parse()) else {
             return;
         };
-        let Some(questions) = project_questions(native.questions) else {
+        let Some(questions) = project_questions(input.questions) else {
             return;
         };
-        let request = request_id(&native.thread_id, &native.turn_id, &native.item_id);
+        let request = request_id(&input.thread_id, &input.turn_id, &input.item_id);
         if self.0.get(&request).is_some_and(|prior| {
             prior.form.state != QuestionState::Unavailable || prior.submission.is_some()
         }) {
@@ -560,15 +560,15 @@ impl Questions {
         self.0.insert(
             request.clone(),
             Live {
-                thread: native.thread_id,
-                native_id,
+                thread: input.thread_id,
+                server_request_id,
                 seen: Instant::now(),
                 submission: None,
                 form: QuestionForm {
                     request,
                     turn,
                     item,
-                    blocking: native.is_blocking,
+                    blocking: input.is_blocking,
                     mode: QuestionMode::Agent,
                     answered_elsewhere: false,
                     state: QuestionState::Pending,
@@ -633,7 +633,7 @@ impl Questions {
             .collect::<serde_json::Map<_, _>>();
         Ok((
             live.form.clone(),
-            Some(json!({"id":live.native_id, "result":{"answers":answers}})),
+            Some(json!({"id":live.server_request_id, "result":{"answers":answers}})),
         ))
     }
 
@@ -678,7 +678,7 @@ impl Questions {
     }
 }
 
-fn valid_native_id(value: &Value) -> bool {
+fn valid_server_request_id(value: &Value) -> bool {
     value.as_i64().is_some() || value.as_str().is_some_and(|id| visible(id, 256, false))
 }
 

@@ -11,8 +11,8 @@ use reviewq_core::providers::agents::identity::AgentIdentity;
 use reviewq_core::providers::agents::identity::LeadTarget;
 use reviewq_core::providers::agents::provider::{
     AgentInterrupts, AgentLauncher, AgentProvider, AgentQuestions, AgentSessions, Attention,
-    AttentionPoll, DirectSend, HookApproval, HookTrust, LostSessionRecovery, Model,
-    NativeChildCursor, PolledSend, RequestProof, SkillOption, TrackedSession, TranscriptAnchor,
+    AttentionPoll, ChildCursor, DirectSend, HookApproval, HookTrust, LostSessionRecovery, Model,
+    PolledSend, RequestProof, SkillOption, TrackedSession, TranscriptAnchor,
 };
 use reviewq_core::providers::agents::routes::Route;
 use reviewq_core::providers::agents::transcript::{LiveTranscript, TranscriptFormat};
@@ -245,7 +245,7 @@ impl AttentionPoll for AbsentPart {
         &self,
         _: &Connection,
         _: &SessionKey,
-    ) -> Result<(Option<TurnId>, Option<NativeChildCursor>), Error> {
+    ) -> Result<(Option<TurnId>, Option<ChildCursor>), Error> {
         Ok((None, None))
     }
 

@@ -392,3 +392,32 @@ fn kept_hook(file: &std::path::Path, reason: &InstallFailure) -> String {
         with_full_stop(&reason.to_string())
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The unit names Codex's home whether or not `CODEX_HOME` named it.
+    #[test]
+    fn the_unit_always_names_the_codex_home() {
+        for explicit in [true, false] {
+            let home = PathBuf::from("/home/someone");
+            let cx = InstallContext {
+                data_dir: home.join(".local/share/reviewq"),
+                launcher: home.join(".local/bin/reviewq"),
+                state: home.join(".local/state/reviewq"),
+                config: home.join(".config/reviewq"),
+                agent_home: home.join(".codex"),
+                user_home: home,
+                agent_home_is_explicit: explicit,
+                agent_command: None,
+                bundle_root: None,
+                mcp_url: None,
+                daemon: None,
+            };
+            let setting = CodexInstaller.unit_setting(&cx);
+            assert_eq!(setting.key, "CODEX_HOME");
+            assert_eq!(setting.value, Some(cx.agent_home));
+        }
+    }
+}

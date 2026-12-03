@@ -14,9 +14,9 @@ use reviewq_protocol::api::reports::{
 };
 use reviewq_protocol::ids::ProviderId;
 use reviewq_protocol::ids::{FindingId, ReceiptId, ReportHash, RunId};
-use reviewq_protocol::tools::Tool;
 use reviewq_protocol::tools::field_errors::FieldError;
 use reviewq_protocol::tools::reviewing::{self, results::SubmitReceipt};
+use reviewq_protocol::tools::{Tool, ToolNames};
 use uuid::Uuid;
 
 use super::compose::{self, checked_revision, recorded_outcome, state};
@@ -112,6 +112,7 @@ async fn close(
     caller: CallerLookup,
     input: &ClosingCall,
 ) -> Result<SubmitReceipt, Error> {
+    let names = reports.core.tool_names()?;
     for _ in 0..=MAX_RECOMPOSES {
         let closing = match reports.closing_snapshot(provider, caller.clone()).await? {
             ClosingRead::Replayed(ack) => return Ok(ack),
@@ -133,7 +134,7 @@ async fn close(
         // The comment check runs before the two answers without a version: settling may have
         // published a finding with no comment, and the user may have stopped withholding one
         // since the last closing call, and neither moves what those answers compare.
-        let uncommented = uncommented_error(&closing.snapshot.findings);
+        let uncommented = uncommented_error(&closing.snapshot.findings, names);
         let answer = match uncommented {
             Some(_) => None,
             None => match repeated(&closing, input) {
@@ -643,7 +644,7 @@ impl Display for TooLarge {
 /// The findings the version would show as open with no proposed comment, in ID order. The
 /// user reads a submitted report to decide what to post, so each open finding carries the
 /// comment it would post: a new one, or a reply in its thread. Saving a finding without one
-/// stays allowed until then. A finding the user withheld from GitLab needs none.
+/// stays allowed until then. A finding the user withheld from the Git host needs none.
 pub(super) fn uncommented(findings: &[SnapshotFinding]) -> Vec<FindingId> {
     findings
         .iter()
@@ -664,8 +665,11 @@ pub(super) fn uncommented(findings: &[SnapshotFinding]) -> Vec<FindingId> {
 /// pushes the instruction out of view, and no authored title enters the sentence. The
 /// transport sorts root errors by message before its cap, so the fixed opening sorts after
 /// the missing-notes error (`A full review…`) and before every untouched-finding error
-/// (`F-…`), and the cap never hides it.
-pub(super) fn uncommented_error(findings: &[SnapshotFinding]) -> Option<FieldError> {
+/// (`F-…`), and the cap never hides it. `names` gives the Git hosting provider's name.
+pub(super) fn uncommented_error(
+    findings: &[SnapshotFinding],
+    names: &ToolNames,
+) -> Option<FieldError> {
     let ids = uncommented(findings);
     let which = match ids.len() {
         0 => return None,
@@ -676,10 +680,11 @@ pub(super) fn uncommented_error(findings: &[SnapshotFinding]) -> Option<FieldErr
     Some(FieldError::new(
         "",
         format!(
-            "Each finding still open needs a proposed comment before the review is submitted. Please draft one for {which} listed at the end with {}: give id, expectedRevision and proposedComment, and replyToNote when the comment answers an existing GitLab comment. A comment must be concise and brief. Then call {} again. Everything already saved is kept. Still without one: {}.",
+            "Each finding still open needs a proposed comment before the review is submitted. Please draft one for {which} listed at the end with {}: give id, expectedRevision and proposedComment, and replyToNote when the comment answers an existing {git_hosting} comment. A comment must be concise and brief. Then call {} again. Everything already saved is kept. Still without one: {}.",
             Tool::SaveFinding.as_str(),
             Tool::SubmitReview.as_str(),
             ids.join(", "),
+            git_hosting = names.git_hosting,
         ),
     ))
 }

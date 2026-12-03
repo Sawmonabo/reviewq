@@ -180,11 +180,11 @@ fn publish_is_conditional() {
         let selected = closing(&store, "finish-thread").await;
         let kind = selected.snapshot.pass.as_ref().map(|pass| pass.kind);
         assert_eq!(kind, Some(PassKind::SelectedThreads));
-        // The cover carries the review's Jira link, its ticket and the note its monitored
-        // discussion resolves to.
+        // The cover carries the review's issue tracker link, its ticket and the note its
+        // monitored discussion resolves to.
         let cover = &selected.snapshot.cover;
-        let jira = Some("https://example.atlassian.net");
-        let links = ReportLinks::new("https://git.example", "billing/api", &cover.iid, jira);
+        let tracker = Some("https://tracker.example");
+        let links = ReportLinks::new("https://git.example", "billing/api", &cover.iid, tracker);
         assert_eq!(cover.links, links.unwrap());
         assert_eq!(
             (cover.tickets.as_slice(), cover.thread_notes.get("D1")),
@@ -249,7 +249,7 @@ fn publish_is_conditional() {
         assert_eq!(versions(&store).await, ["full_review", "update"]);
         // That update shows F-02 with no proposed comment, so even a call that would only
         // restate it is refused.
-        let uncommented = "Each finding still open needs a proposed comment before the review is submitted. Please draft one for the finding listed at the end with save_finding: give id, expectedRevision and proposedComment, and replyToNote when the comment answers an existing GitLab comment. A comment must be concise and brief. Then call submit_review again. Everything already saved is kept. Still without one: F-02.";
+        let uncommented = "Each finding still open needs a proposed comment before the review is submitted. Please draft one for the finding listed at the end with save_finding: give id, expectedRevision and proposedComment, and replyToNote when the comment answers an existing Host comment. A comment must be concise and brief. Then call submit_review again. Everything already saved is kept. Still without one: F-02.";
         let Err(Error::InvalidFields(errors)) = restate(&store, "close-restating").await else {
             panic!("a missing comment is a field error");
         };
@@ -459,7 +459,7 @@ async fn select_thread(store: &Core, receipt: &str) {
                    VALUES('review',1,'9001','D1','7',0);
                  INSERT INTO followup_thread_findings VALUES('review',1,'9001','F-01');
                  INSERT INTO connections(kind,provider,origin,identity_id,identity_label,tenant,fields)
-                   VALUES('issue_tracker','jira','https://example.atlassian.net','reviewer','Reviewer',
+                   VALUES('issue_tracker','tracker','https://tracker.example','reviewer','Reviewer',
                      printf('%036d',0),json_object('email','reviewer@example.com','token_type','scoped'));
                  INSERT INTO scoped_issues(board_id,ticket_key,title,project_key,status_id,status)
                    VALUES(1,'RQ-41','Bound invoice retries','RQ',1,'Open');
@@ -469,7 +469,7 @@ async fn select_thread(store: &Core, receipt: &str) {
                 "INSERT INTO followup_batches(batch_id,review_id,run_id,lead_session_key,generation,state,source_sha,
                    base_receipt_id,disposition_version,private_manifest,authority_verified,holds_slot,submission_id,
                    agent_turn_id,first_observed_at_ms,latest_observed_at_ms)
-                 VALUES('batch','review','run','claude:lead',1,'executing',?1,?2,1,?3,1,1,'submission','turn-1',0,0)",
+                 VALUES('batch','review','run','agent:lead',1,'executing',?1,?2,1,?3,1,1,'submission','turn-1',0,0)",
                 rusqlite::params![SHA, receipt, manifest],
             )?;
             crate::reports::passes::open_for_batch(tx, &"review".parse().unwrap(), "batch", 0)

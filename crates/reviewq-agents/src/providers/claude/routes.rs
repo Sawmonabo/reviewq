@@ -195,7 +195,7 @@ impl ClaudeRoutes<'_> {
     /// Code proves the session: from its transcript, or by where the transcript belongs while
     /// Claude Code has not written it. Fails as `registered_lead` does, with `NotFound` for a
     /// transcript of another conversation or folder, with `Forbidden` for a transcript outside
-    /// the profile's project folders or reached through a symlink, and with `Unavailable`
+    /// the home's project folders or reached through a symlink, and with `Unavailable`
     /// without Claude Code.
     async fn verified_context(
         &self,

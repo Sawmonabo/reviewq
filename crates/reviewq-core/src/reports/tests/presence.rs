@@ -13,7 +13,7 @@ pub(super) async fn restarted_presence(store: &Core) {
     // After a restart a presence that has not reported yet is unknown: neither idle for
     // dispatch nor settled, whatever it last reported, until the watch lets it be gone.
     let presence = "INSERT INTO session_presence(session_key,generation,sequence,seen_at_ms,
-        turn_id) VALUES('claude:lead',printf('%032d',0),1,1000,'turn-1')";
+        turn_id) VALUES('agent:lead',printf('%032d',0),1,1000,'turn-1')";
     sql(store, presence).await;
     activity(store, "working").await;
     assert_eq!(lead_idle(store).await, [false]);
@@ -30,7 +30,7 @@ pub(super) async fn restarted_presence(store: &Core) {
     // Once it ends, as a presence whose process is proven dead ends, the run settles.
     let ended = PresenceGeneration {
         run: "run".parse().unwrap(),
-        session: "claude:lead".parse().unwrap(),
+        session: "agent:lead".parse().unwrap(),
         generation: "0".repeat(32),
     };
     store.end(ended).await.unwrap();

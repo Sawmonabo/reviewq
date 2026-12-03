@@ -2,8 +2,6 @@
 //! resume and review now on a review's monitor, each checked against the live merge request and
 //! answered again from its receipt when sent twice.
 
-use std::collections::HashSet;
-
 use reviewq_protocol::api::followups::{self as dto, MonitorState};
 use reviewq_protocol::api::queue::MergeRequestState;
 use reviewq_protocol::events::ResourceKey;
@@ -17,19 +15,19 @@ use rusqlite::{Connection, params};
 use sha2::{Digest, Sha256};
 
 use super::batches::{PendingCancel, cancel_pending_batch, withdraw_manual_request};
+use super::command_bounds::{validate, validate_selections};
 use super::monitors::{accepts, enrol_monitor, pause_monitor, resume_monitor};
 use super::observations::{
     add_reviewer_threads, adopt_remote, monitored_reviewers, require_known_threads, review_now,
     same_enrollment, save_selection, stored_selection, verified_threads,
 };
 use super::views::authorize;
-use super::{Followups, MAX_SELECTED_NOTES, MonitoredReview};
+use super::{Followups, MonitoredReview};
 use crate::Error;
 use crate::actor::{Actor, ActorScope};
 use crate::events::{Snapshot, snapshot};
 use crate::notifications::{collect, publish};
-use crate::providers::git_hosting::provider::{GitHostingIdKind, ReviewListing, WorkflowSnapshot};
-use crate::providers::ids::ProviderIds;
+use crate::providers::git_hosting::provider::{ReviewListing, WorkflowSnapshot};
 use crate::queue;
 use crate::receipts::{record_receipt, verify_replay};
 use crate::rows::{parse, stored, text};
@@ -37,12 +35,6 @@ use crate::settings;
 
 /// The replay operation of a monitor command.
 const MONITOR: &str = "followup_monitor";
-/// The longest discussion ID a selection names.
-const MAX_DISCUSSION_ID_BYTES: usize = 256;
-/// The most findings one selected discussion names.
-const MAX_FINDINGS: usize = 50;
-/// The longest finding ID a selection names.
-const MAX_FINDING_ID_BYTES: usize = 64;
 
 /// One selected discussion: its original notes and the findings they answer.
 #[derive(Clone)]
@@ -117,6 +109,8 @@ struct Configuration<'a> {
     run: &'a RunId,
     state: MonitorState,
     threads: Threads<'a>,
+    /// The Git hosting provider's short name, for the notifications the observation records.
+    git_hosting: &'static str,
 }
 
 /// Where configure's steps take the selected threads from.
@@ -282,9 +276,10 @@ impl Followups<'_> {
                     .await?,
             )
         };
+        let git_hosting = settings::git_hosting(self.core)?.descriptor().short_name;
         self.core
             .store()
-            .write(move |tx| monitor(tx, actor, input, settings, observation))
+            .write(move |tx| monitor(tx, actor, input, settings, observation, git_hosting))
             .await
     }
 }
@@ -330,57 +325,6 @@ fn resolved(
         command,
         original: None,
     }
-}
-
-/// A command's own bounds, with each original note ID exactly as the Git hosting provider
-/// writes it.
-fn validate(ids: ProviderIds<'_>, command: &MonitorCommand) -> Result<(), Error> {
-    let MonitorCommand::Configure {
-        state, selections, ..
-    } = command
-    else {
-        return Ok(());
-    };
-    if *state == MonitorState::Archived {
-        return Err(Error::InvalidRequest);
-    }
-    for id in selections
-        .iter()
-        .flat_map(|selection| &selection.original_note_ids)
-    {
-        ids.exact_hosting(GitHostingIdKind::Note, id.as_str())?;
-    }
-    validate_selections(selections)
-}
-
-/// The bounds of a selection: at most 500 discussions and notes, each discussion and note once,
-/// short discussion and finding IDs without control characters, and at most 50 findings each.
-fn validate_selections(selections: &[Selection]) -> Result<(), Error> {
-    if selections.len() > usize::from(MAX_SELECTED_NOTES) {
-        return Err(Error::InvalidRequest);
-    }
-    let mut notes = HashSet::new();
-    let mut discussions = HashSet::new();
-    for selection in selections {
-        if selection.discussion_id.is_empty()
-            || selection.discussion_id.len() > MAX_DISCUSSION_ID_BYTES
-            || selection.discussion_id.chars().any(char::is_control)
-            || !discussions.insert(&selection.discussion_id)
-            || selection.original_note_ids.is_empty()
-            || selection.finding_ids.len() > MAX_FINDINGS
-            || selection.finding_ids.iter().any(|id| {
-                id.is_empty() || id.len() > MAX_FINDING_ID_BYTES || id.chars().any(char::is_control)
-            })
-        {
-            return Err(Error::InvalidRequest);
-        }
-        for id in &selection.original_note_ids {
-            if !notes.insert(id) || notes.len() > usize::from(MAX_SELECTED_NOTES) {
-                return Err(Error::InvalidRequest);
-            }
-        }
-    }
-    Ok(())
 }
 
 fn authorize_command(db: &Connection, actor: &Actor, review: &ReviewId) -> Result<(), Error> {
@@ -515,6 +459,7 @@ fn monitor(
     input: MonitorRequest,
     settings: Revision,
     observation: Option<WorkflowSnapshot>,
+    git_hosting: &'static str,
 ) -> Result<Snapshot<MonitorReceipt>, Error> {
     let db = &**tx;
     let digest = monitor_digest(&input);
@@ -548,6 +493,7 @@ fn monitor(
                 run,
                 state: *state,
                 threads: Threads::Requested(selections),
+                git_hosting,
             };
             let configured = configure_monitor(
                 db,
@@ -576,6 +522,7 @@ fn monitor(
                 run: &run,
                 state: MonitorState::Enabled,
                 threads: Threads::Stored(previous.generation),
+                git_hosting,
             };
             let configured = configure_monitor(
                 db,
@@ -699,6 +646,7 @@ fn configure_monitor(
         run,
         state,
         threads,
+        git_hosting,
     } = configuration;
     let lead = crate::sessions::lead_for_run(db, run)?.ok_or(Error::NotFound)?;
     if lead.review_id() != review {
@@ -719,7 +667,7 @@ fn configure_monitor(
         }
     };
     let selected = verified_threads(&observation, selections, &reviewers)?;
-    let notifications = collect(db, review, &observation, &reviewers)?;
+    let notifications = collect(db, review, &observation, &reviewers, git_hosting)?;
     let mut observed_followups = false;
     let owner = observation.authenticated_actor.to_string();
     if let Some(old) = previous

@@ -21,7 +21,7 @@ use crate::tools::managing::{self, Services};
 /// How many tool calls run at once.
 const PLACES: usize = 32;
 
-/// The places of tool calls, which the MCP server and the Claude bridge's management route
+/// The places of tool calls, which the MCP server and the plugin bridge's management route
 /// share: a call waits, in arrival order, for a running place. The caller's tool deadline
 /// bounds the wait. It holds what the tools read beside the call itself.
 pub struct Dispatcher {
@@ -101,7 +101,7 @@ impl Dispatcher {
 }
 
 impl ToolDispatch for Dispatcher {
-    /// Runs the managing tool call `tool` from the Claude bridge for `actor`: in its place and
+    /// Runs the managing tool call `tool` from the plugin bridge for `actor`: in its place and
     /// within its deadline from `arrived`, as an MCP call runs, and within the same bound on its
     /// result. Returns the result's JSON text, encoded and measured once. Fails with
     /// `InvalidRequest` for an input the tool cannot read, with `PayloadTooLarge` for a result

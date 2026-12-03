@@ -133,7 +133,7 @@ impl Tool {
 
     /// The tool's input schema, the one every host registers and the validator checks, with
     /// the provider names and note ID form of `names`, or `None` for the action tool, whose
-    /// schema the Claude plugin writes itself.
+    /// schema the agent's plugin writes itself.
     pub fn input_schema(self, names: &ToolNames) -> Option<Map<String, Value>> {
         self.input_schema_in(SchemaSettings::draft2020_12(), names)
     }
@@ -149,7 +149,7 @@ impl Tool {
     }
 
     /// The tool's input schema in the draft `settings` name, as the call's input is read, with
-    /// the provider names and note ID form of `names`, or `None` for the action tool. The Claude
+    /// the provider names and note ID form of `names`, or `None` for the action tool. An agent
     /// plugin's draft 7 fallback is checked against it.
     pub fn input_schema_in(
         self,
@@ -269,9 +269,9 @@ impl Tool {
 /// Which way a tool reaches ReviewQ.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ToolGroup {
-    /// The six tools that file the report, on the MCP server and the Claude plugin.
+    /// The six tools that file the report, on the MCP server and an agent's plugin.
     Reviewing,
-    /// The Claude plugin's publication-action tool, served by the action routes.
+    /// An agent plugin's publication-action tool, served by the action routes.
     Action,
     /// The eight tools that manage reviews, on the MCP server and the plugin's bridge.
     Managing,
@@ -283,9 +283,9 @@ pub enum ToolGroup {
 /// joined with " or ".
 #[derive(Clone, Debug)]
 pub struct ToolNames {
-    /// The Git hosting provider, as in "posts nothing to GitLab".
+    /// The Git hosting provider's short name, which fills `{git_hosting}`.
     pub git_hosting: String,
-    /// The issue tracker, as in "or change Jira".
+    /// The issue tracker's short name, which fills `{issue_tracker}`.
     pub issue_tracker: String,
     /// The agents whose questions ReviewQ answers with a tool call.
     pub answers_by_tool: String,
@@ -341,7 +341,7 @@ impl ToolNames {
 }
 
 /// The schema with every object's keys in byte order, the order the reviewing tools' schemas
-/// and the Claude plugin's tool modules have always been listed in.
+/// and an agent plugin's tool modules have always been listed in.
 pub fn sorted(value: Value) -> Value {
     match value {
         Value::Object(object) => {
@@ -387,7 +387,7 @@ fn fill_descriptions(schema: &mut Value, names: &ToolNames) {
     }
 }
 
-/// Native tool inputs arrive as UTF-8, so UTF-16 surrogates cannot reach these patterns, and
+/// An agent's tool inputs arrive as UTF-8, so UTF-16 surrogates cannot reach these patterns, and
 /// the Rust regex engine rejects them. A string bounded only in bytes also gets that bound as
 /// its character maximum, which the model reads. A description wrapped across doc-comment lines
 /// reads as one paragraph.

@@ -59,7 +59,7 @@ impl LaunchProgress {
             .await
     }
 
-    pub async fn record_observed_native(
+    pub async fn record_session(
         &self,
         proof: SessionProof,
         job: Option<String>,

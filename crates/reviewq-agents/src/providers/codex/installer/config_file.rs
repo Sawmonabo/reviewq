@@ -1,4 +1,4 @@
-//! Compare and atomically replace a Codex profile file without losing concurrent edits.
+//! Compare and atomically replace a file in the Codex home without losing concurrent edits.
 
 use std::fs::{File, Metadata, OpenOptions, Permissions};
 use std::io::{ErrorKind, Read, Write};
@@ -9,22 +9,22 @@ use rustix::fs::{CWD, OFlags, RenameFlags, renameat_with};
 
 use reviewq_core::providers::agents::installer::InstallFailure;
 
-/// The largest profile file ReviewQ reads.
+/// The largest file in the Codex home ReviewQ reads.
 const FILE_LIMIT: u64 = 4 * 1024 * 1024;
 /// How many times `replace` reads, computes and stages again after another writer changed the
 /// config during its rename.
 const ATTEMPTS: usize = 5;
 
-/// A profile file's bytes and permission bits.
+/// A file's bytes and permission bits.
 #[derive(Clone)]
 pub(super) struct Existing {
     pub(crate) bytes: Vec<u8>,
     pub(crate) mode: u32,
 }
 
-/// What `replace` did with a profile config.
+/// What `replace` did with a config file in the Codex home.
 pub(super) enum Replacement {
-    /// The profile directory is missing.
+    /// The Codex home is missing.
     Missing,
     /// The computation asked for no change.
     Unchanged,
@@ -83,7 +83,7 @@ pub(super) fn replace(
         let Some(after) = compute(before.as_ref())? else {
             return Ok(Replacement::Unchanged);
         };
-        let Some(parent) = profile_directory(config)? else {
+        let Some(parent) = home_directory(config)? else {
             return Ok(Replacement::Missing);
         };
         let stage = staging_directory(parent)?;
@@ -107,7 +107,7 @@ pub(super) fn replace(
 
 /// The directory that holds `config`, after checking that the current user owns it and that
 /// it is reached without a symbolic link. `None` when it is missing.
-fn profile_directory(config: &Path) -> Result<Option<&Path>, InstallFailure> {
+fn home_directory(config: &Path) -> Result<Option<&Path>, InstallFailure> {
     let parent = parent(config)?;
     let metadata = match parent.symlink_metadata() {
         Ok(metadata) => metadata,
@@ -240,7 +240,7 @@ fn rename(from: &Path, to: &Path, flags: RenameFlags) -> Result<(), rustix::io::
 
 fn staging_directory(parent: &Path) -> Result<tempfile::TempDir, InstallFailure> {
     Ok(tempfile::Builder::new()
-        .prefix(".reviewq-profile-")
+        .prefix(".reviewq-config-")
         .permissions(Permissions::from_mode(0o700))
         .tempdir_in(parent)?)
 }
@@ -274,8 +274,8 @@ mod tests {
 
     #[test]
     fn an_editor_write_during_the_swap_is_restored() -> Result<(), InstallFailure> {
-        let profile = tempfile::tempdir()?;
-        let directory = profile.path().canonicalize()?;
+        let home = tempfile::tempdir()?;
+        let directory = home.path().canonicalize()?;
         let config = directory.join("hooks.json");
         let before = Existing {
             bytes: b"{}".to_vec(),
@@ -290,14 +290,14 @@ mod tests {
         stage_file(&stage.path().join("config"), &after.bytes, after.mode)?;
         assert!(same(read(&config)?.as_ref(), Some(&before)));
 
-        let native = directory.join("native-stage");
-        let native_bytes = br#"{"number" : 0.1234567890123456789}"#;
-        stage_file(&native, native_bytes, 0o600)?;
-        fs::rename(&native, &config)?;
-        let native_inode = config.metadata()?.ino();
+        let edited = directory.join("edited-stage");
+        let edited_bytes = br#"{"number" : 0.1234567890123456789}"#;
+        stage_file(&edited, edited_bytes, 0o600)?;
+        fs::rename(&edited, &config)?;
+        let edited_inode = config.metadata()?.ino();
         assert!(!publish(&config, stage, Some(&before), Some(&after))?);
-        assert_eq!(fs::read(&config)?, native_bytes);
-        assert_eq!(config.metadata()?.ino(), native_inode);
+        assert_eq!(fs::read(&config)?, edited_bytes);
+        assert_eq!(config.metadata()?.ino(), edited_inode);
         assert_eq!(directory.read_dir()?.count(), 1);
 
         // A write between the read and the swap is kept, and the edit is computed again from
@@ -307,7 +307,7 @@ mod tests {
             let current = current.expect("config exists");
             seen.push(current.bytes.clone());
             if seen.len() == 1 {
-                fs::write(&config, br#"{"native":1}"#)?;
+                fs::write(&config, br#"{"edited":1}"#)?;
             }
             let mut bytes = current.bytes.clone();
             bytes.extend_from_slice(b" ");
@@ -317,8 +317,8 @@ mod tests {
             replaced,
             Replacement::Replaced { verified: Ok(()) }
         ));
-        assert_eq!(seen, [native_bytes.to_vec(), br#"{"native":1}"#.to_vec()]);
-        assert_eq!(fs::read(&config)?, br#"{"native":1} "#);
+        assert_eq!(seen, [edited_bytes.to_vec(), br#"{"edited":1}"#.to_vec()]);
+        assert_eq!(fs::read(&config)?, br#"{"edited":1} "#);
         assert_eq!(directory.read_dir()?.count(), 1);
         Ok(())
     }

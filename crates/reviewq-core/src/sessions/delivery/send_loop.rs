@@ -20,14 +20,14 @@ use crate::{Core, Error};
 /// How long one delivery attempt may take, from its claim to its recorded outcome. The
 /// service cuts `deliver_one` at this time. Within it the host must return its
 /// observation by `DispatchGuard::deadline`, which leaves `FINISH_RESERVE` for recording it;
-/// the host chooses how much of that it needs after the native submit. The record itself is
+/// the host chooses how much of that it needs after its submit. The record itself is
 /// made by `until_recorded`, which the cut does not stop, so the claim's lease (`CLAIM_MS` in
 /// the store) must outlast this limit and the store's own wait for room, `LONG`.
 pub const DELIVERY_LIMIT: Duration = Duration::from_secs(60);
 /// The part of `DELIVERY_LIMIT` kept for recording the outcome after the host returns.
 const FINISH_RESERVE: Duration = Duration::from_secs(10);
 
-/// The dispatch adapter must call this after preparing the exact native request.
+/// The dispatch adapter must call this after preparing the exact request to the agent.
 pub struct DispatchGuard {
     core: Core,
     claim: DeliveryClaim,
@@ -345,7 +345,7 @@ impl Sessions<'_> {
             .await
     }
 
-    /// Also checks live Codex input requests against the registered follow-up family.
+    /// Also checks an agent's live input requests against the registered follow-up family.
     async fn authorize_followup_dispatch(
         &self,
         claim: DeliveryClaim,

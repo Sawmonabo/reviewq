@@ -210,7 +210,7 @@ fn target(
     match crate::launch::interrupt_job(db, &lead) {
         Ok(None) => Ok(Some((lead, None))),
         Ok(Some(_)) => {
-            let running = fresh_claude_turn(db, &lead)?;
+            let running = running_turn(db, &lead)?;
             Ok(Some((lead, running)))
         }
         Err(Error::Forbidden) => Ok(None),
@@ -246,7 +246,7 @@ fn claim(
     let acquired = state.is_none_or(|state| state == InterruptState::Deferred);
     let state = if acquired {
         if job.is_some() {
-            active_claude_turn(db, &target, &turn)?;
+            require_running_turn(db, &target, &turn)?;
         }
         db.execute(
             "INSERT INTO interrupts(run_id,lead_session_key,agent_turn_id,agent_job_id,state)
@@ -302,7 +302,7 @@ fn check(db: &Connection, claim: &InterruptClaim) -> Result<(), Error> {
         return Err(Error::Conflict);
     }
     if claim.job.is_some() {
-        active_claude_turn(db, &current, &claim.turn)?;
+        require_running_turn(db, &current, &claim.turn)?;
     }
     Ok(())
 }
@@ -321,15 +321,18 @@ fn scoped(
     Ok(target)
 }
 
-fn active_claude_turn(db: &Connection, target: &LeadTarget, turn: &TurnId) -> Result<(), Error> {
-    if fresh_claude_turn(db, target)?.as_ref() == Some(turn) {
+/// `Conflict` unless `turn` is the turn the lead's session reports running.
+fn require_running_turn(db: &Connection, target: &LeadTarget, turn: &TurnId) -> Result<(), Error> {
+    if running_turn(db, target)?.as_ref() == Some(turn) {
         Ok(())
     } else {
         Err(Error::Conflict)
     }
 }
 
-fn fresh_claude_turn(db: &Connection, target: &LeadTarget) -> Result<Option<TurnId>, Error> {
+/// The turn the lead's session reports running: its live presence names a turn that has not
+/// ended while the session works or is blocked.
+fn running_turn(db: &Connection, target: &LeadTarget) -> Result<Option<TurnId>, Error> {
     let turn: Option<String> = db
         .query_row(
             "SELECT c.turn_id FROM session_presence c JOIN sessions s USING(session_key)

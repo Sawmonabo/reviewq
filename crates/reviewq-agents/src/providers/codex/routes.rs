@@ -120,7 +120,9 @@ impl CodexRoutes {
     }
 
     /// Notes that the conversation's hooks run, then answers with the reminder after
-    /// compaction, empty when it leads no review.
+    /// compaction, empty when it leads no review. Codex shows a hook's text whole up to 10,000
+    /// bytes, past which it saves the text to a file and shows a preview; the reminder's byte
+    /// bound stays below it.
     async fn reminder(&self, request: RouteRequest) -> Result<Box<RawValue>> {
         let request: CompactionRequest = request.decode()?;
         let thread = thread(&request.thread_id)?;

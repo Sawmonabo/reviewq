@@ -112,7 +112,7 @@ pub struct Candidate {
     pub model_provider: Option<String>,
     pub prior_capacity: Option<ReportHash>,
 }
-pub struct NativeFailure {
+pub struct AgentFailure {
     pub turn: TurnId,
     pub kind: RecoveryKind,
     pub account: Option<ReportHash>,
@@ -438,7 +438,7 @@ fn set_preferences(
 pub(crate) fn observe_failure(
     tx: &mut WriteTransaction<'_>,
     session: &TranscriptSession,
-    failure: NativeFailure,
+    failure: AgentFailure,
 ) -> Result<(), Error> {
     let db = &**tx;
     let lease = &session.target;

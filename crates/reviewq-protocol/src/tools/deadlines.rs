@@ -8,24 +8,23 @@ use super::{Tool, ToolGroup};
 
 /// The least time ReviewQ counts on a host giving one call of a tool on its MCP server before
 /// the host ends the call with its own timeout, which tells the model nothing about what
-/// ReviewQ did. Codex 0.172.0 waits for the server's `tool_timeout_sec`, 300 seconds when it is
-/// unset, and ReviewQ's Codex plugin sets none; ReviewQ still answers within 60 seconds, the
-/// limit HTTP MCP clients such as Claude Code apply by default.
+/// ReviewQ did. An agent that waits longer still gets ReviewQ's answer within 60 seconds, the
+/// limit HTTP MCP clients apply by default; each agent's own limit is noted where its plugin
+/// names the server.
 const HOST_TOOL_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// How much longer than a tool's deadline the Claude plugin waits for the bridge process, which
+/// How much longer than a tool's deadline an agent's plugin waits for the bridge process, which
 /// gives the service the deadline (a management call a few seconds more, so the service's own
-/// late answer reaches it) and then prints ReviewQ's own sentence. No host limit
-/// binds a call of the plugin's own tools: Claude Code's hook budget does not count "a
-/// `tool.call` or `tool.run` hook on a tool its own plugin registered", so the plugin's wait on
-/// `$.process.run` is the only limit. The margin covers the process's start, its endpoint read
-/// and its reply on a loaded machine, where a stalled disk can hold any of them for seconds.
+/// late answer reaches it) and then prints ReviewQ's own sentence. No limit of the agent's
+/// binds a call of the plugin's own tools, so the plugin's wait is the only limit. The margin
+/// covers the process's start, its endpoint read and its reply on a loaded machine, where a
+/// stalled disk can hold any of them for seconds.
 const PLUGIN_MARGIN: Duration = Duration::from_secs(30);
 
 /// A call that reads, or files one record.
 const SHORT: Duration = Duration::from_secs(30);
-/// A call that publishes a report version, reads GitLab or starts native work. It is the
-/// longest tool deadline, so it is also how long any ReviewQ call waits for its turn.
+/// A call that publishes a report version, reads the Git host or starts an agent's work. It is
+/// the longest tool deadline, so it is also how long any ReviewQ call waits for its turn.
 pub const LONG: Duration = Duration::from_secs(55);
 
 /// How long the MCP server waits for room to hold a request before it answers busy without
@@ -76,19 +75,19 @@ pub struct ToolDeadline {
 }
 
 impl ToolDeadline {
-    /// How long the Claude plugin waits for the bridge's answer to a call of this tool.
+    /// How long an agent's plugin waits for the bridge's answer to a call of this tool.
     pub fn plugin_wait(&self) -> Duration {
         self.limit + PLUGIN_MARGIN
     }
 }
 
 /// The deadline of a call of `tool`: a reviewing tool, a management tool of the MCP server, or
-/// the Claude plugin's `track_action`. The MCP server answers a call within it from the call's
-/// arrival, admission and the wait for a turn included, and so does the Claude bridge's
-/// management route. The Claude bridge waits that long for the status check and request of a
+/// the plugin's `track_action`. The MCP server answers a call within it from the call's
+/// arrival, admission and the wait for a turn included, and so does the plugin bridge's
+/// management route. The plugin's bridge waits that long for the status check and request of a
 /// reviewing call or `track_action` together, and 5 seconds longer for a management call, so
 /// the service's own answer reaches it. `submit_review` publishes a version, so it gets the
-/// longer limit, and so does every call that reads GitLab or starts native work.
+/// longer limit, and so does every call that reads the Git host or starts an agent's work.
 pub(crate) fn tool_deadline(tool: Tool) -> ToolDeadline {
     let (limit, timed_out) = match (tool.group(), tool) {
         (_, Tool::SubmitReview) => (LONG, SAVE_TIMED_OUT.as_str()),

@@ -373,7 +373,7 @@ pub(crate) fn turn_ended(session: &SessionKey) -> AgentWrite<()> {
     })
 }
 
-/// Exact canonical native result, independent of JSON field order.
+/// The digest of Claude Code's own answers, independent of JSON field order.
 pub(crate) fn claude_answer_digest(answers: &ClaudeQuestionAnswers) -> Option<ReportHash> {
     if !(1..=4).contains(&answers.len()) {
         return None;

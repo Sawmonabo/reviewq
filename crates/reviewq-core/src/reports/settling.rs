@@ -31,12 +31,12 @@ use crate::rows::{listed, parse, text};
 use crate::sessions::presence;
 
 /// A session that is working, blocked or asking is not idle. Reads `active_sessions`,
-/// the same evidence the stage classifier reads, which keeps a Claude session's stored state
-/// until its companion is gone, so a gone companion's lead does not count as working. A
-/// Claude lead whose companion is neither live nor gone is not idle either, whatever it last
-/// reported, so a restart or a sleep settles nothing until it reports or counts as gone. A
-/// lead with no stored activity is unknown, such as a Codex thread running in
-/// another process, and its run is neither settled nor updated. A lead not yet seen starting a
+/// the same evidence the stage classifier reads, which keeps the stored state of a session
+/// whose agent reports presence until its companion is gone, so a gone companion's lead does
+/// not count as working. Such a lead whose companion is neither live nor gone is not idle
+/// either, whatever it last reported, so a restart or a sleep settles nothing until it reports
+/// or counts as gone. A lead with no stored activity is unknown, such as an agent's thread
+/// running in another process, and its run is neither settled nor updated. A lead not yet seen starting a
 /// turn for the open pass is not idle either: it has not begun the work the pass waits for. A
 /// lead's own record write makes a stored idle or failed state unknown, because the call
 /// proves its turn is running. A child counts as idle unless it shows work, because a child's
@@ -73,8 +73,8 @@ impl Reports<'_> {
     /// stored session state, in one indexed read. Leaves out a run whose unresolved failure of
     /// the kind settling would record (`unfinished_review` for its open pass, `update_failed`
     /// when it has none) was recorded at its current draft sequence, so it is not reworked
-    /// until a record write or closing call changes it. A Claude lead counts as idle only when
-    /// its companion is gone, or live and not busy; while it is unknown the run waits.
+    /// until a record write or closing call changes it. A lead whose agent reports presence counts
+    /// as idle only when its companion is gone, or live and not busy; while it is unknown the run waits.
     pub(crate) async fn runs_to_settle(self) -> Result<Vec<SettleCandidate>, Error> {
         self.core.store().read(|db| candidates(db)).await
     }

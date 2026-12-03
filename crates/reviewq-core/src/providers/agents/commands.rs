@@ -110,8 +110,8 @@ pub trait DaemonClient: Send + Sync {
     /// a reply with its status.
     fn post(&self, request: DaemonRequest) -> BoxFuture<'_, Result<DaemonReply, CommandError>>;
 
-    /// One signed GET of a path under `/api/v1` that the agent declares, such as Codex's
-    /// hooks route; the reply's bytes.
+    /// One signed GET of a path under `/api/v1` that the agent declares, such as its hooks
+    /// route; the reply's bytes.
     fn control_get(&self, path: &'static str) -> BoxFuture<'_, Result<Vec<u8>, CommandError>>;
 
     /// The dashboard's address, for a link's URL.

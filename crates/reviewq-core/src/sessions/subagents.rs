@@ -40,7 +40,7 @@ pub(crate) fn record_discovered_subagents(
     let parent_key = parent.target.session_key().as_str();
     let run = parent.target.run_id().as_str();
     let owner = parent.binding.identity();
-    let profile = bytes(owner.agent_home());
+    let home = bytes(owner.agent_home());
     let provider = owner.provider().as_str();
     let facts = SessionFacts::stored(db, parent_key)?;
     let mut updates = Vec::new();
@@ -49,14 +49,14 @@ pub(crate) fn record_discovered_subagents(
         proof: child,
     } in children
     {
-        let native = child.binding.identity();
-        if native.provider() != owner.provider()
-            || native.agent_home() != owner.agent_home()
-            || native.agent_session_id() == owner.agent_session_id()
+        let identity = child.binding.identity();
+        if identity.provider() != owner.provider()
+            || identity.agent_home() != owner.agent_home()
+            || identity.agent_session_id() == owner.agent_session_id()
         {
             continue;
         }
-        let id = native.agent_session_id().as_str();
+        let id = identity.agent_session_id().as_str();
         let cwd = bytes(child.binding.cwd());
         let (phase, questions) = activity_columns(child.activity);
         let source = child.source.as_ref().map(bytes);
@@ -70,7 +70,7 @@ pub(crate) fn record_discovered_subagents(
                AND sessions.cwd=excluded.cwd
                AND coalesce(excluded.source_path,sessions.source_path) IS DISTINCT FROM sessions.source_path
              ON CONFLICT(session_key) DO NOTHING",
-            params![session_key, run, profile, id, cwd, source, phase, questions, parent_key,
+            params![session_key, run, home, id, cwd, source, phase, questions, parent_key,
                 facts.delivery, facts.reports_presence, facts.run_activity_holds_messages, provider],
         )? != 0;
         if !changed {
@@ -80,7 +80,7 @@ pub(crate) fn record_discovered_subagents(
             .query_row(
                 "SELECT session_key FROM sessions WHERE run_id=?1 AND provider=?6
                AND agent_home=?2 AND agent_id=?3 AND cwd=?4 AND parent_session_key=?5",
-                params![run, profile, id, cwd, parent_key, provider],
+                params![run, home, id, cwd, parent_key, provider],
                 |row| row.get::<_, String>(0),
             )
             .optional()?;
@@ -100,20 +100,20 @@ pub(in crate::sessions) fn record_reported_subagent(
     let db = &**tx;
     ensure_lead(db, &lead)?;
     let root = lead.binding().identity();
-    let native = child.binding.identity();
-    if root.agent_home() != native.agent_home()
-        || root.provider() != native.provider()
-        || native.agent_session_id() == root.agent_session_id()
+    let identity = child.binding.identity();
+    if root.agent_home() != identity.agent_home()
+        || root.provider() != identity.provider()
+        || identity.agent_session_id() == root.agent_session_id()
     {
         return Err(Error::Forbidden);
     }
-    let profile = root.agent_home().as_path().as_os_str().as_bytes();
+    let home = root.agent_home().as_path().as_os_str().as_bytes();
     let provider = root.provider().as_str();
     let run = lead.run_id().as_str();
     let parent = if let Some(parent) = child.parent {
         db.query_row(
             "SELECT session_key FROM sessions WHERE run_id=?1 AND provider=?4 AND agent_home=?2 AND agent_id=?3",
-            params![run,profile,parent.as_str(),provider], |row| row.get::<_, String>(0),
+            params![run,home,parent.as_str(),provider], |row| row.get::<_, String>(0),
         ).optional()?.ok_or(Error::NotFound)?
     } else {
         lead.session_key().to_string()
@@ -128,7 +128,7 @@ pub(in crate::sessions) fn record_reported_subagent(
         return Err(Error::StaleRevision);
     }
     let (phase, _) = activity_columns(Some(child.activity));
-    let id = native.agent_session_id().as_str();
+    let id = identity.agent_session_id().as_str();
     let cwd = child.binding.cwd().as_path().as_os_str().as_bytes();
     let source = child.source.as_path().as_os_str().as_bytes();
     let key = child.session_key;
@@ -151,13 +151,13 @@ pub(in crate::sessions) fn record_reported_subagent(
                 SELECT 1 FROM session_subagents c WHERE c.session_key=sessions.session_key
                   AND c.generation=?9 AND c.sequence>=?10
            )",
-        params![key,run,profile,id,cwd,source,phase,parent,child.generation,sequence,
+        params![key,run,home,id,cwd,source,phase,parent,child.generation,sequence,
             facts.delivery,facts.reports_presence,facts.run_activity_holds_messages,provider],
     )?;
     let bound = db.query_row(
         "SELECT session_key FROM sessions WHERE run_id=?1 AND provider=?7 AND agent_home=?2 AND agent_id=?3
            AND cwd=?4 AND source_path=?5 AND parent_session_key=?6",
-        params![run,profile,id,cwd,source,parent,provider], |row| row.get::<_,String>(0),
+        params![run,home,id,cwd,source,parent,provider], |row| row.get::<_,String>(0),
     ).optional()?.ok_or(Error::Conflict)?;
     let accepted = db.execute(
         "INSERT INTO session_subagents(session_key,generation,sequence) VALUES(?1,?2,?3)

@@ -47,7 +47,7 @@ pub enum ClosingRead {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RefusedClosing {
     pub run: RunId,
-    /// The call's native turn, when the host named it.
+    /// The agent's turn the call ran in, when the host named it.
     pub turn: Option<TurnId>,
     /// The run's pass that is not closed, which the failure names.
     pub pass: Option<PassId>,
@@ -142,7 +142,7 @@ pub struct CoverFacts {
     /// The tickets linked to the review: distinct keys in key order, at most
     /// `MAX_TICKET_LINKS`.
     pub tickets: Vec<TicketKey>,
-    /// The GitLab note each discussion named by the snapshot's outcomes and monitored links
+    /// The Git host's note each discussion named by the snapshot's outcomes and monitored links
     /// resolves to, by discussion ID. A discussion ReviewQ does not track is absent.
     pub thread_notes: HashMap<String, String>,
     /// The report's title when no `title` note exists.
@@ -360,7 +360,7 @@ fn read(db: &Connection, lead: LeadTarget) -> Result<Option<DraftSnapshot>, Erro
     }))
 }
 
-/// The review's own facts: its MR, the Jira site, its linked tickets and the notes the
+/// The review's own facts: its MR, the issue tracker's site, its linked tickets and the notes the
 /// discussions named by `findings` resolve to.
 fn cover(
     db: &Connection,
@@ -375,7 +375,7 @@ fn cover(
             Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
         })?;
     let iid = MergeRequestIid::new(&iid).map_err(|_| Error::Internal)?;
-    let jira: Option<String> = db
+    let tracker_origin: Option<String> = db
         .prepare_cached("SELECT origin FROM connections WHERE kind='issue_tracker'")?
         .query_row([], |row| row.get(0))
         .optional()?;
@@ -392,7 +392,7 @@ fn cover(
         .map(|key| parse(&key?))
         .collect::<Result<_, _>>()?;
     Ok(CoverFacts {
-        links: ReportLinks::new(&origin, &project_path, &iid, jira.as_deref())?,
+        links: ReportLinks::new(&origin, &project_path, &iid, tracker_origin.as_deref())?,
         project_path,
         iid,
         tickets,
@@ -403,7 +403,7 @@ fn cover(
     })
 }
 
-/// The GitLab note each discussion that `findings` name, in an outcome or a monitored link,
+/// The Git host's note each discussion that `findings` name, in an outcome or a monitored link,
 /// resolves to, by discussion ID: the original note ReviewQ tracks the discussion by, in the
 /// newest monitor generation that has it, and the lowest note ID when it tracks several.
 fn thread_notes(
@@ -623,7 +623,7 @@ fn notes(db: &Connection, run: &str) -> Result<Vec<NoteRecord>, Error> {
     Ok(notes.into_iter().map(|(_, note)| note).collect())
 }
 
-/// Hashes the configured project, its GitLab principal and its checkout, or `None` when the
+/// Hashes the configured project, its Git host principal and its checkout, or `None` when the
 /// project is not configured. A changed hash means the report's authority changed.
 pub(crate) fn for_project(
     db: &Connection,

@@ -65,7 +65,7 @@ pub(in crate::sessions) fn claim(
                     [delivery_id.as_str()],
                 )?;
                 if let Some(guard) = &guard {
-                    outcome::advance_owner(
+                    outcome::apply_outcome(
                         tx,
                         &target,
                         &delivery.receipt.submission_id,

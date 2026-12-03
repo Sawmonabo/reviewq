@@ -5,7 +5,7 @@ use std::time::{Duration, SystemTime};
 
 use tokio::time::Instant;
 
-/// What the latest attempt to connect learned about the profile's Codex daemon.
+/// What the latest attempt to connect learned about the home's Codex daemon.
 #[derive(Clone, Copy, Default)]
 pub(in crate::providers::codex) enum Reach {
     /// No daemon was reached. That alone does not show that none runs.

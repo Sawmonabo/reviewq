@@ -242,7 +242,7 @@ fn record_delivery_outcome(
         }
     }
     if let Some(guard) = readiness::read_guard(tx, &claim.delivery_id)? {
-        advance_owner(
+        apply_outcome(
             tx,
             &claim.target,
             &stored.receipt.submission_id,
@@ -268,7 +268,7 @@ fn record_delivery_outcome(
 
 /// Moves what the message's owner waits on, a recovery, a follow-up batch or a retry, after
 /// its delivery ended as `outcome`.
-pub(super) fn advance_owner(
+pub(super) fn apply_outcome(
     tx: &mut WriteTransaction<'_>,
     target: &LeadTarget,
     submission: &SubmissionId,

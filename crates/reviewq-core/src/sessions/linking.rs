@@ -42,7 +42,7 @@ pub struct RegisterLead {
     pub agent_session_id: AgentSessionId,
     pub session_key: SessionKey,
     pub cwd: AbsolutePath,
-    pub native_source: Option<AbsolutePath>,
+    pub source_path: Option<AbsolutePath>,
     pub activity: Option<SessionActivity>,
     pub metadata: SessionMetadata,
     /// How much of `metadata` the session's agent tells, as its capabilities declare.
@@ -336,7 +336,7 @@ async fn register_proven(
                 agent_session_id: identity.agent_session_id().clone(),
                 session_key,
                 cwd: proof.binding.cwd().clone(),
-                native_source: proof.source,
+                source_path: proof.source,
                 activity: proof.activity,
                 metadata: proof.metadata,
                 metadata_told: descriptor.capabilities.metadata,
@@ -357,7 +357,7 @@ pub(crate) fn lead_terms(
     Ok((agent.descriptor(), SessionFacts::of(agent)))
 }
 
-/// Links either provider using its independently verified native identity, to the review the
+/// Links any agent's session using its independently verified identity, to the review the
 /// app already holds for `target` when it holds exactly one, otherwise to what the source
 /// resolves. A target that names several reviews is `Error::Ambiguous` with their addresses.
 pub async fn link_proven(
@@ -395,21 +395,21 @@ pub(crate) fn register(
                 return Err(Error::NotFound);
             }
         }
-        ActorScope::AgentSession(native) => {
-            if native != binding.identity() || !queue::configured(tx, &input.review.identity)? {
+        ActorScope::AgentSession(caller) => {
+            if caller != binding.identity() || !queue::configured(tx, &input.review.identity)? {
                 return Err(Error::Forbidden);
             }
         }
     }
 
-    let native = binding.identity();
-    if let Some(target) = lead_for_agent_session(tx, native)? {
+    let identity = binding.identity();
+    if let Some(target) = lead_for_agent_session(tx, identity)? {
         if target.binding() != &binding
             || queue::identity(tx, target.review_id())? != input.review.identity
         {
             return Err(Error::Conflict);
         }
-        if let Some(source) = &input.native_source {
+        if let Some(source) = &input.source_path {
             tx.execute(
                 "UPDATE sessions SET source_path=?2 WHERE session_key=?1 AND source_path IS NOT ?2",
                 params![target.session_key().as_str(), bytes(source)],
@@ -474,11 +474,11 @@ pub(crate) fn register(
         params![
             input.session_key.as_str(),
             run_id.as_str(),
-            native.provider().as_str(),
-            bytes(native.agent_home()),
-            native.agent_session_id().as_str(),
+            identity.provider().as_str(),
+            bytes(identity.agent_home()),
+            identity.agent_session_id().as_str(),
             bytes(binding.cwd()),
-            input.native_source.as_ref().map(bytes), phase, questions,
+            input.source_path.as_ref().map(bytes), phase, questions,
             facts.delivery, facts.reports_presence, facts.run_activity_holds_messages
         ],
     )?;
@@ -599,7 +599,7 @@ pub fn runs_with_subagent(
 }
 
 /// The run of each recording of `agent_id`, a session of `provider`, as a subagent: at most two.
-/// A session one run recorded twice, under two profiles, gives that run twice.
+/// A session one run recorded twice, under two agent homes, gives that run twice.
 pub fn subagent_recordings(
     db: &Connection,
     provider: &ProviderId,
@@ -700,8 +700,8 @@ pub(crate) fn scope(connection: &Connection, actor: &Actor) -> Result<ReadScope,
     match actor.scope() {
         ActorScope::LocalOperator => Ok(ReadScope::Local),
         ActorScope::Agent => Ok(ReadScope::Agent),
-        ActorScope::AgentSession(native) => {
-            session_review(connection, native).map(ReadScope::Review)
+        ActorScope::AgentSession(identity) => {
+            session_review(connection, identity).map(ReadScope::Review)
         }
     }
 }
@@ -752,7 +752,7 @@ pub(in crate::sessions) fn allow_target(
 /// Whether `lead` is a lead whose agent reports its presence, that is its run's current lead
 /// and that its own session may reach; `NotFound` otherwise.
 pub fn ensure_lead(db: &Connection, lead: &LeadTarget) -> Result<(), Error> {
-    let native = lead.binding().identity();
+    let identity = lead.binding().identity();
     let reports_presence: bool = db
         .prepare_cached("SELECT reports_presence FROM sessions WHERE session_key=?1")?
         .query_row([lead.session_key().as_str()], |row| row.get(0))
@@ -761,19 +761,19 @@ pub fn ensure_lead(db: &Connection, lead: &LeadTarget) -> Result<(), Error> {
     if !reports_presence || lead_for_run(db, lead.run_id())?.as_ref() != Some(lead) {
         return Err(Error::NotFound);
     }
-    allow_target(db, &Actor::agent_session(native.clone()), lead)
+    allow_target(db, &Actor::agent_session(identity.clone()), lead)
 }
 
-/// The one review of the run whose session the agent session `native` is.
-fn session_review(connection: &Connection, native: &AgentIdentity) -> Result<ReviewId, Error> {
+/// The one review of the run whose session the agent session `identity` is.
+fn session_review(connection: &Connection, identity: &AgentIdentity) -> Result<ReviewId, Error> {
     let review = connection
         .query_row(
             "SELECT runs.review_id FROM sessions JOIN runs USING(run_id)
          WHERE provider=?1 AND agent_home=?2 AND agent_id=?3",
             params![
-                native.provider().as_str(),
-                native.agent_home().as_path().as_os_str().as_bytes(),
-                native.agent_session_id().as_str()
+                identity.provider().as_str(),
+                identity.agent_home().as_path().as_os_str().as_bytes(),
+                identity.agent_session_id().as_str()
             ],
             |row| row.get::<_, String>(0),
         )

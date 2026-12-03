@@ -38,10 +38,10 @@ struct SavedLocator {
 /// Where a launched job is looked for: the saved locator, with the attempt's checkout and the
 /// session seen running it.
 struct JobLocator {
-    profile: AbsolutePath,
+    home: AbsolutePath,
     checkout: AbsolutePath,
     name: Option<String>,
-    native: Option<AgentSessionId>,
+    agent_id: Option<AgentSessionId>,
     job: Option<String>,
 }
 
@@ -49,7 +49,7 @@ impl JobLocator {
     /// The locator of the attempt `check` names: its saved name beside the attempt's columns.
     /// `None` without a home folder or checkout, as no job can be told apart then.
     fn of(check: LaunchCheck) -> Result<Option<Self>, Error> {
-        let (Some(profile), Some(checkout)) = (check.agent_home, check.checkout) else {
+        let (Some(home), Some(checkout)) = (check.agent_home, check.checkout) else {
             return Ok(None);
         };
         let name = check
@@ -59,10 +59,10 @@ impl JobLocator {
             .map_err(|_| Error::Internal)?
             .map(|saved| saved.name);
         Ok(Some(Self {
-            profile,
+            home,
             checkout,
             name,
-            native: check.agent_id,
+            agent_id: check.agent_id,
             job: check.agent_job_id,
         }))
     }
@@ -125,6 +125,9 @@ impl AgentLauncher for Cli {
             let Ok(mut child) = command.spawn() else {
                 return LaunchOutcome::Rejected;
             };
+            // `claude --bg` must acknowledge its job within ten seconds, a bound that dozens of
+            // processes starting together on one machine could break, so a Claude Code launch
+            // takes a slot of the launch queue like any other.
             let acknowledgement = if let Some(out) = child.stdout.take() {
                 tokio::time::timeout(Duration::from_secs(10), async {
                     let mut bytes = Vec::new();
@@ -143,9 +146,9 @@ impl AgentLauncher for Cli {
             drop(child);
             let acknowledged = acknowledgement.as_deref().and_then(acknowledged_job);
             let locator = JobLocator {
-                profile: self.home.clone(),
+                home: self.home.clone(),
                 checkout: input.checkout.root,
-                native: None,
+                agent_id: None,
                 name: Some(name.clone()),
                 job: acknowledged.map(str::to_owned),
             };
@@ -178,7 +181,7 @@ impl AgentLauncher for Cli {
                 return LaunchOutcome::Uncertain;
             };
             if progress
-                .record_observed_native(proof.clone(), Some(job))
+                .record_session(proof.clone(), Some(job))
                 .await
                 .is_err()
             {
@@ -231,7 +234,7 @@ impl Cli {
         locator: &JobLocator,
         attempt_started_at_ms: i64,
     ) -> Result<Option<(SessionProof, String)>, Error> {
-        if locator.profile != self.home {
+        if locator.home != self.home {
             return Err(Error::Forbidden);
         }
         self.verify_checkout(&locator.checkout).await?;
@@ -240,7 +243,7 @@ impl Cli {
             self.command(cwd),
             cwd,
             locator.job.as_deref(),
-            locator.native.as_ref().map(|id| id.as_str()),
+            locator.agent_id.as_ref().map(|id| id.as_str()),
             locator.name.as_deref(),
         )
         .await?
@@ -249,7 +252,7 @@ impl Cli {
         };
         let job_started_at_ms = job.started_at.filter(|time| *time > 0);
         if locator.job.is_none()
-            && locator.native.is_none()
+            && locator.agent_id.is_none()
             && job_started_at_ms.is_none_or(|started| started < attempt_started_at_ms)
         {
             return Err(Error::Conflict);
