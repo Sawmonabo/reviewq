@@ -28,6 +28,16 @@ pub(super) enum Added {
     Matcher,
 }
 
+impl Added {
+    fn from_position(position: &Position, event: Event) -> Self {
+        match position {
+            Position::Absent { names, .. } if *names == event.path() => Self::HookMap,
+            Position::Absent { .. } => Self::Event,
+            Position::Present { .. } => Self::Matcher,
+        }
+    }
+}
+
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Group<'a> {
@@ -51,11 +61,6 @@ struct Commands {
     hooks: Vec<CommandName>,
 }
 
-#[derive(Deserialize)]
-struct CommandName {
-    command: Option<String>,
-}
-
 impl Commands {
     /// How many of the group's hooks run a command starting with `prefix`.
     fn running(&self, prefix: &str) -> usize {
@@ -64,6 +69,11 @@ impl Commands {
             .filter(|command| command.starts_with(prefix))
             .count()
     }
+}
+
+#[derive(Deserialize)]
+struct CommandName {
+    command: Option<String>,
 }
 
 enum Position {
@@ -76,16 +86,6 @@ enum Position {
         array: Range<usize>,
         remove_event: Range<usize>,
     },
-}
-
-impl Added {
-    fn from_position(position: &Position, event: Event) -> Self {
-        match position {
-            Position::Absent { names, .. } if *names == event.path() => Self::HookMap,
-            Position::Absent { .. } => Self::Event,
-            Position::Present { .. } => Self::Matcher,
-        }
-    }
 }
 
 /// What installing `event`'s entry would add to `bytes`, or `None` when it is already there.
@@ -200,19 +200,6 @@ pub(super) fn remove(
     Ok(Some(Some(json_edit::replace(source, range, replacement))))
 }
 
-/// The edit that takes `items[index]` out of its array: a group with a `later` one leaves its
-/// slot empty, and the last one goes with the comma before it.
-fn cut(items: &[Range<usize>], index: usize, later: bool) -> (Range<usize>, &'static [u8]) {
-    let item = items[index].clone();
-    if later {
-        return (item, EMPTY_GROUP);
-    }
-    let start = index
-        .checked_sub(1)
-        .map_or(item.start, |previous| items[previous].end);
-    (start..item.end, b"")
-}
-
 /// Removes every group whose hooks all run a command starting with `prefix`, under whichever
 /// event it sits, keeping later groups in their slots and any group that runs `keep`. An
 /// array this empties stays: nothing says who made it. Returns the change and whether a group
@@ -269,6 +256,19 @@ pub(super) fn sweep(
         next.splice(range, replacement.iter().copied());
     }
     Ok((Some(Some(next)), mixed))
+}
+
+/// The edit that takes `items[index]` out of its array: a group with a `later` one leaves its
+/// slot empty, and the last one goes with the comma before it.
+fn cut(items: &[Range<usize>], index: usize, later: bool) -> (Range<usize>, &'static [u8]) {
+    let item = items[index].clone();
+    if later {
+        return (item, EMPTY_GROUP);
+    }
+    let start = index
+        .checked_sub(1)
+        .map_or(item.start, |previous| items[previous].end);
+    (start..item.end, b"")
 }
 
 fn position(source: &str, event: Event) -> Result<Position, InstallFailure> {

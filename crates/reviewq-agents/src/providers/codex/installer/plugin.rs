@@ -82,31 +82,6 @@ impl Stamp {
     }
 }
 
-/// The Codex homes other than `current` that `folder` records ReviewQ put the plugin into and
-/// that are still there.
-fn earlier_homes(folder: &Path, current: &Path) -> Vec<PathBuf> {
-    let Some(stamp) = Stamp::read(folder) else {
-        return Vec::new();
-    };
-    let mut homes = Vec::new();
-    for home in std::iter::once(stamp.home).chain(stamp.uncleared) {
-        if home != current && home.is_dir() && !homes.contains(&home) {
-            homes.push(home);
-        }
-    }
-    homes
-}
-
-/// The marketplace's folder by its real path, which is how Codex names a marketplace's root
-/// and its plugins' sources. A data directory that cannot be resolved, as when it is gone,
-/// keeps the name it has.
-fn real_folder(cx: &InstallContext) -> PathBuf {
-    cx.data_dir
-        .canonicalize()
-        .unwrap_or_else(|_| cx.data_dir.clone())
-        .join(FOLDER)
-}
-
 /// The marketplace this release and service want: every file with its bytes, the plugin's
 /// version, and a digest of both and of the Codex home they are installed into.
 struct Wanted {
@@ -212,27 +187,6 @@ impl Wanted {
     }
 }
 
-/// The plugin's version, which packaging stamps into its manifest.
-fn version(manifest: &[u8]) -> Result<String, InstallFailure> {
-    #[derive(Deserialize)]
-    struct Manifest {
-        name: String,
-        version: String,
-    }
-    let manifest: Manifest = serde_json::from_slice(manifest)?;
-    if manifest.name != "reviewq"
-        || manifest.version.is_empty()
-        || manifest.version.len() > 128
-        || !manifest
-            .version
-            .bytes()
-            .all(|ch| ch.is_ascii_alphanumeric() || b".+-".contains(&ch))
-    {
-        return Err("Invalid ReviewQ Codex plugin identity.".into());
-    }
-    Ok(manifest.version)
-}
-
 /// What Codex says of its marketplace named `reviewq`.
 enum Listing {
     /// This Codex has no plugin commands.
@@ -253,62 +207,6 @@ struct Codex<'a> {
     executable: &'a Path,
     cx: &'a InstallContext,
     home: &'a Path,
-}
-
-/// The array `list` of Codex's JSON `listed`, or `None` when the output is not a JSON object
-/// with that array.
-fn entries(listed: &str, list: &str) -> Option<Vec<Value>> {
-    let mut listed: serde_json::Map<String, Value> = serde_json::from_str(listed).ok()?;
-    match listed.remove(list) {
-        Some(Value::Array(entries)) => Some(entries),
-        _ => None,
-    }
-}
-
-/// ReviewQ's entry among Codex's `entries`, by the `key` that names it. Only that entry is
-/// decoded, so an entry of another shape, as from a remote marketplace, is never a reason to
-/// fail; a failure names ReviewQ's entry.
-fn entry<T: serde::de::DeserializeOwned>(
-    entries: Vec<Value>,
-    key: &str,
-    name: &str,
-) -> Result<Option<T>, InstallFailure> {
-    own(entries, key, name)
-        .map_err(|error| format!("Codex lists {name} in a way ReviewQ cannot read: {error}").into())
-}
-
-#[derive(Deserialize)]
-struct Marketplace {
-    root: Option<PathBuf>,
-}
-
-#[derive(Deserialize)]
-struct Plugin {
-    version: String,
-    installed: bool,
-    source: PluginSource,
-}
-
-#[derive(Deserialize)]
-struct PluginSource {
-    path: PathBuf,
-}
-
-impl Plugin {
-    /// Whether Codex has the plugin installed from ReviewQ's marketplace in `folder` at the
-    /// version `wanted` names. Whether it is enabled is the user's choice and not counted.
-    fn serves(&self, wanted: &Wanted, folder: &Path) -> bool {
-        self.installed
-            && self.version == wanted.version
-            && self.source.path == folder.join(PLUGIN_FOLDER)
-    }
-}
-
-/// ReviewQ's plugin among the installed ones of Codex's JSON plugin list `listed`.
-fn listed_plugin(listed: &str) -> Result<Option<Plugin>, InstallFailure> {
-    let installed =
-        entries(listed, "installed").ok_or("Codex's plugin list is not the JSON ReviewQ reads.")?;
-    entry(installed, "pluginId", PLUGIN)
 }
 
 impl Codex<'_> {
@@ -395,6 +293,33 @@ impl Codex<'_> {
             .await?;
         listed_plugin(&listed)
     }
+}
+
+#[derive(Deserialize)]
+struct Marketplace {
+    root: Option<PathBuf>,
+}
+
+#[derive(Deserialize)]
+struct Plugin {
+    version: String,
+    installed: bool,
+    source: PluginSource,
+}
+
+impl Plugin {
+    /// Whether Codex has the plugin installed from ReviewQ's marketplace in `folder` at the
+    /// version `wanted` names. Whether it is enabled is the user's choice and not counted.
+    fn serves(&self, wanted: &Wanted, folder: &Path) -> bool {
+        self.installed
+            && self.version == wanted.version
+            && self.source.path == folder.join(PLUGIN_FOLDER)
+    }
+}
+
+#[derive(Deserialize)]
+struct PluginSource {
+    path: PathBuf,
 }
 
 /// Assembles the marketplace for the service at `mcp_url` and installs the plugin with the
@@ -549,6 +474,81 @@ pub(super) async fn remove(
         sync(&cx.data_dir)?;
     }
     Ok(())
+}
+
+/// The Codex homes other than `current` that `folder` records ReviewQ put the plugin into and
+/// that are still there.
+fn earlier_homes(folder: &Path, current: &Path) -> Vec<PathBuf> {
+    let Some(stamp) = Stamp::read(folder) else {
+        return Vec::new();
+    };
+    let mut homes = Vec::new();
+    for home in std::iter::once(stamp.home).chain(stamp.uncleared) {
+        if home != current && home.is_dir() && !homes.contains(&home) {
+            homes.push(home);
+        }
+    }
+    homes
+}
+
+/// The marketplace's folder by its real path, which is how Codex names a marketplace's root
+/// and its plugins' sources. A data directory that cannot be resolved, as when it is gone,
+/// keeps the name it has.
+fn real_folder(cx: &InstallContext) -> PathBuf {
+    cx.data_dir
+        .canonicalize()
+        .unwrap_or_else(|_| cx.data_dir.clone())
+        .join(FOLDER)
+}
+
+/// The plugin's version, which packaging stamps into its manifest.
+fn version(manifest: &[u8]) -> Result<String, InstallFailure> {
+    #[derive(Deserialize)]
+    struct Manifest {
+        name: String,
+        version: String,
+    }
+    let manifest: Manifest = serde_json::from_slice(manifest)?;
+    if manifest.name != "reviewq"
+        || manifest.version.is_empty()
+        || manifest.version.len() > 128
+        || !manifest
+            .version
+            .bytes()
+            .all(|ch| ch.is_ascii_alphanumeric() || b".+-".contains(&ch))
+    {
+        return Err("Invalid ReviewQ Codex plugin identity.".into());
+    }
+    Ok(manifest.version)
+}
+
+/// The array `list` of Codex's JSON `listed`, or `None` when the output is not a JSON object
+/// with that array.
+fn entries(listed: &str, list: &str) -> Option<Vec<Value>> {
+    let mut listed: serde_json::Map<String, Value> = serde_json::from_str(listed).ok()?;
+    match listed.remove(list) {
+        Some(Value::Array(entries)) => Some(entries),
+        _ => None,
+    }
+}
+
+/// ReviewQ's entry among Codex's `entries`, by the `key` that names it. Only that entry is
+/// decoded, so an entry of another shape, as from a remote marketplace, is never a reason to
+/// fail; a failure names ReviewQ's entry.
+fn entry<T: serde::de::DeserializeOwned>(
+    entries: Vec<Value>,
+    key: &str,
+    name: &str,
+) -> Result<Option<T>, InstallFailure> {
+    own(entries, key, name)
+        .map_err(|error| format!("Codex lists {name} in a way ReviewQ cannot read: {error}").into())
+}
+
+/// ReviewQ's plugin among the installed ones of Codex's JSON plugin list `listed`.
+fn listed_plugin(listed: &str) -> Result<Option<Plugin>, InstallFailure> {
+    let installed =
+        entries(listed, "installed").ok_or("Codex's plugin list is not the JSON ReviewQ reads.")?;
+    entry(installed, "pluginId", PLUGIN)
 }
 
 /// Runs `retire` for a caller that goes on without it, saying what failed. Returns whether

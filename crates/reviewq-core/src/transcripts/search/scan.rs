@@ -44,6 +44,67 @@ pub struct Request {
     pub waits: Budget,
 }
 
+pub(super) struct Body {
+    pub(super) field: BodyField,
+    pub(super) part: Option<u16>,
+    pub(super) tool_call: Option<InputId>,
+    pub(super) markdown: bool,
+    pub(super) bytes: u64,
+    pub(super) string_span: Option<StringSpan>,
+}
+
+impl Body {
+    pub(super) fn key(&self) -> u16 {
+        self.part.map_or(0, |index| index + 1)
+    }
+
+    pub(super) fn document(&self) -> bool {
+        self.tool_call.is_none() && self.bytes > CONTENT_BYTES
+    }
+
+    pub(super) fn source_range(&self, record: Range<u64>) -> Result<Option<StringSpan>, Error> {
+        self.string_span
+            .as_ref()
+            .map(|value| {
+                let start = record
+                    .start
+                    .checked_add(value.span.start)
+                    .ok_or(Error::CursorExpired)?;
+                let end = record
+                    .start
+                    .checked_add(value.span.end)
+                    .ok_or(Error::CursorExpired)?;
+                if start >= end || end > record.end {
+                    return Err(Error::CursorExpired);
+                }
+                Ok(StringSpan {
+                    span: start..end,
+                    string: value.string,
+                })
+            })
+            .transpose()
+    }
+}
+
+pub(super) struct RecordWindow {
+    pub(super) end: u64,
+    pub(super) record: Record,
+    pub(super) position: FilePosition,
+    pub(super) staged: Option<large::StagedBody>,
+    pub(super) string: Option<json_string::JsonString>,
+    pub(super) stage_unavailable: bool,
+}
+
+pub(super) struct MatchSource<'a, 'b> {
+    pub(super) source: &'a FileSource,
+    pub(super) owner: &'a SessionTarget,
+    pub(super) lines: &'a Lines<'b>,
+    pub(super) cancel: &'a AtomicBool,
+    pub(super) waits: &'a Budget,
+    pub(super) large: &'a mut LargeRecords,
+    pub(super) documents: &'a Documents,
+}
+
 pub fn read(
     source: &FileSource,
     request: &Request,
@@ -199,24 +260,6 @@ pub fn confirm(
     read::verify_content(source, reference)
 }
 
-fn first(record: u64, reverse: bool) -> SearchPoint {
-    if reverse {
-        SearchPoint {
-            record,
-            part: u16::MAX,
-            window: None,
-            byte: u64::MAX,
-        }
-    } else {
-        SearchPoint {
-            record,
-            part: 0,
-            window: None,
-            byte: 0,
-        }
-    }
-}
-
 pub fn observed(source: &FileSource, stamp: &Metadata, high_water: u64) -> SourceObservation {
     let mut version = Sha256::new();
     version.update(source.fingerprint);
@@ -243,48 +286,6 @@ pub fn verify_observation(source: &FileSource, expected: &SourceObservation) -> 
         return Err(Error::CursorExpired);
     }
     Ok(())
-}
-
-pub(super) struct Body {
-    pub(super) field: BodyField,
-    pub(super) part: Option<u16>,
-    pub(super) tool_call: Option<InputId>,
-    pub(super) markdown: bool,
-    pub(super) bytes: u64,
-    pub(super) string_span: Option<StringSpan>,
-}
-
-impl Body {
-    pub(super) fn key(&self) -> u16 {
-        self.part.map_or(0, |index| index + 1)
-    }
-
-    pub(super) fn document(&self) -> bool {
-        self.tool_call.is_none() && self.bytes > CONTENT_BYTES
-    }
-
-    pub(super) fn source_range(&self, record: Range<u64>) -> Result<Option<StringSpan>, Error> {
-        self.string_span
-            .as_ref()
-            .map(|value| {
-                let start = record
-                    .start
-                    .checked_add(value.span.start)
-                    .ok_or(Error::CursorExpired)?;
-                let end = record
-                    .start
-                    .checked_add(value.span.end)
-                    .ok_or(Error::CursorExpired)?;
-                if start >= end || end > record.end {
-                    return Err(Error::CursorExpired);
-                }
-                Ok(StringSpan {
-                    span: start..end,
-                    string: value.string,
-                })
-            })
-            .transpose()
-    }
 }
 
 pub(super) fn bodies(source: &FileSource, record: &Record) -> Result<Vec<Body>, Error> {
@@ -320,23 +321,44 @@ pub(super) fn bodies(source: &FileSource, record: &Record) -> Result<Vec<Body>, 
         .collect()
 }
 
-pub(super) struct RecordWindow {
-    pub(super) end: u64,
-    pub(super) record: Record,
-    pub(super) position: FilePosition,
-    pub(super) staged: Option<large::StagedBody>,
-    pub(super) string: Option<json_string::JsonString>,
-    pub(super) stage_unavailable: bool,
+pub(super) fn project_body(
+    source: &FileSource,
+    record: &InputId,
+    body: &Body,
+    input: impl Read,
+    output: &mut dyn Write,
+) -> bool {
+    records::read_record(
+        source.format,
+        input,
+        RecordScope {
+            session: &source.session_id,
+            root: source.root_session.as_ref(),
+        },
+        ReadMode::Stream {
+            field: body.field.clone(),
+            out: output,
+        },
+    )
+    .is_ok_and(|current| current.is_some_and(|current| &current.id == record))
 }
 
-pub(super) struct MatchSource<'a, 'b> {
-    pub(super) source: &'a FileSource,
-    pub(super) owner: &'a SessionTarget,
-    pub(super) lines: &'a Lines<'b>,
-    pub(super) cancel: &'a AtomicBool,
-    pub(super) waits: &'a Budget,
-    pub(super) large: &'a mut LargeRecords,
-    pub(super) documents: &'a Documents,
+fn first(record: u64, reverse: bool) -> SearchPoint {
+    if reverse {
+        SearchPoint {
+            record,
+            part: u16::MAX,
+            window: None,
+            byte: u64::MAX,
+        }
+    } else {
+        SearchPoint {
+            record,
+            part: 0,
+            window: None,
+            byte: 0,
+        }
+    }
 }
 
 fn match_record(
@@ -534,26 +556,4 @@ fn scan_body(
         }
     }
     Ok(())
-}
-
-pub(super) fn project_body(
-    source: &FileSource,
-    record: &InputId,
-    body: &Body,
-    input: impl Read,
-    output: &mut dyn Write,
-) -> bool {
-    records::read_record(
-        source.format,
-        input,
-        RecordScope {
-            session: &source.session_id,
-            root: source.root_session.as_ref(),
-        },
-        ReadMode::Stream {
-            field: body.field.clone(),
-            out: output,
-        },
-    )
-    .is_ok_and(|current| current.is_some_and(|current| &current.id == record))
 }

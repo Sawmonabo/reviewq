@@ -103,78 +103,6 @@ impl Host {
     }
 }
 
-/// The stored history: its watermark and the closed merge requests that name the ticket.
-#[derive(Default)]
-struct Store(Mutex<(Option<i64>, BTreeMap<u64, i64>)>);
-
-impl ProjectHistoryStore for Store {
-    fn project_history_start(
-        &self,
-        _: ConfiguredProject,
-    ) -> BoxFuture<'_, Result<HistoryStart, Error>> {
-        let watermark = self.0.lock().expect("the store").0;
-        Box::pin(async move {
-            Ok(HistoryStart {
-                settings: Revision::ZERO,
-                watermark,
-                // Every scan here reads to the end.
-                resume: None,
-            })
-        })
-    }
-
-    fn save_project_history(
-        &self,
-        _: ConfiguredProject,
-        page: HistoryPage,
-    ) -> BoxFuture<'_, Result<(), Error>> {
-        let mut stored = self.0.lock().expect("the store");
-        let reaches = page.from.is_none() || stored.0.is_some();
-        if reaches {
-            if page
-                .from
-                .is_none_or(|from| stored.0.is_none_or(|known| known >= from))
-            {
-                stored.0 = Some(stored.0.unwrap_or(i64::MIN).max(page.watermark));
-            }
-            for row in page.rows {
-                if row.closed && row.keys.contains(&key()) {
-                    stored.1.insert(iid_number(&row.iid), row.updated_at_ms);
-                } else {
-                    stored.1.remove(&iid_number(&row.iid));
-                }
-            }
-        }
-        Box::pin(async move {
-            if reaches {
-                Ok(())
-            } else {
-                Err(Error::Conflict)
-            }
-        })
-    }
-
-    fn project_history_candidates(
-        &self,
-        _: ConfiguredProject,
-        _: Vec<TicketKey>,
-    ) -> BoxFuture<'_, Result<Option<Vec<HistoryCandidate>>, Error>> {
-        let stored = self.0.lock().expect("the store");
-        let candidates = stored.0.map(|_| {
-            stored
-                .1
-                .iter()
-                .map(|(number, updated_at_ms)| HistoryCandidate {
-                    iid: iid(*number),
-                    keys: vec![key()],
-                    updated_at_ms: *updated_at_ms,
-                })
-                .collect()
-        });
-        Box::pin(async move { Ok(candidates) })
-    }
-}
-
 impl ReviewListing for Host {
     fn ticket_reviews(
         &self,
@@ -320,6 +248,78 @@ impl ReviewListing for Host {
     }
     fn rate_pause(&self) -> std::time::Duration {
         unreachable!()
+    }
+}
+
+/// The stored history: its watermark and the closed merge requests that name the ticket.
+#[derive(Default)]
+struct Store(Mutex<(Option<i64>, BTreeMap<u64, i64>)>);
+
+impl ProjectHistoryStore for Store {
+    fn project_history_start(
+        &self,
+        _: ConfiguredProject,
+    ) -> BoxFuture<'_, Result<HistoryStart, Error>> {
+        let watermark = self.0.lock().expect("the store").0;
+        Box::pin(async move {
+            Ok(HistoryStart {
+                settings: Revision::ZERO,
+                watermark,
+                // Every scan here reads to the end.
+                resume: None,
+            })
+        })
+    }
+
+    fn save_project_history(
+        &self,
+        _: ConfiguredProject,
+        page: HistoryPage,
+    ) -> BoxFuture<'_, Result<(), Error>> {
+        let mut stored = self.0.lock().expect("the store");
+        let reaches = page.from.is_none() || stored.0.is_some();
+        if reaches {
+            if page
+                .from
+                .is_none_or(|from| stored.0.is_none_or(|known| known >= from))
+            {
+                stored.0 = Some(stored.0.unwrap_or(i64::MIN).max(page.watermark));
+            }
+            for row in page.rows {
+                if row.closed && row.keys.contains(&key()) {
+                    stored.1.insert(iid_number(&row.iid), row.updated_at_ms);
+                } else {
+                    stored.1.remove(&iid_number(&row.iid));
+                }
+            }
+        }
+        Box::pin(async move {
+            if reaches {
+                Ok(())
+            } else {
+                Err(Error::Conflict)
+            }
+        })
+    }
+
+    fn project_history_candidates(
+        &self,
+        _: ConfiguredProject,
+        _: Vec<TicketKey>,
+    ) -> BoxFuture<'_, Result<Option<Vec<HistoryCandidate>>, Error>> {
+        let stored = self.0.lock().expect("the store");
+        let candidates = stored.0.map(|_| {
+            stored
+                .1
+                .iter()
+                .map(|(number, updated_at_ms)| HistoryCandidate {
+                    iid: iid(*number),
+                    keys: vec![key()],
+                    updated_at_ms: *updated_at_ms,
+                })
+                .collect()
+        });
+        Box::pin(async move { Ok(candidates) })
     }
 }
 

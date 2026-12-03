@@ -25,6 +25,9 @@ pub(super) use claims::{authorize_dispatch, claim};
 pub(super) use outcome::{finish, finish_dropped};
 pub use send_loop::{DELIVERY_LIMIT, DispatchGuard, FollowupResume, deliver_one};
 
+/// The durable state used by the send and lookup operations, as the wire names it too.
+pub use reviewq_protocol::api::sessions::DeliveryState;
+
 mod admission;
 mod claims;
 mod outcome;
@@ -73,9 +76,6 @@ pub(super) static SCHEDULE_FROM: LazyLock<String> = LazyLock::new(|| {
         pending = listed(DeliveryState::PENDING),
     )
 });
-
-/// The durable state used by the send and lookup operations, as the wire names it too.
-pub use reviewq_protocol::api::sessions::DeliveryState;
 
 /// Exclusive position within one bounded pass over currently due intents.
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -335,6 +335,40 @@ pub(super) fn existing_dispatch(
     })
 }
 
+/// Notes, just before the send to the agent, that the claim's attempt may reach the host.
+pub(super) fn mark_sent(connection: &Connection, claim: &DeliveryClaim) -> Result<(), Error> {
+    connection.execute(
+        "UPDATE outbox SET sent_fence=?2 WHERE delivery_id=?1 AND fence=?2",
+        params![claim.delivery_id.as_str(), claim.fence.as_sqlite_integer()],
+    )?;
+    Ok(())
+}
+
+pub(in crate::sessions) fn emit_delivery(
+    tx: &mut WriteTransaction<'_>,
+    target: &SessionTarget,
+) -> Result<(), Error> {
+    crate::events::record(
+        tx,
+        &[
+            ResourceKey::Run(Some(target.run_id().clone())),
+            ResourceKey::Session(Some(target.session_key().clone())),
+            ResourceKey::History(Some(target.session_key().clone())),
+        ],
+    )?;
+    Ok(())
+}
+
+pub(super) fn purpose_label(purpose: MessagePurpose) -> &'static str {
+    match purpose {
+        MessagePurpose::User => "user",
+        MessagePurpose::ReportFeedback => "report_feedback",
+        MessagePurpose::Publication => "publication",
+        MessagePurpose::ThreadFollowup => "thread_followup",
+        MessagePurpose::Recovery => "recovery",
+    }
+}
+
 fn registered_lead(connection: &Connection, delivery: &Delivery) -> Result<LeadTarget, Error> {
     if delivery.operation == agent_questions::OPERATION {
         let session = agent_questions::binding(connection, &delivery.receipt.target)?;
@@ -355,15 +389,6 @@ fn send_authorized(connection: &Connection, delivery: &DeliveryId) -> Result<boo
         [delivery.as_str()],
         |row| row.get(0),
     )?)
-}
-
-/// Notes, just before the send to the agent, that the claim's attempt may reach the host.
-pub(super) fn mark_sent(connection: &Connection, claim: &DeliveryClaim) -> Result<(), Error> {
-    connection.execute(
-        "UPDATE outbox SET sent_fence=?2 WHERE delivery_id=?1 AND fence=?2",
-        params![claim.delivery_id.as_str(), claim.fence.as_sqlite_integer()],
-    )?;
-    Ok(())
 }
 
 fn matching_claim(connection: &Connection, claim: &DeliveryClaim) -> Result<Delivery, Error> {
@@ -517,29 +542,4 @@ fn dispatch_work(
             None
         },
     })
-}
-
-pub(in crate::sessions) fn emit_delivery(
-    tx: &mut WriteTransaction<'_>,
-    target: &SessionTarget,
-) -> Result<(), Error> {
-    crate::events::record(
-        tx,
-        &[
-            ResourceKey::Run(Some(target.run_id().clone())),
-            ResourceKey::Session(Some(target.session_key().clone())),
-            ResourceKey::History(Some(target.session_key().clone())),
-        ],
-    )?;
-    Ok(())
-}
-
-pub(super) fn purpose_label(purpose: MessagePurpose) -> &'static str {
-    match purpose {
-        MessagePurpose::User => "user",
-        MessagePurpose::ReportFeedback => "report_feedback",
-        MessagePurpose::Publication => "publication",
-        MessagePurpose::ThreadFollowup => "thread_followup",
-        MessagePurpose::Recovery => "recovery",
-    }
 }

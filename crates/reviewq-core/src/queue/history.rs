@@ -25,6 +25,9 @@ use crate::rows::{parse, parsed, text};
 use crate::settings;
 use crate::{Core, Error};
 
+#[cfg(test)]
+mod tests;
+
 /// As many pages as one read of what changed takes. Each page of a saved scan is saved as it
 /// is read, so a project with more changes than this is brought up to date by the scans after.
 pub(super) const HISTORY_PAGES: u32 = 2_000;
@@ -706,6 +709,3 @@ fn check(db: &Connection, settings: Revision, project: &ConfiguredProject) -> Re
     }
     Ok(())
 }
-
-#[cfg(test)]
-mod tests;

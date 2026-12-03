@@ -16,6 +16,15 @@ use crate::transcripts::page::{
 use crate::transcripts::result::FinalResponse;
 use crate::transcripts::source::{FilePosition, Position};
 
+pub struct ContentSource {
+    pub end: u64,
+    pub bytes: u64,
+    pub field: records::BodyField,
+}
+
+/// A document's row end, its body length and where each of its strings lies.
+pub type DocumentSource = (u64, u64, Vec<(u64, records::StringSpan)>);
+
 pub fn page(
     source: &FileSource,
     position: Position,
@@ -246,35 +255,6 @@ pub fn parts(
     })
 }
 
-fn visible_parts(
-    parts: Vec<records::Part>,
-    generation: &str,
-    id: &InputId,
-    position: &FilePosition,
-) -> Result<Vec<VisiblePart>, Error> {
-    parts
-        .into_iter()
-        .map(|part| {
-            let text = readable_prefix(&part.body.picked)?.to_owned();
-            let content = (part.body.bytes > text.len() as u64).then(|| {
-                ContentReference::File(FileContentRef {
-                    generation: generation.to_owned(),
-                    entry: id.clone(),
-                    part: Some(part.index),
-                    position: position.clone(),
-                })
-            });
-            Ok(VisiblePart {
-                index: part.index,
-                kind: part.kind,
-                text_bytes: part.body.bytes,
-                text,
-                content,
-            })
-        })
-        .collect()
-}
-
 pub fn verify_content(source: &FileSource, reference: &FileContentRef) -> Result<(), Error> {
     if generation(source)? != reference.generation {
         return Err(Error::CursorExpired);
@@ -284,12 +264,6 @@ pub fn verify_content(source: &FileSource, reference: &FileContentRef) -> Result
         &reference.position,
         source.file.metadata().map_err(io_error)?.len(),
     )
-}
-
-pub struct ContentSource {
-    pub end: u64,
-    pub bytes: u64,
-    pub field: records::BodyField,
 }
 
 pub fn content_source(
@@ -347,9 +321,6 @@ pub fn content_source(
     };
     Ok(ContentSource { end, bytes, field })
 }
-
-/// A document's row end, its body length and where each of its strings lies.
-pub type DocumentSource = (u64, u64, Vec<(u64, records::StringSpan)>);
 
 pub fn document_source(
     source: &FileSource,
@@ -428,4 +399,33 @@ pub fn part_field(
         ));
     }
     source.format.body_field(record, part)
+}
+
+fn visible_parts(
+    parts: Vec<records::Part>,
+    generation: &str,
+    id: &InputId,
+    position: &FilePosition,
+) -> Result<Vec<VisiblePart>, Error> {
+    parts
+        .into_iter()
+        .map(|part| {
+            let text = readable_prefix(&part.body.picked)?.to_owned();
+            let content = (part.body.bytes > text.len() as u64).then(|| {
+                ContentReference::File(FileContentRef {
+                    generation: generation.to_owned(),
+                    entry: id.clone(),
+                    part: Some(part.index),
+                    position: position.clone(),
+                })
+            });
+            Ok(VisiblePart {
+                index: part.index,
+                kind: part.kind,
+                text_bytes: part.body.bytes,
+                text,
+                content,
+            })
+        })
+        .collect()
 }

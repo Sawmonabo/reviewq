@@ -28,6 +28,9 @@ use crate::providers::agents::identity::LeadTarget;
 use crate::rows::{parse, parsed_optional, text};
 use crate::sessions::{DeliveryOutcome, DeliveryReceipt, DeliveryState, Sessions, authorize_run};
 
+/// Why a message was recorded, as the wire names it too.
+pub use reviewq_protocol::api::sessions::RecordedPurpose;
+
 const MAX_MESSAGE_CHARACTERS: usize = 12_000;
 const MAX_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
 pub const MAX_MESSAGE_HISTORY_PAGE: u16 = 20;
@@ -40,15 +43,6 @@ pub struct SubmitMessage {
     pub text: MessageBody,
     pub purpose: MessagePurpose,
     pub report_ref: Option<ReportRef>,
-}
-
-/// A retry may omit the session when its first submission selected a sole lead.
-pub struct MessageReplay {
-    pub review: ReviewId,
-    pub session: Option<SessionKey>,
-    pub submission: SubmissionId,
-    pub text: MessageBody,
-    pub report: Option<ReportRef>,
 }
 
 impl SubmitMessage {
@@ -70,6 +64,15 @@ impl SubmitMessage {
             report_ref,
         }
     }
+}
+
+/// A retry may omit the session when its first submission selected a sole lead.
+pub struct MessageReplay {
+    pub review: ReviewId,
+    pub session: Option<SessionKey>,
+    pub submission: SubmissionId,
+    pub text: MessageBody,
+    pub report: Option<ReportRef>,
 }
 
 /// The original, bounded user message. Whitespace is preserved byte-for-byte.
@@ -159,9 +162,6 @@ pub struct MessagePosition {
     pub created_at_ms: i64,
     pub row_id: i64,
 }
-
-/// Why a message was recorded, as the wire names it too.
-pub use reviewq_protocol::api::sessions::RecordedPurpose;
 
 pub struct MessageAttachment {
     pub receipt_id: Option<ReceiptId>,

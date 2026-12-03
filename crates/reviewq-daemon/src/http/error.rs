@@ -71,23 +71,6 @@ impl IntoResponse for ApiError {
     }
 }
 
-fn field_errors(error: Error, errors: &[FieldError]) -> Response {
-    let (status, failure) = failure(error);
-    let body = serde_json::json!({
-        "cursor": failure.cursor,
-        "error": failure.error,
-        "fieldErrors": errors,
-    });
-    (status, Json(body)).into_response()
-}
-
-/// The common `409` conflict reply, carrying `message` in place of the generic text.
-fn refused(message: String) -> (StatusCode, Failure) {
-    let (status, mut failure) = failure(Error::Conflict);
-    failure.error.message = message;
-    (status, failure)
-}
-
 pub(super) fn failure(error: Error) -> (StatusCode, Failure) {
     let body = ErrorBody::from(&error);
     let candidates = match error {
@@ -110,6 +93,23 @@ pub(super) fn retry_after(error: &Error) -> Option<HeaderValue> {
     let wait = error.retry_after()?;
     let seconds = wait.as_secs() + u64::from(wait.subsec_nanos() > 0);
     Some(HeaderValue::from(seconds.max(1)))
+}
+
+fn field_errors(error: Error, errors: &[FieldError]) -> Response {
+    let (status, failure) = failure(error);
+    let body = serde_json::json!({
+        "cursor": failure.cursor,
+        "error": failure.error,
+        "fieldErrors": errors,
+    });
+    (status, Json(body)).into_response()
+}
+
+/// The common `409` conflict reply, carrying `message` in place of the generic text.
+fn refused(message: String) -> (StatusCode, Failure) {
+    let (status, mut failure) = failure(Error::Conflict);
+    failure.error.message = message;
+    (status, failure)
 }
 
 /// The reply status of each code: every code has one.

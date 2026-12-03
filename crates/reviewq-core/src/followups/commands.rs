@@ -311,6 +311,48 @@ pub fn project_receipt(saved: MonitorReceipt) -> Result<dto::MonitorReceipt, Err
     })
 }
 
+pub(super) fn monitor_digest(input: &MonitorRequest) -> [u8; 32] {
+    if let Some(original) = &input.original {
+        return original.digest;
+    }
+    let mut digest = Sha256::new();
+    update_framed(&mut digest, input.review.as_str().as_bytes());
+    let generation = input.expected_generation.map(Revision::get);
+    digest.update(generation.unwrap_or_default().to_be_bytes());
+    // A zero value alone represents first enrollment. Distinguish an explicitly
+    // supplied zero while keeping fingerprints for existing valid generations.
+    if generation == Some(0) {
+        digest.update(b"explicit-generation-zero");
+    }
+    match &input.command {
+        MonitorCommand::Configure {
+            run,
+            state,
+            selections,
+        } => {
+            update_framed(&mut digest, b"configure");
+            update_framed(&mut digest, run.as_str().as_bytes());
+            update_framed(&mut digest, state.to_string().as_bytes());
+            digest.update((selections.len() as u64).to_be_bytes());
+            for selection in selections {
+                update_framed(&mut digest, selection.discussion_id.as_bytes());
+                digest.update((selection.original_note_ids.len() as u64).to_be_bytes());
+                for id in &selection.original_note_ids {
+                    id.hash_input(|bytes| digest.update(bytes));
+                }
+                digest.update((selection.finding_ids.len() as u64).to_be_bytes());
+                for finding in &selection.finding_ids {
+                    update_framed(&mut digest, finding.as_bytes());
+                }
+            }
+        }
+        MonitorCommand::Pause => update_framed(&mut digest, b"pause"),
+        MonitorCommand::Resume => update_framed(&mut digest, b"resume"),
+        MonitorCommand::ReviewNow => update_framed(&mut digest, b"review_now"),
+    }
+    digest.finalize().into()
+}
+
 /// A browser command against the generation the user saw, with no original request.
 fn resolved(
     review: ReviewId,
@@ -390,48 +432,6 @@ fn replay(
         state: parse(text(row, 2)?)?,
         batch_id: row.get(3)?,
     }))
-}
-
-pub(super) fn monitor_digest(input: &MonitorRequest) -> [u8; 32] {
-    if let Some(original) = &input.original {
-        return original.digest;
-    }
-    let mut digest = Sha256::new();
-    update_framed(&mut digest, input.review.as_str().as_bytes());
-    let generation = input.expected_generation.map(Revision::get);
-    digest.update(generation.unwrap_or_default().to_be_bytes());
-    // A zero value alone represents first enrollment. Distinguish an explicitly
-    // supplied zero while keeping fingerprints for existing valid generations.
-    if generation == Some(0) {
-        digest.update(b"explicit-generation-zero");
-    }
-    match &input.command {
-        MonitorCommand::Configure {
-            run,
-            state,
-            selections,
-        } => {
-            update_framed(&mut digest, b"configure");
-            update_framed(&mut digest, run.as_str().as_bytes());
-            update_framed(&mut digest, state.to_string().as_bytes());
-            digest.update((selections.len() as u64).to_be_bytes());
-            for selection in selections {
-                update_framed(&mut digest, selection.discussion_id.as_bytes());
-                digest.update((selection.original_note_ids.len() as u64).to_be_bytes());
-                for id in &selection.original_note_ids {
-                    id.hash_input(|bytes| digest.update(bytes));
-                }
-                digest.update((selection.finding_ids.len() as u64).to_be_bytes());
-                for finding in &selection.finding_ids {
-                    update_framed(&mut digest, finding.as_bytes());
-                }
-            }
-        }
-        MonitorCommand::Pause => update_framed(&mut digest, b"pause"),
-        MonitorCommand::Resume => update_framed(&mut digest, b"resume"),
-        MonitorCommand::ReviewNow => update_framed(&mut digest, b"review_now"),
-    }
-    digest.finalize().into()
 }
 
 fn current(db: &Connection, review: &ReviewId) -> Result<Option<CurrentMonitor>, Error> {

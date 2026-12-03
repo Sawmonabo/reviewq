@@ -24,6 +24,9 @@ use super::{Author, RecordWrite, Reports, WriteRefusal};
 use crate::Error;
 use crate::providers::agents::provider::{CallerLookup, ToolCaller};
 
+/// Active findings one run may hold. The store refuses a write that would exceed it.
+pub const MAX_ACTIVE_FINDINGS: u32 = 200;
+
 labelled!(
     /// Whether a saved finding is in the run's active set, as its draft row stores it.
     DraftFindingState {
@@ -31,9 +34,6 @@ labelled!(
         Retired => "retired",
     }
 );
-
-/// Active findings one run may hold. The store refuses a write that would exceed it.
-pub const MAX_ACTIVE_FINDINGS: u32 = 200;
 
 /// Every field of a finding at one revision.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -53,6 +53,26 @@ pub struct FindingFields {
     /// only with a proposed comment and links the finding to no discussion.
     pub reply_to_note: Option<String>,
     pub details: Option<String>,
+}
+
+impl FindingFields {
+    /// The UTF-8 bytes of the authored text: title, category, location paths, issue,
+    /// consequence, evidence, proposed comment, reply target and details.
+    pub fn text_bytes(&self) -> usize {
+        self.title.len()
+            + self.category.as_ref().map_or(0, String::len)
+            + self
+                .locations
+                .iter()
+                .map(|location| location.path.len())
+                .sum::<usize>()
+            + self.issue.len()
+            + self.consequence.len()
+            + self.evidence.text.len()
+            + self.proposed_comment.as_ref().map_or(0, String::len)
+            + self.reply_to_note.as_ref().map_or(0, String::len)
+            + self.details.as_ref().map_or(0, String::len)
+    }
 }
 
 /// The fields a change gives. Each field is `None` when the input left it out, which keeps
@@ -94,26 +114,6 @@ enum FindingInput {
     },
 }
 
-impl FindingFields {
-    /// The UTF-8 bytes of the authored text: title, category, location paths, issue,
-    /// consequence, evidence, proposed comment, reply target and details.
-    pub fn text_bytes(&self) -> usize {
-        self.title.len()
-            + self.category.as_ref().map_or(0, String::len)
-            + self
-                .locations
-                .iter()
-                .map(|location| location.path.len())
-                .sum::<usize>()
-            + self.issue.len()
-            + self.consequence.len()
-            + self.evidence.text.len()
-            + self.proposed_comment.as_ref().map_or(0, String::len)
-            + self.reply_to_note.as_ref().map_or(0, String::len)
-            + self.details.as_ref().map_or(0, String::len)
-    }
-}
-
 /// What became of a finding, as `set_finding_outcome` recorded it. A retiring conclusion
 /// (`retires_finding`) removes the finding from the active set.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -138,6 +138,15 @@ pub struct FindingRecord {
     pub outcome: Option<FindingOutcome>,
 }
 
+impl FindingRecord {
+    /// Whether the finding is in the active set: no outcome, or one that keeps it.
+    pub fn is_active(&self) -> bool {
+        self.outcome
+            .as_ref()
+            .is_none_or(|outcome| !retires_finding(outcome.conclusion))
+    }
+}
+
 impl DraftFindingState {
     /// The stored state of `record`: active unless its outcome retires it.
     pub(crate) fn of(record: &FindingRecord) -> Self {
@@ -146,15 +155,6 @@ impl DraftFindingState {
         } else {
             Self::Retired
         }
-    }
-}
-
-impl FindingRecord {
-    /// Whether the finding is in the active set: no outcome, or one that keeps it.
-    pub fn is_active(&self) -> bool {
-        self.outcome
-            .as_ref()
-            .is_none_or(|outcome| !retires_finding(outcome.conclusion))
     }
 }
 
@@ -260,57 +260,6 @@ pub async fn set_finding_outcome(
             .await?
             .receipt,
     )
-}
-
-/// `save_finding`'s input: a new finding without `id`, otherwise a patch of the fields given.
-/// An empty `proposedComment`, `replyToNote` or `details` removes the field and
-/// `locations: []` clears the locations; a new finding stores no empty text.
-fn finding_input(input: SaveFinding) -> Result<FindingInput, Error> {
-    let Some(id) = input.id else {
-        return Ok(FindingInput::New(FindingFields {
-            title: given(input.title)?,
-            severity: given(input.severity)?,
-            blocking: given(input.blocking)?,
-            kind: given(input.kind)?,
-            category: input.category,
-            locations: input.locations.unwrap_or_default(),
-            issue: given(input.issue)?,
-            consequence: given(input.consequence)?,
-            evidence: given(input.evidence)?,
-            proposed_comment: input.proposed_comment.and_then(written),
-            reply_to_note: input.reply_to_note.map(reply_target).transpose()?.flatten(),
-            details: input.details.and_then(written),
-        }));
-    };
-    Ok(FindingInput::Change {
-        id,
-        expected_revision: input_revision(given(input.expected_revision)?)?,
-        patch: FindingPatch {
-            title: input.title,
-            severity: input.severity,
-            blocking: input.blocking,
-            kind: input.kind,
-            category: input.category,
-            locations: input.locations,
-            issue: input.issue,
-            consequence: input.consequence,
-            evidence: input.evidence,
-            proposed_comment: input.proposed_comment.map(written),
-            reply_to_note: input.reply_to_note.map(reply_target).transpose()?,
-            details: input.details.map(written),
-        },
-    })
-}
-
-/// `replyToNote`: `None` for the empty string that removes it, otherwise the note ID's
-/// digits, which the schema already checked.
-fn reply_target(text: String) -> Result<Option<String>, Error> {
-    match written(text) {
-        None => Ok(None),
-        Some(text) => NoteId::new(&text)
-            .map(|note| Some(note.as_str().to_owned()))
-            .map_err(|_| Error::InvalidRequest),
-    }
 }
 
 pub(crate) fn create(
@@ -515,6 +464,83 @@ pub(crate) fn record_finding(
     Ok(())
 }
 
+/// The error of one authored field at `path`, if it breaks a rule. Empty text is a removal
+/// and is not checked.
+pub(super) fn field_error(path: &str, field: MarkdownField, text: &str) -> Option<FieldError> {
+    if text.is_empty() {
+        return None;
+    }
+    check_field(field, text)
+        .err()
+        .map(|problem| problem_error(path, problem))
+}
+
+/// A Markdown problem as the field error at `path`. The problem's message names its line.
+fn problem_error(path: &str, problem: FieldProblem) -> FieldError {
+    FieldError::new(path, problem.to_string())
+}
+
+/// Whether `conclusion` takes the finding off the active set: fixed, withdrawn or superseded.
+pub(crate) fn retires_finding(conclusion: FindingConclusion) -> bool {
+    matches!(
+        conclusion,
+        FindingConclusion::Fixed
+            | FindingConclusion::ClarifiedWithdrawn
+            | FindingConclusion::Superseded
+    )
+}
+
+/// `save_finding`'s input: a new finding without `id`, otherwise a patch of the fields given.
+/// An empty `proposedComment`, `replyToNote` or `details` removes the field and
+/// `locations: []` clears the locations; a new finding stores no empty text.
+fn finding_input(input: SaveFinding) -> Result<FindingInput, Error> {
+    let Some(id) = input.id else {
+        return Ok(FindingInput::New(FindingFields {
+            title: given(input.title)?,
+            severity: given(input.severity)?,
+            blocking: given(input.blocking)?,
+            kind: given(input.kind)?,
+            category: input.category,
+            locations: input.locations.unwrap_or_default(),
+            issue: given(input.issue)?,
+            consequence: given(input.consequence)?,
+            evidence: given(input.evidence)?,
+            proposed_comment: input.proposed_comment.and_then(written),
+            reply_to_note: input.reply_to_note.map(reply_target).transpose()?.flatten(),
+            details: input.details.and_then(written),
+        }));
+    };
+    Ok(FindingInput::Change {
+        id,
+        expected_revision: input_revision(given(input.expected_revision)?)?,
+        patch: FindingPatch {
+            title: input.title,
+            severity: input.severity,
+            blocking: input.blocking,
+            kind: input.kind,
+            category: input.category,
+            locations: input.locations,
+            issue: input.issue,
+            consequence: input.consequence,
+            evidence: input.evidence,
+            proposed_comment: input.proposed_comment.map(written),
+            reply_to_note: input.reply_to_note.map(reply_target).transpose()?,
+            details: input.details.map(written),
+        },
+    })
+}
+
+/// `replyToNote`: `None` for the empty string that removes it, otherwise the note ID's
+/// digits, which the schema already checked.
+fn reply_target(text: String) -> Result<Option<String>, Error> {
+    match written(text) {
+        None => Ok(None),
+        Some(text) => NoteId::new(&text)
+            .map(|note| Some(note.as_str().to_owned()))
+            .map_err(|_| Error::InvalidRequest),
+    }
+}
+
 /// The Markdown errors of a new finding's fields.
 fn new_finding_errors(fields: &FindingFields) -> Vec<FieldError> {
     [
@@ -569,22 +595,6 @@ fn patch_errors(patch: &FindingPatch) -> Vec<FieldError> {
     .into_iter()
     .filter_map(|(path, field, text)| field_error(path, field, text?))
     .collect()
-}
-
-/// The error of one authored field at `path`, if it breaks a rule. Empty text is a removal
-/// and is not checked.
-pub(super) fn field_error(path: &str, field: MarkdownField, text: &str) -> Option<FieldError> {
-    if text.is_empty() {
-        return None;
-    }
-    check_field(field, text)
-        .err()
-        .map(|problem| problem_error(path, problem))
-}
-
-/// A Markdown problem as the field error at `path`. The problem's message names its line.
-fn problem_error(path: &str, problem: FieldProblem) -> FieldError {
-    FieldError::new(path, problem.to_string())
 }
 
 /// The finding at its current revision and whether it is active.
@@ -720,14 +730,4 @@ fn apply(fields: &mut FindingFields, patch: FindingPatch) {
     if let Some(value) = details {
         fields.details = value;
     }
-}
-
-/// Whether `conclusion` takes the finding off the active set: fixed, withdrawn or superseded.
-pub(crate) fn retires_finding(conclusion: FindingConclusion) -> bool {
-    matches!(
-        conclusion,
-        FindingConclusion::Fixed
-            | FindingConclusion::ClarifiedWithdrawn
-            | FindingConclusion::Superseded
-    )
 }

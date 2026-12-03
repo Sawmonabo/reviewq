@@ -441,6 +441,29 @@ impl Codex {
     }
 }
 
+#[derive(Deserialize)]
+struct ItemResponse {
+    data: Vec<ItemEntry>,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(in crate::providers::codex) struct ItemEntry {
+    turn_id: String,
+    pub(in crate::providers::codex) item: Item,
+    #[serde(default)]
+    pub(in crate::providers::codex) output_deferred: bool,
+    pub(in crate::providers::codex) started_at_ms: Option<i64>,
+    pub(in crate::providers::codex) completed_at_ms: Option<i64>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(in crate::providers::codex) struct ItemPage {
+    pub(in crate::providers::codex) data: Vec<ItemEntry>,
+    pub(in crate::providers::codex) next_cursor: Option<String>,
+    pub(in crate::providers::codex) backwards_cursor: Option<String>,
+}
+
 pub(in crate::providers::codex) fn preview(
     mut entry: VisibleItem,
     generation: &str,
@@ -475,27 +498,4 @@ pub(in crate::providers::codex) fn preview(
 
 pub(in crate::providers::codex) fn digest(value: &str) -> ReportHash {
     ReportHash::from_sha256(Sha256::digest(value.as_bytes()).into())
-}
-
-#[derive(Deserialize)]
-struct ItemResponse {
-    data: Vec<ItemEntry>,
-}
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(in crate::providers::codex) struct ItemEntry {
-    turn_id: String,
-    pub(in crate::providers::codex) item: Item,
-    #[serde(default)]
-    pub(in crate::providers::codex) output_deferred: bool,
-    pub(in crate::providers::codex) started_at_ms: Option<i64>,
-    pub(in crate::providers::codex) completed_at_ms: Option<i64>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(in crate::providers::codex) struct ItemPage {
-    pub(in crate::providers::codex) data: Vec<ItemEntry>,
-    pub(in crate::providers::codex) next_cursor: Option<String>,
-    pub(in crate::providers::codex) backwards_cursor: Option<String>,
 }

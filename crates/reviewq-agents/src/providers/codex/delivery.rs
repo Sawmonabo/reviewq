@@ -30,53 +30,6 @@ struct Prepared {
     question_source: Option<PathBuf>,
 }
 
-/// One delivery attempt's time rules, apart from the work they bound. `prepare` runs until
-/// `submit_by`, and a cut there leaves the attempt `NotSubmitted`, to be tried again. `submit`
-/// must write its request by `submit_by`, which it is given, and says how the attempt ended or
-/// that the readback must decide. The readback runs until `deadline`, and a cut there leaves
-/// the attempt `Uncertain`, since the submit may have been written.
-async fn within_budget<T>(
-    submit_by: Instant,
-    deadline: Instant,
-    prepare: impl Future<Output = Result<T, DeliveryObservation>>,
-    submit: impl AsyncFnOnce(T, Instant) -> Option<DeliveryObservation>,
-    readback: impl Future<Output = DeliveryObservation>,
-) -> DeliveryObservation {
-    let prepared = match timeout_at(submit_by, prepare).await {
-        Ok(Ok(prepared)) => prepared,
-        Ok(Err(observation)) => return observation,
-        Err(_) => return DeliveryObservation::NotSubmitted,
-    };
-    match submit(prepared, submit_by).await {
-        Some(observation) => observation,
-        None => timeout_at(deadline, readback)
-            .await
-            .unwrap_or(DeliveryObservation::Uncertain),
-    }
-}
-
-/// How a submit ended, or `None` when only the readback can tell: whenever the request may
-/// have been written and the caller waits for its input.
-fn submitted(
-    result: Result<(), CallError>,
-    automatic: bool,
-    answers_question: bool,
-) -> Option<DeliveryObservation> {
-    Some(match result {
-        Err(CallError::BeforeSend(_)) => DeliveryObservation::NotSubmitted,
-        Err(CallError::Denied(Error::Busy | Error::Unavailable)) => {
-            DeliveryObservation::NotSubmitted
-        }
-        Err(CallError::Denied(Error::PreconditionFailed)) if answers_question => {
-            DeliveryObservation::QuestionAlreadyAnswered
-        }
-        Err(CallError::Denied(_)) => DeliveryObservation::Rejected,
-        Ok(()) if !automatic && !answers_question => DeliveryObservation::Acknowledged,
-        // The remaining replies and errors still need the original exact readback.
-        _ => return None,
-    })
-}
-
 impl Codex {
     /// Delivers one message within the attempt's `DispatchGuard::deadline`, as `within_budget`
     /// sets out: nothing before the submit gives the conversation input, so that work ends at
@@ -429,6 +382,53 @@ pub(super) async fn proved_new_turn(
         .await,
         Ok(Some(true))
     )
+}
+
+/// One delivery attempt's time rules, apart from the work they bound. `prepare` runs until
+/// `submit_by`, and a cut there leaves the attempt `NotSubmitted`, to be tried again. `submit`
+/// must write its request by `submit_by`, which it is given, and says how the attempt ended or
+/// that the readback must decide. The readback runs until `deadline`, and a cut there leaves
+/// the attempt `Uncertain`, since the submit may have been written.
+async fn within_budget<T>(
+    submit_by: Instant,
+    deadline: Instant,
+    prepare: impl Future<Output = Result<T, DeliveryObservation>>,
+    submit: impl AsyncFnOnce(T, Instant) -> Option<DeliveryObservation>,
+    readback: impl Future<Output = DeliveryObservation>,
+) -> DeliveryObservation {
+    let prepared = match timeout_at(submit_by, prepare).await {
+        Ok(Ok(prepared)) => prepared,
+        Ok(Err(observation)) => return observation,
+        Err(_) => return DeliveryObservation::NotSubmitted,
+    };
+    match submit(prepared, submit_by).await {
+        Some(observation) => observation,
+        None => timeout_at(deadline, readback)
+            .await
+            .unwrap_or(DeliveryObservation::Uncertain),
+    }
+}
+
+/// How a submit ended, or `None` when only the readback can tell: whenever the request may
+/// have been written and the caller waits for its input.
+fn submitted(
+    result: Result<(), CallError>,
+    automatic: bool,
+    answers_question: bool,
+) -> Option<DeliveryObservation> {
+    Some(match result {
+        Err(CallError::BeforeSend(_)) => DeliveryObservation::NotSubmitted,
+        Err(CallError::Denied(Error::Busy | Error::Unavailable)) => {
+            DeliveryObservation::NotSubmitted
+        }
+        Err(CallError::Denied(Error::PreconditionFailed)) if answers_question => {
+            DeliveryObservation::QuestionAlreadyAnswered
+        }
+        Err(CallError::Denied(_)) => DeliveryObservation::Rejected,
+        Ok(()) if !automatic && !answers_question => DeliveryObservation::Acknowledged,
+        // The remaining replies and errors still need the original exact readback.
+        _ => return None,
+    })
 }
 
 fn turn_marker(delivery: &DeliveryId) -> String {

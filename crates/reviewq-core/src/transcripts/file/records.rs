@@ -205,6 +205,33 @@ pub fn read_record(
     record
 }
 
+pub fn contents<R: Read>(
+    reader: &mut JsonStreamReader<R>,
+    window: Window,
+    item: &mut Message,
+    output: &mut BodySink<'_>,
+) -> Result<(), Error> {
+    match reader.peek().map_err(invalid)? {
+        ValueType::String => {
+            item.text = capture(reader, window, 0, output.for_field(BodyField::Text))?;
+            Ok(())
+        }
+        ValueType::Array => {
+            reader.begin_array().map_err(invalid)?;
+            let mut index = 0_u16;
+            while reader.has_next().map_err(invalid)? {
+                if index >= MAX_CONTENT_BLOCKS {
+                    return Err(Error::PayloadTooLarge);
+                }
+                block(reader, window, index, item, output)?;
+                index = index.saturating_add(1);
+            }
+            reader.end_array().map_err(invalid)
+        }
+        _ => reader.skip_value().map_err(invalid),
+    }
+}
+
 fn read_into(
     format: &dyn TranscriptFormat,
     input: impl Read,
@@ -272,33 +299,6 @@ fn read_into(
         question_opening: item.question_opening,
         agent_wait: item.agent_wait,
     }))
-}
-
-pub fn contents<R: Read>(
-    reader: &mut JsonStreamReader<R>,
-    window: Window,
-    item: &mut Message,
-    output: &mut BodySink<'_>,
-) -> Result<(), Error> {
-    match reader.peek().map_err(invalid)? {
-        ValueType::String => {
-            item.text = capture(reader, window, 0, output.for_field(BodyField::Text))?;
-            Ok(())
-        }
-        ValueType::Array => {
-            reader.begin_array().map_err(invalid)?;
-            let mut index = 0_u16;
-            while reader.has_next().map_err(invalid)? {
-                if index >= MAX_CONTENT_BLOCKS {
-                    return Err(Error::PayloadTooLarge);
-                }
-                block(reader, window, index, item, output)?;
-                index = index.saturating_add(1);
-            }
-            reader.end_array().map_err(invalid)
-        }
-        _ => reader.skip_value().map_err(invalid),
-    }
 }
 
 fn block<R: Read>(

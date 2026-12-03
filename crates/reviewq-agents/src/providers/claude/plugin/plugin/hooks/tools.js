@@ -57,26 +57,6 @@ export function callManage($, event) {
   return callTool($, "manage", manageTools, undefined, event, {});
 }
 
-// One bridge spawn per call. The bridge makes the signed status request that proves the
-// service, then posts the call; no heartbeat or transcript work. `state` is the session's state,
-// absent before it is known; `context` adds the fields only this action reads.
-async function callTool($, action, tools, state, event, context) {
-  const tool = tools.find(item => toolId(item.name) === event.tool);
-  if (!tool) return refusal("ReviewQ does not serve this tool.");
-  if (isUnparsed(event)) return unparsedRefusal();
-  const call = { tool: tool.name, callId: event.tool_use_id, input: toolInput(event), ...context };
-  return toolResult(await invoke($, action, state ?? { id: await $.session.id() }, call, tool.waitMs));
-}
-
-// The event spreads the tool's arguments beside the host's fields. Drop only the host's and put
-// back the arguments it shadowed, so the service's validator refuses a misspelled field by the
-// model's own name instead of the plugin losing it silently.
-function toolInput(event) {
-  const input = Object.fromEntries(Object.entries(event).filter(([key]) => !HOST_FIELDS.has(key)));
-  const shadowed = event[SHADOWED];
-  return shadowed && typeof shadowed === "object" ? { ...input, ...shadowed } : input;
-}
-
 // A call whose arguments Claude Code could not parse reaches no service: the service would
 // refuse its stand-in field as unknown, which tells the model nothing about what went wrong.
 export function isUnparsed(event) {
@@ -98,4 +78,24 @@ export function toolResult(result) {
 // as the call's error result; an `isError` beside a hook's own `result` is ignored.
 export function refusal(text) {
   return { deny: text };
+}
+
+// One bridge spawn per call. The bridge makes the signed status request that proves the
+// service, then posts the call; no heartbeat or transcript work. `state` is the session's state,
+// absent before it is known; `context` adds the fields only this action reads.
+async function callTool($, action, tools, state, event, context) {
+  const tool = tools.find(item => toolId(item.name) === event.tool);
+  if (!tool) return refusal("ReviewQ does not serve this tool.");
+  if (isUnparsed(event)) return unparsedRefusal();
+  const call = { tool: tool.name, callId: event.tool_use_id, input: toolInput(event), ...context };
+  return toolResult(await invoke($, action, state ?? { id: await $.session.id() }, call, tool.waitMs));
+}
+
+// The event spreads the tool's arguments beside the host's fields. Drop only the host's and put
+// back the arguments it shadowed, so the service's validator refuses a misspelled field by the
+// model's own name instead of the plugin losing it silently.
+function toolInput(event) {
+  const input = Object.fromEntries(Object.entries(event).filter(([key]) => !HOST_FIELDS.has(key)));
+  const shadowed = event[SHADOWED];
+  return shadowed && typeof shadowed === "object" ? { ...input, ...shadowed } : input;
 }

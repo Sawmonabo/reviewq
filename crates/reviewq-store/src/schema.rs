@@ -19,9 +19,6 @@ pub(crate) const RECORD: &str = "CREATE TABLE schema_steps (
 /// before every other owner's steps.
 const STORE: Schema = Schema::new("store", &[include_str!("schema.sql")]);
 
-/// SQL functions an owner's views and queries call, registered on the writer and the reader.
-pub type SqlFunctions = Arc<dyn Fn(&Connection) -> rusqlite::Result<()> + Send + Sync>;
-
 /// One owner's tables: an ordered list of SQL steps. A step that has shipped is never edited;
 /// a later change to a table is a new step at the end of its owner's list.
 #[derive(Clone)]
@@ -47,6 +44,9 @@ impl Schema {
         }
     }
 }
+
+/// SQL functions an owner's views and queries call, registered on the writer and the reader.
+pub type SqlFunctions = Arc<dyn Fn(&Connection) -> rusqlite::Result<()> + Send + Sync>;
 
 /// Creates `schema_steps`, then runs the store's own step and every owner's steps in order on
 /// `connection`, recording each, in one transaction.

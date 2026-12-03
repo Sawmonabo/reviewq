@@ -41,6 +41,39 @@ pub(super) struct Thread {
     created_at: Option<i64>,
 }
 
+impl Thread {
+    pub(super) fn is_lead(&self) -> bool {
+        self.parent_thread_id.is_none()
+            && self
+                .source
+                .as_ref()
+                .and_then(|source| source.get("subAgent"))
+                .is_none()
+    }
+
+    pub(super) fn metadata(&self) -> SessionMetadata {
+        use reviewq_core::providers::safe_label;
+        SessionMetadata {
+            name: [&self.name, &self.agent_nickname, &self.agent_role]
+                .into_iter()
+                .find_map(|value| safe_label(value.as_deref()?, 512).ok()),
+            status: Some(self.status.label().to_owned()),
+            started_at_ms: self
+                .created_at
+                .filter(|time| *time > 0)
+                .and_then(|time| time.checked_mul(1000)),
+            model: self
+                .model
+                .as_deref()
+                .and_then(|value| safe_label(value, 256).ok()),
+            effort: self
+                .reasoning_effort
+                .as_deref()
+                .and_then(|value| safe_label(value, 64).ok()),
+        }
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(
     tag = "type",
@@ -52,6 +85,41 @@ pub(super) enum ThreadState {
     NotLoaded,
     SystemError,
     Active { active_flags: Vec<String> },
+}
+
+impl ThreadState {
+    fn label(&self) -> &'static str {
+        match self {
+            Self::Idle => "idle",
+            Self::NotLoaded => "not_loaded",
+            Self::SystemError => "system_error",
+            Self::Active { active_flags } if active_flags.is_empty() => "running",
+            Self::Active { .. } => "waiting",
+        }
+    }
+
+    pub(super) fn activity(&self) -> Option<SessionActivity> {
+        let (phase, has_questions) = match self {
+            Self::Idle => (SessionState::Idle, false),
+            Self::SystemError => (SessionState::Failed, false),
+            Self::NotLoaded => return None,
+            Self::Active { active_flags } => {
+                let phase = if active_flags.is_empty() {
+                    SessionState::Working
+                } else {
+                    SessionState::Blocked
+                };
+                (
+                    phase,
+                    active_flags.iter().any(|flag| flag == "waitingOnUserInput"),
+                )
+            }
+        };
+        Some(SessionActivity {
+            phase,
+            has_questions,
+        })
+    }
 }
 
 #[derive(Deserialize)]
@@ -350,72 +418,4 @@ fn validate_thread_id(id: &AgentSessionId) -> Result<(), Error> {
         return Err(Error::InvalidRequest);
     }
     Ok(())
-}
-
-impl Thread {
-    pub(super) fn is_lead(&self) -> bool {
-        self.parent_thread_id.is_none()
-            && self
-                .source
-                .as_ref()
-                .and_then(|source| source.get("subAgent"))
-                .is_none()
-    }
-
-    pub(super) fn metadata(&self) -> SessionMetadata {
-        use reviewq_core::providers::safe_label;
-        SessionMetadata {
-            name: [&self.name, &self.agent_nickname, &self.agent_role]
-                .into_iter()
-                .find_map(|value| safe_label(value.as_deref()?, 512).ok()),
-            status: Some(self.status.label().to_owned()),
-            started_at_ms: self
-                .created_at
-                .filter(|time| *time > 0)
-                .and_then(|time| time.checked_mul(1000)),
-            model: self
-                .model
-                .as_deref()
-                .and_then(|value| safe_label(value, 256).ok()),
-            effort: self
-                .reasoning_effort
-                .as_deref()
-                .and_then(|value| safe_label(value, 64).ok()),
-        }
-    }
-}
-
-impl ThreadState {
-    fn label(&self) -> &'static str {
-        match self {
-            Self::Idle => "idle",
-            Self::NotLoaded => "not_loaded",
-            Self::SystemError => "system_error",
-            Self::Active { active_flags } if active_flags.is_empty() => "running",
-            Self::Active { .. } => "waiting",
-        }
-    }
-
-    pub(super) fn activity(&self) -> Option<SessionActivity> {
-        let (phase, has_questions) = match self {
-            Self::Idle => (SessionState::Idle, false),
-            Self::SystemError => (SessionState::Failed, false),
-            Self::NotLoaded => return None,
-            Self::Active { active_flags } => {
-                let phase = if active_flags.is_empty() {
-                    SessionState::Working
-                } else {
-                    SessionState::Blocked
-                };
-                (
-                    phase,
-                    active_flags.iter().any(|flag| flag == "waitingOnUserInput"),
-                )
-            }
-        };
-        Some(SessionActivity {
-            phase,
-            has_questions,
-        })
-    }
 }

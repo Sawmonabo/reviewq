@@ -25,8 +25,6 @@ pub(in crate::changes) struct ScratchFile {
     _reservation: Reservation,
 }
 
-struct Reservation(ScratchKey);
-
 impl ScratchFile {
     pub(in crate::changes) fn create(data_dir: &Path, key: ScratchKey) -> Option<Self> {
         let reservation = Reservation::acquire(key)?;
@@ -37,6 +35,8 @@ impl ScratchFile {
         })
     }
 }
+
+struct Reservation(ScratchKey);
 
 impl Reservation {
     fn acquire(key: ScratchKey) -> Option<Self> {

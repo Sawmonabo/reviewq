@@ -39,14 +39,6 @@ pub struct Acceleration {
     interest: Mutex<Option<Interest>>,
 }
 
-struct Interest {
-    key: [u8; 32],
-    owner: SessionTarget,
-    seen: Instant,
-    attempted: Option<Instant>,
-    build: Option<Arc<AtomicBool>>,
-}
-
 impl Acceleration {
     pub(crate) fn new(core: WeakCore) -> Self {
         Self {
@@ -154,26 +146,12 @@ impl Drop for Acceleration {
     }
 }
 
-fn scope(source: &FileSource, owner: &SessionTarget) -> Option<[u8; 32]> {
-    let mut digest = Sha256::new();
-    digest.update(b"reviewq-reading-fts5-trigram-v4\0");
-    for field in [owner.run_id().as_str(), owner.session_key().as_str()] {
-        digest.update((field.len() as u64).to_be_bytes());
-        digest.update(field.as_bytes());
-    }
-    let stamp = source.file.metadata().ok()?;
-    digest.update(source.fingerprint);
-    digest.update(stamp.dev().to_be_bytes());
-    digest.update(stamp.ino().to_be_bytes());
-    Some(digest.finalize().into())
-}
-
-fn observation_key(scope: [u8; 32], observation: &SourceObservation) -> [u8; 32] {
-    let mut digest = Sha256::new();
-    digest.update(scope);
-    digest.update(observation.version);
-    digest.update(observation.high_water.to_be_bytes());
-    digest.finalize().into()
+struct Interest {
+    key: [u8; 32],
+    owner: SessionTarget,
+    seen: Instant,
+    attempted: Option<Instant>,
+    build: Option<Arc<AtomicBool>>,
 }
 
 struct Budget<'a> {
@@ -225,6 +203,176 @@ struct IndexedSource<'a> {
     observation: &'a SourceObservation,
     generation: &'a str,
     documents: &'a Documents,
+}
+
+struct DigestWriter<'a>(&'a mut Sha256);
+
+impl Write for DigestWriter<'_> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.update(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+struct Hashing<'a, R> {
+    read: R,
+    hash: &'a mut Sha256,
+}
+
+impl<R: Read> Read for Hashing<'_, R> {
+    fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+        let size = self.read.read(bytes)?;
+        self.hash.update(&bytes[..size]);
+        Ok(size)
+    }
+}
+
+struct BodyProjection<'a> {
+    source: &'a FileSource,
+    record: &'a InputId,
+    span: Range<u64>,
+    body: Body,
+    string_span: Option<StringSpan>,
+}
+
+impl BodyProjection<'_> {
+    fn cover(self, index: &mut IndexWriter, work: &Budget<'_>) -> Result<bool, Error> {
+        let mark = self.body.markdown;
+        let mut sink = Chunks {
+            index,
+            bytes: Vec::new(),
+            mark,
+            error: None,
+            total: 0,
+            eligible: true,
+        };
+        let projected = match self.string_span {
+            Some(field) if field.string => {
+                json_string::visit(&self.source.file, field.span, |text| {
+                    work.check()?;
+                    sink.write_all(text.as_bytes())
+                        .map_err(|_| Error::Unavailable)
+                })
+                .is_ok()
+            }
+            Some(field) => {
+                let input = work.guard(reader::input(
+                    &self.source.file,
+                    field.span.start,
+                    field.span.end,
+                    work.cancel,
+                ));
+                stream_value(input, &mut sink).is_ok_and(|bytes| bytes == self.body.bytes)
+            }
+            None => {
+                let input = work.guard(reader::input(
+                    &self.source.file,
+                    self.span.start,
+                    self.span.end,
+                    work.cancel,
+                ));
+                project_body(self.source, self.record, &self.body, input, &mut sink)
+            }
+        };
+        if let Some(error) = sink.error {
+            return Err(error);
+        }
+        work.check()?;
+        if !projected || sink.total != self.body.bytes {
+            return Ok(false);
+        }
+        if mark {
+            let Some(display) = position::readable_prefix(&sink.bytes)
+                .ok()
+                .and_then(displayed_markdown)
+            else {
+                return Ok(false);
+            };
+            sink.bytes = display.into_bytes();
+        }
+        sink.flush_chunk(true)?;
+        Ok(sink.eligible)
+    }
+}
+
+struct Chunks<'a> {
+    index: &'a mut IndexWriter,
+    bytes: Vec<u8>,
+    mark: bool,
+    error: Option<Error>,
+    total: u64,
+    eligible: bool,
+}
+
+impl Chunks<'_> {
+    fn flush_chunk(&mut self, final_chunk: bool) -> Result<(), Error> {
+        let text = position::readable_prefix(&self.bytes)?;
+        let folded = FoldedText::new(text);
+        if folded.as_str().contains('\0') {
+            self.eligible = false;
+        }
+        if !folded.as_str().is_empty() && self.eligible {
+            self.index.folded_chunk(folded.as_str())?;
+        }
+        let cut = if final_chunk {
+            text.len()
+        } else {
+            folded.settled_prefix(CARRY).byte
+        };
+        if cut == 0 && self.bytes.len() >= 64 * 1024 {
+            self.eligible = false;
+            self.bytes.clear();
+        } else {
+            self.bytes.drain(..cut);
+        }
+        Ok(())
+    }
+}
+
+impl Write for Chunks<'_> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.total += bytes.len() as u64;
+        if self.eligible {
+            self.bytes.extend_from_slice(bytes);
+            if !self.mark
+                && self.bytes.len() >= DECODE_BLOCK
+                && let Err(error) = self.flush_chunk(false)
+            {
+                self.error = Some(error.clone());
+                return Err(io::Error::other(error));
+            }
+        }
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+fn scope(source: &FileSource, owner: &SessionTarget) -> Option<[u8; 32]> {
+    let mut digest = Sha256::new();
+    digest.update(b"reviewq-reading-fts5-trigram-v4\0");
+    for field in [owner.run_id().as_str(), owner.session_key().as_str()] {
+        digest.update((field.len() as u64).to_be_bytes());
+        digest.update(field.as_bytes());
+    }
+    let stamp = source.file.metadata().ok()?;
+    digest.update(source.fingerprint);
+    digest.update(stamp.dev().to_be_bytes());
+    digest.update(stamp.ino().to_be_bytes());
+    Some(digest.finalize().into())
+}
+
+fn observation_key(scope: [u8; 32], observation: &SourceObservation) -> [u8; 32] {
+    let mut digest = Sha256::new();
+    digest.update(scope);
+    digest.update(observation.version);
+    digest.update(observation.high_water.to_be_bytes());
+    digest.finalize().into()
 }
 
 fn build(
@@ -415,31 +563,6 @@ fn index_record(
     Ok(())
 }
 
-struct DigestWriter<'a>(&'a mut Sha256);
-
-impl Write for DigestWriter<'_> {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        self.0.update(bytes);
-        Ok(bytes.len())
-    }
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-}
-
-struct Hashing<'a, R> {
-    read: R,
-    hash: &'a mut Sha256,
-}
-
-impl<R: Read> Read for Hashing<'_, R> {
-    fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
-        let size = self.read.read(bytes)?;
-        self.hash.update(&bytes[..size]);
-        Ok(size)
-    }
-}
-
 fn cover_document(
     indexed: &IndexedSource<'_>,
     reference: &FileContentRef,
@@ -490,128 +613,5 @@ fn cover_document(
             return Ok(false);
         }
         offset = next;
-    }
-}
-
-struct BodyProjection<'a> {
-    source: &'a FileSource,
-    record: &'a InputId,
-    span: Range<u64>,
-    body: Body,
-    string_span: Option<StringSpan>,
-}
-
-impl BodyProjection<'_> {
-    fn cover(self, index: &mut IndexWriter, work: &Budget<'_>) -> Result<bool, Error> {
-        let mark = self.body.markdown;
-        let mut sink = Chunks {
-            index,
-            bytes: Vec::new(),
-            mark,
-            error: None,
-            total: 0,
-            eligible: true,
-        };
-        let projected = match self.string_span {
-            Some(field) if field.string => {
-                json_string::visit(&self.source.file, field.span, |text| {
-                    work.check()?;
-                    sink.write_all(text.as_bytes())
-                        .map_err(|_| Error::Unavailable)
-                })
-                .is_ok()
-            }
-            Some(field) => {
-                let input = work.guard(reader::input(
-                    &self.source.file,
-                    field.span.start,
-                    field.span.end,
-                    work.cancel,
-                ));
-                stream_value(input, &mut sink).is_ok_and(|bytes| bytes == self.body.bytes)
-            }
-            None => {
-                let input = work.guard(reader::input(
-                    &self.source.file,
-                    self.span.start,
-                    self.span.end,
-                    work.cancel,
-                ));
-                project_body(self.source, self.record, &self.body, input, &mut sink)
-            }
-        };
-        if let Some(error) = sink.error {
-            return Err(error);
-        }
-        work.check()?;
-        if !projected || sink.total != self.body.bytes {
-            return Ok(false);
-        }
-        if mark {
-            let Some(display) = position::readable_prefix(&sink.bytes)
-                .ok()
-                .and_then(displayed_markdown)
-            else {
-                return Ok(false);
-            };
-            sink.bytes = display.into_bytes();
-        }
-        sink.flush_chunk(true)?;
-        Ok(sink.eligible)
-    }
-}
-
-struct Chunks<'a> {
-    index: &'a mut IndexWriter,
-    bytes: Vec<u8>,
-    mark: bool,
-    error: Option<Error>,
-    total: u64,
-    eligible: bool,
-}
-
-impl Chunks<'_> {
-    fn flush_chunk(&mut self, final_chunk: bool) -> Result<(), Error> {
-        let text = position::readable_prefix(&self.bytes)?;
-        let folded = FoldedText::new(text);
-        if folded.as_str().contains('\0') {
-            self.eligible = false;
-        }
-        if !folded.as_str().is_empty() && self.eligible {
-            self.index.folded_chunk(folded.as_str())?;
-        }
-        let cut = if final_chunk {
-            text.len()
-        } else {
-            folded.settled_prefix(CARRY).byte
-        };
-        if cut == 0 && self.bytes.len() >= 64 * 1024 {
-            self.eligible = false;
-            self.bytes.clear();
-        } else {
-            self.bytes.drain(..cut);
-        }
-        Ok(())
-    }
-}
-
-impl Write for Chunks<'_> {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        self.total += bytes.len() as u64;
-        if self.eligible {
-            self.bytes.extend_from_slice(bytes);
-            if !self.mark
-                && self.bytes.len() >= DECODE_BLOCK
-                && let Err(error) = self.flush_chunk(false)
-            {
-                self.error = Some(error.clone());
-                return Err(io::Error::other(error));
-            }
-        }
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
     }
 }

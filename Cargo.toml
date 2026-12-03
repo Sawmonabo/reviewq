@@ -42,6 +42,11 @@ url = "2.5"
 unsafe_code = "forbid"
 unreachable_pub = "warn"
 
+[workspace.lints.clippy]
+mod_module_files = "warn"
+items_after_statements = "warn"
+arbitrary_source_item_ordering = "warn"
+
 [profile.dev]
 debug = "line-tables-only"
 

@@ -5,10 +5,10 @@ use std::ops::Range;
 use serde::Deserialize;
 use serde_json::{Deserializer, value::RawValue};
 
-type Failure = Box<dyn std::error::Error + Send + Sync>;
-
 const WHITESPACE: [char; 4] = [' ', '\t', '\r', '\n'];
 const CONFIG: &str = "Could not parse the profile JSON.";
+
+type Failure = Box<dyn std::error::Error + Send + Sync>;
 
 pub(crate) enum Field {
     Present {

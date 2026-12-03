@@ -4,12 +4,6 @@
 use super::InvalidId;
 use super::numbers::read_decimal;
 
-/// Longest provider ID, in bytes.
-const MAX_ID_BYTES: usize = 255;
-/// The byte a digest takes before an ID that is not such a number. No number's eight bytes
-/// start with it: 10^19 starts with `0x8A`.
-const TEXT_MARKER: u8 = 0xFF;
-
 /// Makes a provider ID: a newtype over `Box<str>` of 1 to 255 bytes of `A-Z`, `a-z`, `0-9`, `-`,
 /// `.`, `_` and `~`, written on the wire as its text and refused while a body is decoded when
 /// it breaks that shape.
@@ -80,6 +74,12 @@ macro_rules! provider_id {
         }
     };
 }
+
+/// Longest provider ID, in bytes.
+const MAX_ID_BYTES: usize = 255;
+/// The byte a digest takes before an ID that is not such a number. No number's eight bytes
+/// start with it: 10^19 starts with `0x8A`.
+const TEXT_MARKER: u8 = 0xFF;
 
 provider_id!(
     /// A positive project identity on the Git host.

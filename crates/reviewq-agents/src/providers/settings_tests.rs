@@ -48,6 +48,181 @@ use super::{AGENT_PROVIDERS, absent_agents};
 
 const TENANT: &str = "0b0c6d4e-1111-4222-8333-944455556666";
 
+/// A private folder with two checkouts.
+struct Folder {
+    _root: tempfile::TempDir,
+    path: std::path::PathBuf,
+    one: String,
+}
+
+impl Folder {
+    fn new() -> Self {
+        let root = tempfile::tempdir().unwrap();
+        fs::set_permissions(root.path(), Permissions::from_mode(0o700)).unwrap();
+        let path = fs::canonicalize(root.path()).unwrap();
+        fs::create_dir(path.join("one")).unwrap();
+        let one = path.join("one").to_str().unwrap().to_owned();
+        Self {
+            _root: root,
+            path,
+            one,
+        }
+    }
+}
+
+/// The built Git host, its verify and project reads answered here.
+struct Hosting(Arc<dyn GitHostingProvider>);
+
+impl GitHostingProvider for Hosting {
+    fn descriptor(&self) -> &'static GitHostingDescriptor {
+        self.0.descriptor()
+    }
+
+    fn normalize(&self, draft: Connection) -> Result<Connection, Error> {
+        self.0.normalize(draft)
+    }
+
+    fn verify(
+        &self,
+        authority: ConnectionAuthority,
+    ) -> BoxFuture<'_, Result<VerifiedAccount, Error>> {
+        Box::pin(async move { Ok(account(authority, None)) })
+    }
+
+    fn catalog(
+        &self,
+        authority: ConnectionAuthority,
+        query: CatalogQuery,
+    ) -> BoxFuture<'_, Result<CatalogPage, Error>> {
+        self.0.catalog(authority, query)
+    }
+
+    fn verify_draft_checkout<'a>(
+        &'a self,
+        connection: &'a SavedConnection,
+        project: ProjectId,
+        checkout: AbsolutePath,
+    ) -> BoxFuture<'a, Result<CheckoutBinding, Error>> {
+        self.0.verify_draft_checkout(connection, project, checkout)
+    }
+
+    fn verify_projects<'a>(
+        &'a self,
+        _connection: &'a SavedConnection,
+        draft: &'a WorkspaceDraft,
+        skill_rule: &'a (dyn Fn(&RepositoryDraft) -> Result<(), Error> + Sync),
+    ) -> BoxFuture<'a, Result<VerifiedProjects, Error>> {
+        Box::pin(async move {
+            let mut repositories = Vec::new();
+            for repository in &draft.repositories {
+                if repository.checkout.is_none() {
+                    skill_rule(repository)?;
+                }
+                repositories.push(RepositoryBinding {
+                    project: repository.project.clone(),
+                    path: format!("group/{}", repository.project),
+                    checkout: repository.checkout.clone().map(|root| CheckoutBinding {
+                        common_dir: AbsolutePath::from_canonical(root.as_path().join(".git"))
+                            .unwrap(),
+                        root,
+                    }),
+                    board_selection: repository.board_selection,
+                    default_skills: repository.default_skills.clone(),
+                });
+            }
+            Ok(VerifiedProjects { repositories })
+        })
+    }
+
+    fn connect(
+        &self,
+        connection: &SavedConnection,
+        lease: ConnectionLease,
+        discussions: Arc<DiscussionCache>,
+    ) -> Result<GitHostingConnection, Error> {
+        self.0.connect(connection, lease, discussions)
+    }
+
+    fn canonical_id(&self, kind: GitHostingIdKind, text: &str) -> Option<String> {
+        self.0.canonical_id(kind, text)
+    }
+
+    fn link(&self, origin: &GitHostingOrigin, target: LinkTarget<'_>) -> Result<String, Error> {
+        self.0.link(origin, target)
+    }
+}
+
+/// The built issue tracker, its verify and board reads answered here.
+struct Tracker(Arc<dyn IssueTrackerProvider>);
+
+impl IssueTrackerProvider for Tracker {
+    fn descriptor(&self) -> &'static IssueTrackerDescriptor {
+        self.0.descriptor()
+    }
+
+    fn normalize(&self, draft: Connection) -> Result<Connection, Error> {
+        self.0.normalize(draft)
+    }
+
+    fn verify(
+        &self,
+        authority: ConnectionAuthority,
+    ) -> BoxFuture<'_, Result<VerifiedAccount, Error>> {
+        Box::pin(async move { Ok(account(authority, Some(TENANT))) })
+    }
+
+    fn catalog(
+        &self,
+        authority: ConnectionAuthority,
+        query: CatalogQuery,
+    ) -> BoxFuture<'_, Result<CatalogPage, Error>> {
+        self.0.catalog(authority, query)
+    }
+
+    fn valid_board_fields(&self, board: &BoardSelectionDraft) -> bool {
+        self.0.valid_board_fields(board)
+    }
+
+    fn verify_boards<'a>(
+        &'a self,
+        _connection: &'a SavedConnection,
+        draft: &'a WorkspaceDraft,
+        enabled_rule: &'a (dyn Fn(&BoardScope) -> Result<(), Error> + Sync),
+    ) -> BoxFuture<'a, Result<VerifiedBoards, Error>> {
+        Box::pin(async move {
+            let mut boards = Vec::new();
+            for selection in &draft.boards {
+                let board = BoardScope {
+                    label: format!("Board {}", selection.board_id),
+                    board_type: BoardType::Scrum,
+                    selection: selection.clone(),
+                };
+                if board.selection.enabled {
+                    enabled_rule(&board)?;
+                }
+                boards.push(board);
+            }
+            Ok(VerifiedBoards { boards })
+        })
+    }
+
+    fn canonical_id(&self, kind: IssueTrackerIdKind, text: &str) -> Option<String> {
+        self.0.canonical_id(kind, text)
+    }
+
+    fn connect(
+        &self,
+        connection: &SavedConnection,
+        lease: ConnectionLease,
+    ) -> Result<Arc<dyn IssueTrackerConnection>, Error> {
+        self.0.connect(connection, lease)
+    }
+
+    fn is_key(&self, text: &str) -> bool {
+        self.0.is_key(text)
+    }
+}
+
 /// Each refusal the settings checks name, and drafts breaking two rules, answer as they did:
 /// connections first in kind order, then the workspace's local checks, its projects, its
 /// boards and its default skills.
@@ -560,28 +735,6 @@ async fn rows(core: &Core) -> Vec<String> {
         .unwrap()
 }
 
-/// A private folder with two checkouts.
-struct Folder {
-    _root: tempfile::TempDir,
-    path: std::path::PathBuf,
-    one: String,
-}
-
-impl Folder {
-    fn new() -> Self {
-        let root = tempfile::tempdir().unwrap();
-        fs::set_permissions(root.path(), Permissions::from_mode(0o700)).unwrap();
-        let path = fs::canonicalize(root.path()).unwrap();
-        fs::create_dir(path.join("one")).unwrap();
-        let one = path.join("one").to_str().unwrap().to_owned();
-        Self {
-            _root: root,
-            path,
-            one,
-        }
-    }
-}
-
 /// The store with both agents absent, and the built Git host and issue tracker with their
 /// network reads standing in.
 async fn open(folder: &Folder) -> Core {
@@ -639,158 +792,5 @@ fn account(authority: ConnectionAuthority, tenant: Option<&str>) -> VerifiedAcco
             },
             tenant: tenant.map(str::to_owned),
         },
-    }
-}
-
-/// The built Git host, its verify and project reads answered here.
-struct Hosting(Arc<dyn GitHostingProvider>);
-
-impl GitHostingProvider for Hosting {
-    fn descriptor(&self) -> &'static GitHostingDescriptor {
-        self.0.descriptor()
-    }
-
-    fn normalize(&self, draft: Connection) -> Result<Connection, Error> {
-        self.0.normalize(draft)
-    }
-
-    fn verify(
-        &self,
-        authority: ConnectionAuthority,
-    ) -> BoxFuture<'_, Result<VerifiedAccount, Error>> {
-        Box::pin(async move { Ok(account(authority, None)) })
-    }
-
-    fn catalog(
-        &self,
-        authority: ConnectionAuthority,
-        query: CatalogQuery,
-    ) -> BoxFuture<'_, Result<CatalogPage, Error>> {
-        self.0.catalog(authority, query)
-    }
-
-    fn verify_draft_checkout<'a>(
-        &'a self,
-        connection: &'a SavedConnection,
-        project: ProjectId,
-        checkout: AbsolutePath,
-    ) -> BoxFuture<'a, Result<CheckoutBinding, Error>> {
-        self.0.verify_draft_checkout(connection, project, checkout)
-    }
-
-    fn verify_projects<'a>(
-        &'a self,
-        _connection: &'a SavedConnection,
-        draft: &'a WorkspaceDraft,
-        skill_rule: &'a (dyn Fn(&RepositoryDraft) -> Result<(), Error> + Sync),
-    ) -> BoxFuture<'a, Result<VerifiedProjects, Error>> {
-        Box::pin(async move {
-            let mut repositories = Vec::new();
-            for repository in &draft.repositories {
-                if repository.checkout.is_none() {
-                    skill_rule(repository)?;
-                }
-                repositories.push(RepositoryBinding {
-                    project: repository.project.clone(),
-                    path: format!("group/{}", repository.project),
-                    checkout: repository.checkout.clone().map(|root| CheckoutBinding {
-                        common_dir: AbsolutePath::from_canonical(root.as_path().join(".git"))
-                            .unwrap(),
-                        root,
-                    }),
-                    board_selection: repository.board_selection,
-                    default_skills: repository.default_skills.clone(),
-                });
-            }
-            Ok(VerifiedProjects { repositories })
-        })
-    }
-
-    fn connect(
-        &self,
-        connection: &SavedConnection,
-        lease: ConnectionLease,
-        discussions: Arc<DiscussionCache>,
-    ) -> Result<GitHostingConnection, Error> {
-        self.0.connect(connection, lease, discussions)
-    }
-
-    fn canonical_id(&self, kind: GitHostingIdKind, text: &str) -> Option<String> {
-        self.0.canonical_id(kind, text)
-    }
-
-    fn link(&self, origin: &GitHostingOrigin, target: LinkTarget<'_>) -> Result<String, Error> {
-        self.0.link(origin, target)
-    }
-}
-
-/// The built issue tracker, its verify and board reads answered here.
-struct Tracker(Arc<dyn IssueTrackerProvider>);
-
-impl IssueTrackerProvider for Tracker {
-    fn descriptor(&self) -> &'static IssueTrackerDescriptor {
-        self.0.descriptor()
-    }
-
-    fn normalize(&self, draft: Connection) -> Result<Connection, Error> {
-        self.0.normalize(draft)
-    }
-
-    fn verify(
-        &self,
-        authority: ConnectionAuthority,
-    ) -> BoxFuture<'_, Result<VerifiedAccount, Error>> {
-        Box::pin(async move { Ok(account(authority, Some(TENANT))) })
-    }
-
-    fn catalog(
-        &self,
-        authority: ConnectionAuthority,
-        query: CatalogQuery,
-    ) -> BoxFuture<'_, Result<CatalogPage, Error>> {
-        self.0.catalog(authority, query)
-    }
-
-    fn valid_board_fields(&self, board: &BoardSelectionDraft) -> bool {
-        self.0.valid_board_fields(board)
-    }
-
-    fn verify_boards<'a>(
-        &'a self,
-        _connection: &'a SavedConnection,
-        draft: &'a WorkspaceDraft,
-        enabled_rule: &'a (dyn Fn(&BoardScope) -> Result<(), Error> + Sync),
-    ) -> BoxFuture<'a, Result<VerifiedBoards, Error>> {
-        Box::pin(async move {
-            let mut boards = Vec::new();
-            for selection in &draft.boards {
-                let board = BoardScope {
-                    label: format!("Board {}", selection.board_id),
-                    board_type: BoardType::Scrum,
-                    selection: selection.clone(),
-                };
-                if board.selection.enabled {
-                    enabled_rule(&board)?;
-                }
-                boards.push(board);
-            }
-            Ok(VerifiedBoards { boards })
-        })
-    }
-
-    fn canonical_id(&self, kind: IssueTrackerIdKind, text: &str) -> Option<String> {
-        self.0.canonical_id(kind, text)
-    }
-
-    fn connect(
-        &self,
-        connection: &SavedConnection,
-        lease: ConnectionLease,
-    ) -> Result<Arc<dyn IssueTrackerConnection>, Error> {
-        self.0.connect(connection, lease)
-    }
-
-    fn is_key(&self, text: &str) -> bool {
-        self.0.is_key(text)
     }
 }

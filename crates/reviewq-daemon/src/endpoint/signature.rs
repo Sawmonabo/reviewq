@@ -28,6 +28,12 @@ pub struct ControlRequest<'a> {
     issued: u64,
 }
 
+impl ControlRequest<'_> {
+    pub(crate) fn nonce(&self) -> [u8; 32] {
+        self.nonce
+    }
+}
+
 impl ControlEndpoint {
     pub fn sign<'a>(
         &self,
@@ -169,12 +175,6 @@ impl ControlEndpoint {
             mac.update(field);
         }
         mac
-    }
-}
-
-impl ControlRequest<'_> {
-    pub(crate) fn nonce(&self) -> [u8; 32] {
-        self.nonce
     }
 }
 

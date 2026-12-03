@@ -95,27 +95,6 @@ pub(crate) async fn operate(start: bool) -> Result<(), Failure> {
     Ok(())
 }
 
-async fn ensure_running(
-    paths: &Folders,
-    record: &install::journal::Release,
-) -> Result<(), Failure> {
-    runtime_settings::Settings::load(&paths.data_dir, false)?;
-    if let Err(error) = install::start_socket::repair(paths).await {
-        eprintln!(
-            "ReviewQ's Start button may not work. {}",
-            with_full_stop(&error.to_string())
-        );
-    }
-    if !state().await?.1 {
-        // The user manager logs why a start failed, and `reviewq logs` shows it.
-        switch("start")
-            .await
-            .map_err(|_| "ReviewQ did not start. Run `reviewq logs` to see why.")?;
-    }
-    ready(paths, &record.binary, StartupCheck::Operational).await?;
-    Ok(())
-}
-
 pub(crate) async fn open(named: Option<std::path::PathBuf>, options: Open) -> Result<(), Failure> {
     let installed_lookup = named.is_none();
     let data_dir = install::folders::data_dir(named)?;
@@ -192,4 +171,25 @@ pub(crate) async fn capture(
     let mut command = Command::new(program);
     command.args(args);
     Ok(run_command(command, false).await?.checked(allow_failure)?)
+}
+
+async fn ensure_running(
+    paths: &Folders,
+    record: &install::journal::Release,
+) -> Result<(), Failure> {
+    runtime_settings::Settings::load(&paths.data_dir, false)?;
+    if let Err(error) = install::start_socket::repair(paths).await {
+        eprintln!(
+            "ReviewQ's Start button may not work. {}",
+            with_full_stop(&error.to_string())
+        );
+    }
+    if !state().await?.1 {
+        // The user manager logs why a start failed, and `reviewq logs` shows it.
+        switch("start")
+            .await
+            .map_err(|_| "ReviewQ did not start. Run `reviewq logs` to see why.")?;
+    }
+    ready(paths, &record.binary, StartupCheck::Operational).await?;
+    Ok(())
 }

@@ -20,16 +20,6 @@ pub struct NameBudget<R> {
     string: Option<StringState>,
 }
 
-enum Scope {
-    Object { expects_name: bool },
-    Array,
-}
-
-struct StringState {
-    name_bytes: Option<usize>,
-    escaped: bool,
-}
-
 impl<R: Read> NameBudget<R> {
     pub fn new(inner: R) -> Self {
         Self {
@@ -98,6 +88,16 @@ impl<R: Read> Read for NameBudget<R> {
         }
         Ok(written)
     }
+}
+
+enum Scope {
+    Object { expects_name: bool },
+    Array,
+}
+
+struct StringState {
+    name_bytes: Option<usize>,
+    escaped: bool,
 }
 
 pub fn display_id(value: &str) -> bool {

@@ -39,13 +39,6 @@ pub(super) struct Output {
     sections: Vec<SectionSpan>,
 }
 
-/// A position in the output, in bytes and scalars.
-#[derive(Clone, Copy)]
-pub(super) struct Mark {
-    byte: usize,
-    scalar: u64,
-}
-
 impl Output {
     pub(super) fn with_capacity(bytes: usize) -> Self {
         Self {
@@ -197,6 +190,13 @@ impl Write for Output {
     }
 }
 
+/// A position in the output, in bytes and scalars.
+#[derive(Clone, Copy)]
+pub(super) struct Mark {
+    byte: usize,
+    scalar: u64,
+}
+
 /// Writes into a table cell so no `|` ends it. A `|` after an odd run of backslashes is
 /// already escaped and stays as written; any other gets a backslash. The run is counted
 /// across writes, because a formatted write arrives in pieces.
@@ -247,6 +247,15 @@ impl Display for UtcSeconds {
         };
         let time = Timestamp::from_millisecond(self.0).unwrap_or(nearest);
         write!(output, "{time:.0}")
+    }
+}
+
+/// Writes each piece through `write_literal`, so formatted text reads as written.
+struct Literal<'a, W>(&'a mut W);
+
+impl<W: Write> Write for Literal<'_, W> {
+    fn write_str(&mut self, piece: &str) -> fmt::Result {
+        write_literal(self.0, piece)
     }
 }
 
@@ -304,15 +313,6 @@ pub(super) fn write_literal(out: &mut impl Write, text: &str) -> fmt::Result {
     out.write_str(rest)
 }
 
-/// Writes each piece through `write_literal`, so formatted text reads as written.
-struct Literal<'a, W>(&'a mut W);
-
-impl<W: Write> Write for Literal<'_, W> {
-    fn write_str(&mut self, piece: &str) -> fmt::Result {
-        write_literal(self.0, piece)
-    }
-}
-
 /// `[text](url)`: the text as written (`write_literal`), and the URL with each
 /// `LINK_TARGET_RESERVED` character percent-encoded, so neither can end the link early or
 /// open markup.
@@ -330,15 +330,6 @@ pub(super) fn write_link(out: &mut impl Write, text: impl Display, url: &Url) ->
     out.write_char(')')
 }
 
-/// Whether `character` can make up a line's indentation and container markers: a space, a
-/// tab, a quote marker or part of a list marker.
-fn is_structure(character: char) -> bool {
-    matches!(
-        character,
-        ' ' | '\t' | '>' | '-' | '+' | '*' | '.' | ')' | '0'..='9'
-    )
-}
-
 /// `text` without its leading and trailing blank lines. The remaining lines keep their
 /// indentation and trailing spaces.
 pub(super) fn without_blank_lines(text: &str) -> &str {
@@ -351,4 +342,13 @@ pub(super) fn without_blank_lines(text: &str) -> &str {
         .find('\n')
         .map_or(text.len(), |index| last + index);
     text[start..end].trim_end_matches('\r')
+}
+
+/// Whether `character` can make up a line's indentation and container markers: a space, a
+/// tab, a quote marker or part of a list marker.
+fn is_structure(character: char) -> bool {
+    matches!(
+        character,
+        ' ' | '\t' | '>' | '-' | '+' | '*' | '.' | ')' | '0'..='9'
+    )
 }

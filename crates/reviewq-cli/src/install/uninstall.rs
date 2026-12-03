@@ -43,34 +43,6 @@ struct Left {
     failed: bool,
 }
 
-/// The checks an uninstall makes before it changes anything: no activation is pending, and
-/// while ReviewQ is installed its service unit on disk is the installed one and its start
-/// door files are ReviewQ's. Returns the install journal, and each agent's context with the
-/// home the installed unit names.
-async fn preflight(paths: &Folders) -> Result<(InstallRecord, agents::Agents), Failure> {
-    let record = load(paths)?;
-    if record.pending.is_some() {
-        return Err(refused(
-            "Finish the interrupted activation before uninstalling.",
-        ));
-    }
-    let mut installed = None;
-    if let Some(active) = &record.active {
-        systemd::manager_version().await?;
-        unit::location(paths).await?;
-        if let Some(unit) = files::read_unit(&paths.unit)? {
-            if HEXLOWER.encode(&sha2::Sha256::digest(&unit)) != active.unit {
-                return Err(conflict(&paths.unit));
-            }
-            installed = Some(unit);
-        }
-        start_socket::check(paths)?;
-    }
-    let settings = runtime_settings::Settings::load(&paths.data_dir, false).ok();
-    let contexts = agents::contexts(paths, installed.as_deref(), settings.as_ref(), None);
-    Ok((record, contexts))
-}
-
 /// The dashboard's uninstall. Makes the uninstall's checks, then starts `reviewq uninstall`
 /// as the transient user service `reviewq-uninstall`, outside `reviewq.service`, which it
 /// stops. The caller holds the installation lock and releases it once this returns, and
@@ -188,6 +160,34 @@ pub(super) async fn finish(paths: &Folders) -> Result<(), Failure> {
     };
     remove(paths, &options).await?;
     Ok(())
+}
+
+/// The checks an uninstall makes before it changes anything: no activation is pending, and
+/// while ReviewQ is installed its service unit on disk is the installed one and its start
+/// door files are ReviewQ's. Returns the install journal, and each agent's context with the
+/// home the installed unit names.
+async fn preflight(paths: &Folders) -> Result<(InstallRecord, agents::Agents), Failure> {
+    let record = load(paths)?;
+    if record.pending.is_some() {
+        return Err(refused(
+            "Finish the interrupted activation before uninstalling.",
+        ));
+    }
+    let mut installed = None;
+    if let Some(active) = &record.active {
+        systemd::manager_version().await?;
+        unit::location(paths).await?;
+        if let Some(unit) = files::read_unit(&paths.unit)? {
+            if HEXLOWER.encode(&sha2::Sha256::digest(&unit)) != active.unit {
+                return Err(conflict(&paths.unit));
+            }
+            installed = Some(unit);
+        }
+        start_socket::check(paths)?;
+    }
+    let settings = runtime_settings::Settings::load(&paths.data_dir, false).ok();
+    let contexts = agents::contexts(paths, installed.as_deref(), settings.as_ref(), None);
+    Ok((record, contexts))
 }
 
 /// Removes everything but the Windows identity, under the caller's installation lock, and

@@ -21,6 +21,14 @@ use crate::providers::connections::{
 };
 use crate::{Core, Error, settings};
 
+/// The saved settings without their tokens, as one read sees them.
+pub struct Connections {
+    pub revision: Revision,
+    /// The Git hosting connection, then the issue tracker connection.
+    pub by_kind: [Option<ConnectionSummary>; 2],
+    pub scope: WorkspaceScope,
+}
+
 /// The saved connections with their tokens, read under one settings revision.
 pub struct SavedConnections {
     pub revision: Revision,
@@ -34,14 +42,6 @@ impl SavedConnections {
     pub fn get(&self, kind: ConnectionKind) -> Option<&SavedConnection> {
         self.by_kind[slot(kind)].as_ref()
     }
-}
-
-/// The saved settings without their tokens, as one read sees them.
-pub struct Connections {
-    pub revision: Revision,
-    /// The Git hosting connection, then the issue tracker connection.
-    pub by_kind: [Option<ConnectionSummary>; 2],
-    pub scope: WorkspaceScope,
 }
 
 pub struct ConnectionSummary {

@@ -34,6 +34,9 @@ use crate::sessions::ObservedInput;
 pub(super) mod pending;
 mod retry;
 
+#[cfg(test)]
+mod tests;
+
 /// How many launches run at once. An agent's launch may hold its slot until ReviewQ's tools
 /// connected in its new conversation, so ReviewQ's own launches have at most this many new
 /// MCP connections in progress at any moment, the agent's handshake retries included: below
@@ -243,37 +246,6 @@ pub(super) struct LaunchQueue {
     /// the next start enters it again, and one still waiting reads as queued until then.
     stopping: watch::Receiver<bool>,
     breakers: Arc<CircuitBreakers>,
-}
-
-/// A slot taken at once, the wait for one, already in line, a wait at the host's circuit
-/// breaker before either, or none, from a line that refuses every launch.
-pub(super) enum Slot {
-    Held(OwnedSemaphorePermit),
-    Waiting(Pin<Box<dyn Future<Output = Result<OwnedSemaphorePermit, AcquireError>> + Send>>),
-    Breaker,
-    Closed,
-}
-
-impl Slot {
-    /// A slot from `slots`, asked for now, so launches take slots in the order they ask.
-    pub(super) fn ask(slots: &Arc<Semaphore>) -> Self {
-        let mut waiting = Box::pin(slots.clone().acquire_owned());
-        match waiting
-            .as_mut()
-            .poll(&mut Context::from_waker(Waker::noop()))
-        {
-            Poll::Ready(Ok(slot)) => Self::Held(slot),
-            Poll::Ready(Err(_)) => Self::Closed,
-            Poll::Pending => Self::Waiting(waiting),
-        }
-    }
-}
-
-/// A launch in line, as one caller entered it.
-pub struct Entered {
-    stage: watch::Receiver<LaunchQueueState>,
-    since_ms: i64,
-    own: bool,
 }
 
 impl LaunchQueue {
@@ -525,6 +497,85 @@ impl LaunchQueue {
     }
 }
 
+/// A slot taken at once, the wait for one, already in line, a wait at the host's circuit
+/// breaker before either, or none, from a line that refuses every launch.
+pub(super) enum Slot {
+    Held(OwnedSemaphorePermit),
+    Waiting(Pin<Box<dyn Future<Output = Result<OwnedSemaphorePermit, AcquireError>> + Send>>),
+    Breaker,
+    Closed,
+}
+
+impl Slot {
+    /// A slot from `slots`, asked for now, so launches take slots in the order they ask.
+    pub(super) fn ask(slots: &Arc<Semaphore>) -> Self {
+        let mut waiting = Box::pin(slots.clone().acquire_owned());
+        match waiting
+            .as_mut()
+            .poll(&mut Context::from_waker(Waker::noop()))
+        {
+            Poll::Ready(Ok(slot)) => Self::Held(slot),
+            Poll::Ready(Err(_)) => Self::Closed,
+            Poll::Pending => Self::Waiting(waiting),
+        }
+    }
+}
+
+/// A launch in line, as one caller entered it.
+pub struct Entered {
+    stage: watch::Receiver<LaunchQueueState>,
+    since_ms: i64,
+    own: bool,
+}
+
+impl Entered {
+    /// Whether this caller started the launch and it holds a slot now, so waiting for its end
+    /// is waiting for its work rather than for its turn.
+    pub fn own(&self) -> bool {
+        self.own
+    }
+
+    /// Where the launch is now.
+    pub fn stage(&self) -> LaunchQueueState {
+        self.stage.borrow().clone()
+    }
+
+    /// When the launch entered the line, in Unix milliseconds.
+    pub fn since_ms(&self) -> i64 {
+        self.since_ms
+    }
+
+    /// How the launch ended; one withdrawn meanwhile is `NotFound`, as nothing of it is left.
+    pub async fn ended(mut self) -> Result<LaunchStart, Error> {
+        self.watch(false).await.unwrap_or(Err(Error::NotFound))
+    }
+
+    /// How the launch ended, or `None` once it is back in line after it held a slot, or
+    /// withdrawn: a launch that waits out a passing failure is not waited for.
+    pub async fn settled(mut self) -> Option<Result<LaunchStart, Error>> {
+        self.watch(true).await
+    }
+
+    async fn watch(&mut self, requeued: bool) -> Option<Result<LaunchStart, Error>> {
+        let mut ran = false;
+        loop {
+            match &*self.stage.borrow_and_update() {
+                LaunchQueueState::Ended(result) => return Some((**result).clone()),
+                LaunchQueueState::Running => ran = true,
+                LaunchQueueState::Withdrawn => return None,
+                LaunchQueueState::Queued(_) if ran && requeued => return None,
+                LaunchQueueState::Queued(_) => {}
+            }
+            if self.stage.changed().await.is_err() {
+                return Some(match &*self.stage.borrow() {
+                    LaunchQueueState::Ended(result) => (**result).clone(),
+                    _ => Err(Error::Internal),
+                });
+            }
+        }
+    }
+}
+
 enum Placed {
     Joined(Entered),
     New(Arc<Place>, Slot, Entered),
@@ -623,52 +674,10 @@ impl Drop for End {
     }
 }
 
-impl Entered {
-    /// Whether this caller started the launch and it holds a slot now, so waiting for its end
-    /// is waiting for its work rather than for its turn.
-    pub fn own(&self) -> bool {
-        self.own
-    }
-
-    /// Where the launch is now.
-    pub fn stage(&self) -> LaunchQueueState {
-        self.stage.borrow().clone()
-    }
-
-    /// When the launch entered the line, in Unix milliseconds.
-    pub fn since_ms(&self) -> i64 {
-        self.since_ms
-    }
-
-    /// How the launch ended; one withdrawn meanwhile is `NotFound`, as nothing of it is left.
-    pub async fn ended(mut self) -> Result<LaunchStart, Error> {
-        self.watch(false).await.unwrap_or(Err(Error::NotFound))
-    }
-
-    /// How the launch ended, or `None` once it is back in line after it held a slot, or
-    /// withdrawn: a launch that waits out a passing failure is not waited for.
-    pub async fn settled(mut self) -> Option<Result<LaunchStart, Error>> {
-        self.watch(true).await
-    }
-
-    async fn watch(&mut self, requeued: bool) -> Option<Result<LaunchStart, Error>> {
-        let mut ran = false;
-        loop {
-            match &*self.stage.borrow_and_update() {
-                LaunchQueueState::Ended(result) => return Some((**result).clone()),
-                LaunchQueueState::Running => ran = true,
-                LaunchQueueState::Withdrawn => return None,
-                LaunchQueueState::Queued(_) if ran && requeued => return None,
-                LaunchQueueState::Queued(_) => {}
-            }
-            if self.stage.changed().await.is_err() {
-                return Some(match &*self.stage.borrow() {
-                    LaunchQueueState::Ended(result) => (**result).clone(),
-                    _ => Err(Error::Internal),
-                });
-            }
-        }
-    }
+/// How long until a launch that entered the line at `since_ms` has waited its longest.
+pub(super) fn left_to_wait(since_ms: i64) -> Duration {
+    let left = since_ms.saturating_add(LONGEST_WAIT_MS) - now_ms();
+    Duration::from_millis(u64::try_from(left).unwrap_or(0))
 }
 
 /// What `work` gives, or `None` once the service begins to stop first. A sender gone, as in a
@@ -701,12 +710,6 @@ fn now_ms() -> i64 {
         })
 }
 
-/// How long until a launch that entered the line at `since_ms` has waited its longest.
-pub(super) fn left_to_wait(since_ms: i64) -> Duration {
-    let left = since_ms.saturating_add(LONGEST_WAIT_MS) - now_ms();
-    Duration::from_millis(u64::try_from(left).unwrap_or(0))
-}
-
 /// Removes `place` under `key`, unless a later launch of the same submission took it over.
 fn remove(known: &mut HashMap<Key, Arc<Place>>, key: &Key, place: &Arc<Place>) {
     if known
@@ -716,6 +719,3 @@ fn remove(known: &mut HashMap<Key, Arc<Place>>, key: &Key, place: &Arc<Place>) {
         known.remove(key);
     }
 }
-
-#[cfg(test)]
-mod tests;

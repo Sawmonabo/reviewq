@@ -422,6 +422,20 @@ impl schemars::JsonSchema for FindingId {
     }
 }
 
+/// Whether `value` is exactly `length` lowercase hexadecimal digits.
+pub fn lowercase_hex(value: &str, length: usize) -> bool {
+    value.len() == length && value.bytes().all(is_lowercase_hex)
+}
+
+/// A full Git SHA, or null where the revision is unknown.
+pub(crate) fn nullable_git_sha_schema(
+    generator: &mut schemars::SchemaGenerator,
+) -> schemars::Schema {
+    let mut schema = git_sha_schema(generator);
+    schema.insert("type".into(), serde_json::json!(["string", "null"]));
+    schema
+}
+
 fn opaque_id(value: &str) -> bool {
     bounded_line(value, MAX_ID_BYTES)
 }
@@ -432,11 +446,6 @@ fn path_segment(value: &str) -> bool {
         && value
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
-}
-
-/// Whether `value` is exactly `length` lowercase hexadecimal digits.
-pub fn lowercase_hex(value: &str, length: usize) -> bool {
-    value.len() == length && value.bytes().all(is_lowercase_hex)
 }
 
 fn is_lowercase_hex(byte: u8) -> bool {
@@ -515,15 +524,6 @@ fn review_id_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
 
 fn git_sha_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
     schemars::json_schema!({ "type": "string", "pattern": GIT_SHA_PATTERN })
-}
-
-/// A full Git SHA, or null where the revision is unknown.
-pub(crate) fn nullable_git_sha_schema(
-    generator: &mut schemars::SchemaGenerator,
-) -> schemars::Schema {
-    let mut schema = git_sha_schema(generator);
-    schema.insert("type".into(), serde_json::json!(["string", "null"]));
-    schema
 }
 
 fn provider_id_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {

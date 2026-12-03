@@ -41,53 +41,6 @@ const RELIST_PAUSES: [Duration; 7] = [
     Duration::from_millis(640),
 ];
 
-/// The request that makes an app-server rebuild the hooks of every conversation it holds. It
-/// writes nothing; it also re-reads the rest of the user config for those conversations.
-fn reload_request() -> (&'static str, Value) {
-    (
-        "config/batchWrite",
-        json!({"edits":[],"reloadUserConfig":true}),
-    )
-}
-
-/// Asks the running Codex daemon of the Codex home `home` to reload hook trust into the
-/// conversations it holds, once, right after ReviewQ changed that trust. Starts no daemon:
-/// with none running there is nothing to reload. A failure only leaves those conversations
-/// as they were, so it is ignored.
-pub(in crate::providers::codex) async fn reload_open_conversations(executable: &Path, home: &Path) {
-    let Ok(home) = home.canonicalize() else {
-        return;
-    };
-    let (method, params) = reload_request();
-    let _ = timeout(
-        RELOAD_DEADLINE,
-        request_once(executable, &home, method, params),
-    )
-    .await;
-}
-
-/// The request that asks a daemon session whether `hooks/list` honours `threadId`: the hooks
-/// of a conversation that cannot exist. A Codex that scopes the list by conversation, 0.166.0
-/// and later, answers that it has no such thread; an older one ignores the field and lists
-/// the hooks on disk, which say nothing of any conversation.
-fn scope_probe() -> (&'static str, Value) {
-    let thread = uuid::Uuid::new_v4().to_string();
-    ("hooks/list", json!({"threadId": thread}))
-}
-
-/// Whether the reply frame to `scope_probe` shows a daemon that lists one conversation's
-/// hooks. Only the refusal Codex gives for an unknown thread counts: an invalid-request error
-/// whose message starts "thread not found", as every Codex from 0.166.0 words it. Any other
-/// answer, such as the same error code for an unknown method, leaves every reading on that
-/// session unconfirmed.
-fn scopes_by_thread(reply: &Value) -> bool {
-    reply.pointer("/error/code").and_then(Value::as_i64) == Some(-32600)
-        && reply
-            .pointer("/error/message")
-            .and_then(Value::as_str)
-            .is_some_and(|message| message.starts_with("thread not found"))
-}
-
 /// What one conversation's app-server shows of ReviewQ's hooks there.
 #[derive(Debug, Eq, PartialEq)]
 enum ThreadHooks {
@@ -212,6 +165,53 @@ impl Codex {
             _ => false,
         }
     }
+}
+
+/// Asks the running Codex daemon of the Codex home `home` to reload hook trust into the
+/// conversations it holds, once, right after ReviewQ changed that trust. Starts no daemon:
+/// with none running there is nothing to reload. A failure only leaves those conversations
+/// as they were, so it is ignored.
+pub(in crate::providers::codex) async fn reload_open_conversations(executable: &Path, home: &Path) {
+    let Ok(home) = home.canonicalize() else {
+        return;
+    };
+    let (method, params) = reload_request();
+    let _ = timeout(
+        RELOAD_DEADLINE,
+        request_once(executable, &home, method, params),
+    )
+    .await;
+}
+
+/// The request that makes an app-server rebuild the hooks of every conversation it holds. It
+/// writes nothing; it also re-reads the rest of the user config for those conversations.
+fn reload_request() -> (&'static str, Value) {
+    (
+        "config/batchWrite",
+        json!({"edits":[],"reloadUserConfig":true}),
+    )
+}
+
+/// The request that asks a daemon session whether `hooks/list` honours `threadId`: the hooks
+/// of a conversation that cannot exist. A Codex that scopes the list by conversation, 0.166.0
+/// and later, answers that it has no such thread; an older one ignores the field and lists
+/// the hooks on disk, which say nothing of any conversation.
+fn scope_probe() -> (&'static str, Value) {
+    let thread = uuid::Uuid::new_v4().to_string();
+    ("hooks/list", json!({"threadId": thread}))
+}
+
+/// Whether the reply frame to `scope_probe` shows a daemon that lists one conversation's
+/// hooks. Only the refusal Codex gives for an unknown thread counts: an invalid-request error
+/// whose message starts "thread not found", as every Codex from 0.166.0 words it. Any other
+/// answer, such as the same error code for an unknown method, leaves every reading on that
+/// session unconfirmed.
+fn scopes_by_thread(reply: &Value) -> bool {
+    reply.pointer("/error/code").and_then(Value::as_i64) == Some(-32600)
+        && reply
+            .pointer("/error/message")
+            .and_then(Value::as_str)
+            .is_some_and(|message| message.starts_with("thread not found"))
 }
 
 /// When Codex created the conversation `id`, read from the ID itself: the first 48 bits of a

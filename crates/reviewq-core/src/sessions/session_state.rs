@@ -9,6 +9,14 @@ use crate::providers::agents::capabilities::{Delivery, Metadata};
 use crate::providers::agents::registry::RegisteredAgent;
 use crate::reports::passes::{lead_started, mark_started};
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SessionState {
+    Idle,
+    Working,
+    Blocked,
+    Failed,
+}
+
 /// Bounded presentation facts observed from the agent's exact session.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct SessionMetadata {
@@ -23,14 +31,6 @@ pub struct SessionMetadata {
 pub struct SessionActivity {
     pub phase: SessionState,
     pub has_questions: bool,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum SessionState {
-    Idle,
-    Working,
-    Blocked,
-    Failed,
 }
 
 /// What a lead's change of state means for its run's open pass.
@@ -53,13 +53,6 @@ pub(crate) struct SessionFacts {
     pub(crate) reports_presence: bool,
     /// Messages wait while another session of the run works or holds an open question.
     pub(crate) run_activity_holds_messages: bool,
-}
-
-/// Whether ReviewQ sends messages to the session `key` itself, as its stored facts say.
-pub(crate) fn sends_directly(db: &Connection, key: &str) -> Result<bool, Error> {
-    Ok(db
-        .prepare_cached("SELECT delivery='direct' FROM sessions WHERE session_key=?1")?
-        .query_row([key], |row| row.get(0))?)
 }
 
 impl SessionFacts {
@@ -95,12 +88,11 @@ impl SessionFacts {
     }
 }
 
-/// How a session's row stores the way messages reach it.
-fn delivery_label(delivery: Delivery) -> &'static str {
-    match delivery {
-        Delivery::Direct => "direct",
-        Delivery::Polling => "polling",
-    }
+/// Whether ReviewQ sends messages to the session `key` itself, as its stored facts say.
+pub(crate) fn sends_directly(db: &Connection, key: &str) -> Result<bool, Error> {
+    Ok(db
+        .prepare_cached("SELECT delivery='direct' FROM sessions WHERE session_key=?1")?
+        .query_row([key], |row| row.get(0))?)
 }
 
 /// Stores a session's observed state and returns whether it changed. When the session is its
@@ -234,4 +226,12 @@ pub(crate) fn record_metadata(
         ],
     )?;
     Ok(changed != 0)
+}
+
+/// How a session's row stores the way messages reach it.
+fn delivery_label(delivery: Delivery) -> &'static str {
+    match delivery {
+        Delivery::Direct => "direct",
+        Delivery::Polling => "polling",
+    }
 }

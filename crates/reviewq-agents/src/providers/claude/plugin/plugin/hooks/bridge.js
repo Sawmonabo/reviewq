@@ -1,19 +1,3 @@
-async function programArgv($) {
-  const home = await $.env.get("HOME");
-  const binary = await $.env.get("REVIEWQ_BIN");
-  if (!home?.startsWith("/") || (binary && !binary.startsWith("/"))) {
-    return undefined;
-  }
-  return [binary || `${home}/.local/bin/reviewq`, "internal"];
-}
-
-// `state` names the session and carries the companion's proof: a secret made with its
-// generation that Claude Code holds with the session's plugin state. It reaches the helper on standard input,
-// never in argv or the environment, which other processes of the same user can read.
-function withProof(state, value) {
-  return state.proof ? { ...value, proof: state.proof } : value;
-}
-
 export async function invoke($, action, state, value, timeoutMs = 5000) {
   try {
     const argv = await programArgv($);
@@ -70,4 +54,20 @@ export async function waitForQuestion($, state, address, questions, signal) {
     signal.removeEventListener("abort", end);
   }
   return stdout && !signal.aborted ? JSON.parse(stdout).data : undefined;
+}
+
+async function programArgv($) {
+  const home = await $.env.get("HOME");
+  const binary = await $.env.get("REVIEWQ_BIN");
+  if (!home?.startsWith("/") || (binary && !binary.startsWith("/"))) {
+    return undefined;
+  }
+  return [binary || `${home}/.local/bin/reviewq`, "internal"];
+}
+
+// `state` names the session and carries the companion's proof: a secret made with its
+// generation that Claude Code holds with the session's plugin state. It reaches the helper on standard input,
+// never in argv or the environment, which other processes of the same user can read.
+function withProof(state, value) {
+  return state.proof ? { ...value, proof: state.proof } : value;
 }

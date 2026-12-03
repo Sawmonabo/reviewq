@@ -44,6 +44,9 @@ pub(in crate::sessions) use resume::{
     advance, current, read_authorization, refresh_allowance, requirements,
 };
 
+/// Why a lead's turn failed and how its episode stands, as the wire names them too.
+pub use reviewq_protocol::api::sessions::{Kind as RecoveryKind, RecoveryState};
+
 mod resume;
 
 const IN_SCOPE:&str="
@@ -52,9 +55,6 @@ const IN_SCOPE:&str="
    AND EXISTS(SELECT 1 FROM settings_projects p WHERE p.origin=r.origin AND p.project_id=r.project_id)
    AND NOT EXISTS(SELECT 1 FROM runs newer JOIN runs original ON original.run_id=e.run_id
       WHERE newer.review_id=e.review_id AND (newer.started_at_ms,newer.run_id)>(original.started_at_ms,original.run_id))";
-
-/// Why a lead's turn failed and how its episode stands, as the wire names them too.
-pub use reviewq_protocol::api::sessions::{Kind as RecoveryKind, RecoveryState};
 
 labelled!(
     /// Why an episode was cancelled, completed, disabled or is still waiting: the text stored in
@@ -324,117 +324,6 @@ impl Sessions<'_> {
     }
 }
 
-/// The agents whose leads ReviewQ resumes, in the registry's order.
-fn resuming(core: &Core) -> Result<Vec<ProviderId>, Error> {
-    Ok(core
-        .providers()?
-        .agents()
-        .iter()
-        .filter(|agent| agent.recovers_lost_session)
-        .map(|agent| agent.id.clone())
-        .collect())
-}
-
-/// The lead `session` of `run`, of one of the agents in `resuming`, whose recovery the actor
-/// may change.
-fn target(
-    db: &Connection,
-    actor: &Actor,
-    run: &RunId,
-    session: &SessionKey,
-    resuming: &[ProviderId],
-) -> Result<LeadTarget, Error> {
-    let lead = lead(db, actor, run, session)?;
-    if !resuming.contains(lead.binding().identity().provider()) {
-        return Err(Error::NotFound);
-    }
-    Ok(lead)
-}
-
-/// The lead `session` of `run`, when the actor may read it.
-fn lead(
-    db: &Connection,
-    actor: &Actor,
-    run: &RunId,
-    session: &SessionKey,
-) -> Result<LeadTarget, Error> {
-    let lead = crate::sessions::lead_for_run(db, run)?.ok_or(Error::NotFound)?;
-    if lead.session_key() != session {
-        return Err(Error::NotFound);
-    }
-    allow_target(db, actor, &lead)?;
-    Ok(lead)
-}
-
-fn preferences(db: &Connection) -> Result<Preferences, Error> {
-    let (revision, automatic) = db
-        .query_row(
-            "SELECT revision,automatic FROM recovery_preferences WHERE singleton=1",
-            [],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .optional()?
-        .unwrap_or((1, false));
-    Ok(Preferences {
-        revision: revision_for(revision)?,
-        automatic,
-    })
-}
-
-fn set_preferences(
-    tx: &mut WriteTransaction<'_>,
-    expected: Revision,
-    automatic: bool,
-) -> Result<Snapshot<Preferences>, Error> {
-    let db = &**tx;
-    let old = preferences(db)?;
-    if old.revision != expected {
-        return Err(Error::StaleRevision);
-    }
-    if old.automatic == automatic {
-        return snapshot(db, old);
-    }
-    let now = unix_millis().ok_or(Error::Internal)?;
-    let next = expected.checked_add(1).ok_or(Error::Internal)?;
-    db.execute(
-        "INSERT INTO recovery_preferences VALUES(1,?1,?2)
-         ON CONFLICT(singleton) DO UPDATE SET revision=excluded.revision,automatic=excluded.automatic",
-        params![next.as_sqlite_integer(),automatic],
-    )?;
-    if automatic {
-        db.execute(
-            "UPDATE recovery_episodes SET state='waiting',reason=NULL,due_at_ms=?1,revision=revision+1
-             WHERE state='disabled' AND delivery_id IS NULL", [now],
-        )?;
-    } else {
-        db.execute(
-            &format!(
-                "UPDATE recovery_episodes SET state='disabled',reason='{}',due_at_ms=NULL,revision=revision+1
-             WHERE state IN ('waiting','queued')",
-                RecoveryReason::Disabled
-            ),
-            [],
-        )?;
-    }
-    tx.touch(crate::sessions::DELIVERY);
-    queue::advance(tx)?;
-    crate::events::record(
-        tx,
-        &[
-            ResourceKey::Settings,
-            ResourceKey::Queue,
-            ResourceKey::Run(None),
-        ],
-    )?;
-    snapshot(
-        tx,
-        Preferences {
-            revision: next,
-            automatic,
-        },
-    )
-}
-
 pub(crate) fn observe_failure(
     tx: &mut WriteTransaction<'_>,
     session: &TranscriptSession,
@@ -591,6 +480,130 @@ pub(in crate::sessions) fn cancel(
     Ok(())
 }
 
+pub(crate) fn emit(tx: &mut WriteTransaction<'_>, lead: &LeadTarget) -> Result<(), Error> {
+    queue::advance(tx)?;
+    crate::events::record(
+        tx,
+        &[
+            ResourceKey::Queue,
+            ResourceKey::Run(Some(lead.run_id().clone())),
+            ResourceKey::Review(Some(lead.review_id().clone())),
+        ],
+    )?;
+    Ok(())
+}
+
+/// The agents whose leads ReviewQ resumes, in the registry's order.
+fn resuming(core: &Core) -> Result<Vec<ProviderId>, Error> {
+    Ok(core
+        .providers()?
+        .agents()
+        .iter()
+        .filter(|agent| agent.recovers_lost_session)
+        .map(|agent| agent.id.clone())
+        .collect())
+}
+
+/// The lead `session` of `run`, of one of the agents in `resuming`, whose recovery the actor
+/// may change.
+fn target(
+    db: &Connection,
+    actor: &Actor,
+    run: &RunId,
+    session: &SessionKey,
+    resuming: &[ProviderId],
+) -> Result<LeadTarget, Error> {
+    let lead = lead(db, actor, run, session)?;
+    if !resuming.contains(lead.binding().identity().provider()) {
+        return Err(Error::NotFound);
+    }
+    Ok(lead)
+}
+
+/// The lead `session` of `run`, when the actor may read it.
+fn lead(
+    db: &Connection,
+    actor: &Actor,
+    run: &RunId,
+    session: &SessionKey,
+) -> Result<LeadTarget, Error> {
+    let lead = crate::sessions::lead_for_run(db, run)?.ok_or(Error::NotFound)?;
+    if lead.session_key() != session {
+        return Err(Error::NotFound);
+    }
+    allow_target(db, actor, &lead)?;
+    Ok(lead)
+}
+
+fn preferences(db: &Connection) -> Result<Preferences, Error> {
+    let (revision, automatic) = db
+        .query_row(
+            "SELECT revision,automatic FROM recovery_preferences WHERE singleton=1",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?
+        .unwrap_or((1, false));
+    Ok(Preferences {
+        revision: revision_for(revision)?,
+        automatic,
+    })
+}
+
+fn set_preferences(
+    tx: &mut WriteTransaction<'_>,
+    expected: Revision,
+    automatic: bool,
+) -> Result<Snapshot<Preferences>, Error> {
+    let db = &**tx;
+    let old = preferences(db)?;
+    if old.revision != expected {
+        return Err(Error::StaleRevision);
+    }
+    if old.automatic == automatic {
+        return snapshot(db, old);
+    }
+    let now = unix_millis().ok_or(Error::Internal)?;
+    let next = expected.checked_add(1).ok_or(Error::Internal)?;
+    db.execute(
+        "INSERT INTO recovery_preferences VALUES(1,?1,?2)
+         ON CONFLICT(singleton) DO UPDATE SET revision=excluded.revision,automatic=excluded.automatic",
+        params![next.as_sqlite_integer(),automatic],
+    )?;
+    if automatic {
+        db.execute(
+            "UPDATE recovery_episodes SET state='waiting',reason=NULL,due_at_ms=?1,revision=revision+1
+             WHERE state='disabled' AND delivery_id IS NULL", [now],
+        )?;
+    } else {
+        db.execute(
+            &format!(
+                "UPDATE recovery_episodes SET state='disabled',reason='{}',due_at_ms=NULL,revision=revision+1
+             WHERE state IN ('waiting','queued')",
+                RecoveryReason::Disabled
+            ),
+            [],
+        )?;
+    }
+    tx.touch(crate::sessions::DELIVERY);
+    queue::advance(tx)?;
+    crate::events::record(
+        tx,
+        &[
+            ResourceKey::Settings,
+            ResourceKey::Queue,
+            ResourceKey::Run(None),
+        ],
+    )?;
+    snapshot(
+        tx,
+        Preferences {
+            revision: next,
+            automatic,
+        },
+    )
+}
+
 fn latest(db: &Connection, lead: &LeadTarget) -> Result<Option<Episode>, Error> {
     let mut query=db.prepare_cached(
         "SELECT episode_id,revision,failed_turn_id,kind,state,reason,due_at_ms FROM recovery_episodes
@@ -709,17 +722,4 @@ fn project_episode(value: Episode) -> Result<WireEpisode, Error> {
 
 fn revision_for(value: i64) -> Result<Revision, Error> {
     Revision::try_from(value).map_err(|_| Error::Internal)
-}
-
-pub(crate) fn emit(tx: &mut WriteTransaction<'_>, lead: &LeadTarget) -> Result<(), Error> {
-    queue::advance(tx)?;
-    crate::events::record(
-        tx,
-        &[
-            ResourceKey::Queue,
-            ResourceKey::Run(Some(lead.run_id().clone())),
-            ResourceKey::Review(Some(lead.review_id().clone())),
-        ],
-    )?;
-    Ok(())
 }

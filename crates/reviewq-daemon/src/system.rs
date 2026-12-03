@@ -21,30 +21,6 @@ use crate::installation::{Installation, InstallationLock};
 /// How long Quit waits for ReviewQ's own stop signal once systemd has been asked.
 const STOP_SIGNAL: Duration = Duration::from_secs(2);
 
-/// Why a System page change was refused before anything changed. Its text is the sentence the
-/// page shows.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) enum SystemRefusal {
-    /// The process is not the installed service.
-    NotInstalled,
-    /// An install, update or uninstall holds the install lock.
-    InstallRunning,
-    /// An uninstall check failed; the text says what to do.
-    Blocked(String),
-}
-
-impl Display for SystemRefusal {
-    fn fmt(&self, output: &mut Formatter<'_>) -> fmt::Result {
-        output.write_str(match self {
-            Self::NotInstalled => "Available in the installed app.",
-            Self::InstallRunning => {
-                "An install or uninstall is running. Try again when it finishes."
-            }
-            Self::Blocked(message) => message,
-        })
-    }
-}
-
 pub(crate) struct System {
     mode: SystemMode,
     installation: Arc<dyn Installation>,
@@ -167,6 +143,30 @@ impl System {
                     Err(error) => Err(failed(error)),
                 },
             }
+        })
+    }
+}
+
+/// Why a System page change was refused before anything changed. Its text is the sentence the
+/// page shows.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) enum SystemRefusal {
+    /// The process is not the installed service.
+    NotInstalled,
+    /// An install, update or uninstall holds the install lock.
+    InstallRunning,
+    /// An uninstall check failed; the text says what to do.
+    Blocked(String),
+}
+
+impl Display for SystemRefusal {
+    fn fmt(&self, output: &mut Formatter<'_>) -> fmt::Result {
+        output.write_str(match self {
+            Self::NotInstalled => "Available in the installed app.",
+            Self::InstallRunning => {
+                "An install or uninstall is running. Try again when it finishes."
+            }
+            Self::Blocked(message) => message,
         })
     }
 }

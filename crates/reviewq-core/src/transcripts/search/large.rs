@@ -25,13 +25,6 @@ pub struct LargeRecords {
     retained: Option<RetainedRecord>,
 }
 
-struct RetainedRecord {
-    owner: SessionTarget,
-    source: SourceObservation,
-    touched: Instant,
-    window: RecordWindow,
-}
-
 impl LargeRecords {
     pub fn new(directory: PathBuf) -> Self {
         Self {
@@ -99,18 +92,17 @@ impl LargeRecords {
     }
 }
 
+struct RetainedRecord {
+    owner: SessionTarget,
+    source: SourceObservation,
+    touched: Instant,
+    window: RecordWindow,
+}
+
 pub struct StagedBody {
     pub key: u16,
     pub file: File,
     _reservation: Reservation,
-}
-
-struct Reservation;
-
-impl Drop for Reservation {
-    fn drop(&mut self) {
-        RESERVED.store(false, Ordering::Release);
-    }
 }
 
 impl StagedBody {
@@ -158,6 +150,14 @@ impl StagedBody {
             file,
             _reservation: reservation,
         })
+    }
+}
+
+struct Reservation;
+
+impl Drop for Reservation {
+    fn drop(&mut self) {
+        RESERVED.store(false, Ordering::Release);
     }
 }
 

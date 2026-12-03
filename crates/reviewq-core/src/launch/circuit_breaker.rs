@@ -26,116 +26,11 @@ use crate::Error;
 const FIRST_PAUSE: Duration = Duration::from_secs(2);
 const LAST_PAUSE: Duration = Duration::from_secs(60);
 
-/// The agents' breakers by agent ID, each made closed when a launch of its agent first
-/// enters the line.
-pub(super) struct CircuitBreakers {
-    slots: Arc<Semaphore>,
-    by_agent: Mutex<HashMap<ProviderId, Arc<CircuitBreaker>>>,
-}
-
-impl CircuitBreakers {
-    pub(super) fn new(slots: Arc<Semaphore>) -> Self {
-        Self {
-            slots,
-            by_agent: Mutex::default(),
-        }
-    }
-
-    /// The breaker of the agent `host`, made with `name` as what it logs the agent by, or else
-    /// its ID.
-    pub(super) fn breaker(
-        &self,
-        host: &ProviderId,
-        name: Option<&'static str>,
-    ) -> Arc<CircuitBreaker> {
-        let mut breakers = self
-            .by_agent
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(breaker) = breakers.get(host) {
-            return breaker.clone();
-        }
-        let breaker = Arc::new(CircuitBreaker {
-            slots: self.slots.clone(),
-            name: name.map_or_else(|| Cow::Owned(host.to_string()), Cow::Borrowed),
-            state: Mutex::default(),
-        });
-        breakers.insert(host.clone(), breaker.clone());
-        breaker
-    }
-
-    /// What the breaker of `host` waits out while it is open.
-    pub(super) fn cause(&self, host: &ProviderId) -> Option<WaitCause> {
-        let breakers = self
-            .by_agent
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        breakers.get(host).and_then(|breaker| breaker.cause())
-    }
-}
-
 pub(super) struct CircuitBreaker {
     slots: Arc<Semaphore>,
     /// The agent's name in what the breaker logs.
     name: Cow<'static, str>,
     state: Mutex<State>,
-}
-
-#[derive(Default)]
-struct State {
-    closed: Option<Closed>,
-    /// Counts each closing and opening, so a timer or a probe of an earlier closing does
-    /// nothing.
-    episode: u64,
-    /// Counts each wait set, so only the timer of the latest one lets a launch try.
-    timers: u64,
-    /// Breaks ties between launches that entered the line in the same millisecond.
-    arrivals: u64,
-}
-
-struct Closed {
-    cause: WaitCause,
-    pause: Duration,
-    /// When the current wait ends.
-    due: Instant,
-    /// How often the launch whose failure set the current wait had failed before it: one
-    /// that failed less often is let try after at most `FIRST_PAUSE`.
-    set_by: u32,
-    /// One launch is trying.
-    probing: bool,
-    /// By how often each failed, when it entered the line, and arrival.
-    waiting: BTreeMap<(u32, i64, u64), Waiter>,
-}
-
-struct Waiter {
-    go: oneshot::Sender<Go>,
-    place: Arc<Place>,
-    /// When its own pause after its last failure ends.
-    ready: Instant,
-}
-
-/// A launch let through the breaker: its slot, asked for in order, and whether it tries alone.
-/// A launch whose own pause has not ended gets `Slot::Breaker`, to wait it out and come back.
-pub(super) struct Go {
-    pub(super) slot: Slot,
-    pub(super) probe: Option<Probe>,
-}
-
-/// The one launch trying while its breaker is open. Dropped without a report, as when it is
-/// withdrawn, its wait ends, or it ends for a reason that says nothing of the failure, it lets
-/// the next launch try at once.
-pub(super) struct Probe {
-    breaker: Arc<CircuitBreaker>,
-    episode: u64,
-    reported: bool,
-}
-
-impl Drop for Probe {
-    fn drop(&mut self) {
-        if !self.reported {
-            self.breaker.lost(self.episode);
-        }
-    }
 }
 
 impl CircuitBreaker {
@@ -362,6 +257,111 @@ impl CircuitBreaker {
             }
         }
         self.release_probe(episode);
+    }
+}
+
+/// The agents' breakers by agent ID, each made closed when a launch of its agent first
+/// enters the line.
+pub(super) struct CircuitBreakers {
+    slots: Arc<Semaphore>,
+    by_agent: Mutex<HashMap<ProviderId, Arc<CircuitBreaker>>>,
+}
+
+impl CircuitBreakers {
+    pub(super) fn new(slots: Arc<Semaphore>) -> Self {
+        Self {
+            slots,
+            by_agent: Mutex::default(),
+        }
+    }
+
+    /// The breaker of the agent `host`, made with `name` as what it logs the agent by, or else
+    /// its ID.
+    pub(super) fn breaker(
+        &self,
+        host: &ProviderId,
+        name: Option<&'static str>,
+    ) -> Arc<CircuitBreaker> {
+        let mut breakers = self
+            .by_agent
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(breaker) = breakers.get(host) {
+            return breaker.clone();
+        }
+        let breaker = Arc::new(CircuitBreaker {
+            slots: self.slots.clone(),
+            name: name.map_or_else(|| Cow::Owned(host.to_string()), Cow::Borrowed),
+            state: Mutex::default(),
+        });
+        breakers.insert(host.clone(), breaker.clone());
+        breaker
+    }
+
+    /// What the breaker of `host` waits out while it is open.
+    pub(super) fn cause(&self, host: &ProviderId) -> Option<WaitCause> {
+        let breakers = self
+            .by_agent
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        breakers.get(host).and_then(|breaker| breaker.cause())
+    }
+}
+
+#[derive(Default)]
+struct State {
+    closed: Option<Closed>,
+    /// Counts each closing and opening, so a timer or a probe of an earlier closing does
+    /// nothing.
+    episode: u64,
+    /// Counts each wait set, so only the timer of the latest one lets a launch try.
+    timers: u64,
+    /// Breaks ties between launches that entered the line in the same millisecond.
+    arrivals: u64,
+}
+
+struct Closed {
+    cause: WaitCause,
+    pause: Duration,
+    /// When the current wait ends.
+    due: Instant,
+    /// How often the launch whose failure set the current wait had failed before it: one
+    /// that failed less often is let try after at most `FIRST_PAUSE`.
+    set_by: u32,
+    /// One launch is trying.
+    probing: bool,
+    /// By how often each failed, when it entered the line, and arrival.
+    waiting: BTreeMap<(u32, i64, u64), Waiter>,
+}
+
+struct Waiter {
+    go: oneshot::Sender<Go>,
+    place: Arc<Place>,
+    /// When its own pause after its last failure ends.
+    ready: Instant,
+}
+
+/// A launch let through the breaker: its slot, asked for in order, and whether it tries alone.
+/// A launch whose own pause has not ended gets `Slot::Breaker`, to wait it out and come back.
+pub(super) struct Go {
+    pub(super) slot: Slot,
+    pub(super) probe: Option<Probe>,
+}
+
+/// The one launch trying while its breaker is open. Dropped without a report, as when it is
+/// withdrawn, its wait ends, or it ends for a reason that says nothing of the failure, it lets
+/// the next launch try at once.
+pub(super) struct Probe {
+    breaker: Arc<CircuitBreaker>,
+    episode: u64,
+    reported: bool,
+}
+
+impl Drop for Probe {
+    fn drop(&mut self) {
+        if !self.reported {
+            self.breaker.lost(self.episode);
+        }
     }
 }
 

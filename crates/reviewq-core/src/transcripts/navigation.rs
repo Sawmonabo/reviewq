@@ -23,6 +23,23 @@ use super::source::{Bookmark, SourceAnchor};
 use crate::actor::Actor;
 use crate::{Core, Error};
 
+pub enum Navigation {
+    Overview {
+        generation: String,
+        total: u64,
+        complete: bool,
+        groups: Vec<PromptGroup>,
+        next: Option<PromptPosition>,
+        source: Option<SourceAnchor>,
+    },
+    Previews {
+        generation: String,
+        complete: bool,
+        items: Vec<PromptPreview>,
+        next: Option<PromptPosition>,
+    },
+}
+
 /// A navigation read: the overview from its start or from an overview cursor, or the
 /// previews of one group from its cursor.
 pub struct NavigationRequest {
@@ -66,23 +83,6 @@ pub struct PromptPreview {
     pub text: String,
     pub anchor: Bookmark,
     pub after: PromptPosition,
-}
-
-pub enum Navigation {
-    Overview {
-        generation: String,
-        total: u64,
-        complete: bool,
-        groups: Vec<PromptGroup>,
-        next: Option<PromptPosition>,
-        source: Option<SourceAnchor>,
-    },
-    Previews {
-        generation: String,
-        complete: bool,
-        items: Vec<PromptPreview>,
-        next: Option<PromptPosition>,
-    },
 }
 
 impl Transcripts<'_> {

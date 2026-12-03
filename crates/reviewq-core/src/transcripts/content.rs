@@ -16,6 +16,13 @@ use super::{Transcripts, page};
 use crate::actor::Actor;
 use crate::{Core, Error};
 
+#[derive(Clone, Debug)]
+pub struct Content {
+    pub generation: String,
+    pub text: String,
+    pub next_offset: Option<u64>,
+}
+
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub struct FileContentRef {
     pub generation: String,
@@ -46,13 +53,6 @@ pub struct LiveContentRef {
     pub entry: InputId,
     pub part: Option<u16>,
     pub hash: ReportHash,
-}
-
-#[derive(Clone, Debug)]
-pub struct Content {
-    pub generation: String,
-    pub text: String,
-    pub next_offset: Option<u64>,
 }
 
 /// A content read: the sealed reference a page gave and, for a continued read, the cursor of

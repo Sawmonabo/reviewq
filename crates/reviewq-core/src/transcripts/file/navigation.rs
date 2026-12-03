@@ -268,6 +268,60 @@ pub fn extend(
     Ok(checkpoint)
 }
 
+pub fn plan(source: &FileSource, cancel: &AtomicBool) -> Result<Plan, Error> {
+    let anchor = head(source, None, cancel)?.anchor;
+    let complete = anchor.file.high_water;
+    let mut offset = complete;
+    let mut budget = READ_BUDGET;
+    for _ in 0..MAX_RECORDS {
+        if offset == 0 || budget == 0 {
+            break;
+        }
+        let start = reader::end_of_line(&source.file, offset - 1, &mut budget, cancel)?;
+        if let Some(record) = record(source, start, offset, 2048, cancel)
+            && let Some(part) = record
+                .parts
+                .into_iter()
+                .rev()
+                .find(|part| matches!(part.kind, VisiblePartKind::Plan))
+        {
+            let position = position::file_position(&source.file, start, complete)?;
+            let text = position::readable_prefix(&part.body.picked)?.to_owned();
+            let content = (part.body.bytes > text.len() as u64).then(|| {
+                ContentReference::File(FileContentRef {
+                    entry: record.id.clone(),
+                    part: Some(part.index),
+                    generation: anchor.generation.clone(),
+                    position,
+                })
+            });
+            return Ok(Plan {
+                generation: anchor.generation,
+                tasks: None,
+                entry: Some((
+                    record.id,
+                    VisiblePart {
+                        index: part.index,
+                        kind: part.kind,
+                        text_bytes: part.body.bytes,
+                        text,
+                        content,
+                    },
+                )),
+            });
+        }
+        offset = start;
+    }
+    if offset != 0 {
+        return Err(Error::Unavailable);
+    }
+    Ok(Plan {
+        generation: anchor.generation,
+        entry: None,
+        tasks: None,
+    })
+}
+
 fn overview(
     source: &FileSource,
     generation: String,
@@ -418,60 +472,6 @@ fn previews(
         complete: next.is_none(),
         items,
         next,
-    })
-}
-
-pub fn plan(source: &FileSource, cancel: &AtomicBool) -> Result<Plan, Error> {
-    let anchor = head(source, None, cancel)?.anchor;
-    let complete = anchor.file.high_water;
-    let mut offset = complete;
-    let mut budget = READ_BUDGET;
-    for _ in 0..MAX_RECORDS {
-        if offset == 0 || budget == 0 {
-            break;
-        }
-        let start = reader::end_of_line(&source.file, offset - 1, &mut budget, cancel)?;
-        if let Some(record) = record(source, start, offset, 2048, cancel)
-            && let Some(part) = record
-                .parts
-                .into_iter()
-                .rev()
-                .find(|part| matches!(part.kind, VisiblePartKind::Plan))
-        {
-            let position = position::file_position(&source.file, start, complete)?;
-            let text = position::readable_prefix(&part.body.picked)?.to_owned();
-            let content = (part.body.bytes > text.len() as u64).then(|| {
-                ContentReference::File(FileContentRef {
-                    entry: record.id.clone(),
-                    part: Some(part.index),
-                    generation: anchor.generation.clone(),
-                    position,
-                })
-            });
-            return Ok(Plan {
-                generation: anchor.generation,
-                tasks: None,
-                entry: Some((
-                    record.id,
-                    VisiblePart {
-                        index: part.index,
-                        kind: part.kind,
-                        text_bytes: part.body.bytes,
-                        text,
-                        content,
-                    },
-                )),
-            });
-        }
-        offset = start;
-    }
-    if offset != 0 {
-        return Err(Error::Unavailable);
-    }
-    Ok(Plan {
-        generation: anchor.generation,
-        entry: None,
-        tasks: None,
     })
 }
 

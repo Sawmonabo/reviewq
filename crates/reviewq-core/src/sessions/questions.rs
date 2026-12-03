@@ -512,6 +512,26 @@ pub(crate) fn active_async(
     agent_questions::list(db, session, None, true)
 }
 
+/// The stable ID of one question an agent asked, from its conversation, turn and item.
+pub fn request_id(thread: &str, turn: &str, item: &str) -> String {
+    let mut digest = Sha256::new();
+    for field in [thread, turn, item] {
+        digest.update((field.len() as u64).to_be_bytes());
+        digest.update(field.as_bytes());
+    }
+    ReportHash::from_sha256(digest.finalize().into()).to_string()
+}
+
+/// Whether `text` is nonempty, at most `limit` bytes, and free of control characters other
+/// than line breaks and tabs when `multiline`.
+pub fn visible(text: &str, limit: usize, multiline: bool) -> bool {
+    !text.is_empty()
+        && text.len() <= limit
+        && !text
+            .chars()
+            .any(|ch| ch.is_control() && !(multiline && matches!(ch, '\n' | '\r' | '\t')))
+}
+
 /// The agent's questions part when it can serve the questions of `identity`'s session here:
 /// it is set up and supports the session.
 fn served<'a>(
@@ -578,24 +598,4 @@ fn validate_request(request: Option<&str>) -> Result<(), Error> {
         return Err(Error::InvalidRequest);
     }
     Ok(())
-}
-
-/// The stable ID of one question an agent asked, from its conversation, turn and item.
-pub fn request_id(thread: &str, turn: &str, item: &str) -> String {
-    let mut digest = Sha256::new();
-    for field in [thread, turn, item] {
-        digest.update((field.len() as u64).to_be_bytes());
-        digest.update(field.as_bytes());
-    }
-    ReportHash::from_sha256(digest.finalize().into()).to_string()
-}
-
-/// Whether `text` is nonempty, at most `limit` bytes, and free of control characters other
-/// than line breaks and tabs when `multiline`.
-pub fn visible(text: &str, limit: usize, multiline: bool) -> bool {
-    !text.is_empty()
-        && text.len() <= limit
-        && !text
-            .chars()
-            .any(|ch| ch.is_control() && !(multiline && matches!(ch, '\n' | '\r' | '\t')))
 }

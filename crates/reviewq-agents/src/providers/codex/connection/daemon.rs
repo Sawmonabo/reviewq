@@ -44,14 +44,6 @@ pub(super) struct Daemon {
     pub(super) owner: u32,
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Discovery {
-    status: String,
-    socket_path: PathBuf,
-    app_server_version: Option<String>,
-}
-
 impl Daemon {
     pub(super) async fn run(
         self,
@@ -249,6 +241,14 @@ impl Daemon {
         }
         Ok(discovery)
     }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Discovery {
+    status: String,
+    socket_path: PathBuf,
+    app_server_version: Option<String>,
 }
 
 /// The user whose Codex daemon ReviewQ may talk to for the Codex home `home`, a real

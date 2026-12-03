@@ -19,156 +19,6 @@ let recheck = false;
 // Why Claude Code refused this session's tools, until a registration succeeds.
 let toolsRefused;
 
-function reset() {
-  timer?.cancel();
-  timer = undefined;
-  session = undefined;
-}
-
-async function current($) {
-  const id = await $.session.id();
-  if (session?.id !== id) {
-    // One read of the kept companion per session, however many hooks ask at once.
-    if (opening?.id !== id) opening = { id, companion: openPresence($, id) };
-    const companion = await opening.companion;
-    if (session?.id !== id) {
-      reset();
-      session = {
-        // `proof` proves this module's requests to ReviewQ, which keeps only its hash; see `invoke`.
-        ...companion,
-        inputRevision: 0,
-        questionCalls: new Map(),
-        linked: false,
-        lastSeen: 0,
-        label: undefined,
-      };
-      $.ui.invalidate("ui.render");
-    }
-  }
-  return session;
-}
-
-async function refresh($, target) {
-  const state = await current($);
-  const result = await invoke($, "registration", state, target);
-  if (state === session && await $.session.id() === state.id && !result.error) {
-    state.linked = !!result.linked;
-    if (result.pendingLaunch && !state.pendingUntil) {
-      state.pendingUntil = Date.now() + REGISTRATION_DEADLINE_MS;
-    }
-    if (state.linked) state.pendingUntil = undefined;
-    await $.env.set("REVIEWQ_CLAUDE_LINKED", state.linked ? state.id : "");
-    if (state.linked && !state.lastSeen) state.lastSeen = Date.now();
-    $.ui.invalidate("ui.render");
-  }
-  return result;
-}
-
-// A registered name is replaced, so a later try after a refusal starts over.
-async function registerTools($) {
-  try {
-    await registerWorkflowTools($);
-    await registerServedTools($);
-    toolsRefused = undefined;
-  } catch (error) {
-    toolsRefused = String(error?.message || error) || "no reason given";
-  }
-}
-
-function pending(state) {
-  return !!state?.pendingUntil && Date.now() < state.pendingUntil;
-}
-
-async function workflowLead($) {
-  const state = await current($);
-  if (!state.linked) await refresh($);
-  for (let attempts = 0; state === session && !state.linked && pending(state) && attempts < 3; attempts += 1) {
-    await $.clock.sleep(REGISTRATION_RETRY_MS);
-    await refresh($);
-  }
-  return state;
-}
-
-async function heartbeat($, state, allowDelivery = true) {
-  const turn = await readTurn($, state);
-  const settings = await currentSettings($, state);
-  const result = await invoke($, "heartbeat", state, {
-    generation: state.generation,
-    sequence: await keepCounters($, state, "sequence"),
-    phase: phaseOf(state),
-    hasQuestions: !!turn.question,
-    questionId: turn.question ?? null,
-    turnId: turn.turnId ?? null,
-    step: turn.step ?? null,
-    latestPromptId: turn.lastPrompt ?? null,
-    latestPromptTurnId: turn.lastPromptTurn ?? null,
-    latestPromptManual: !!turn.lastPromptTurn && !!turn.lastPromptManual,
-    model: settings?.model ?? null,
-    effort: settings?.effort ?? null,
-  });
-  if (state === session && await $.session.id() === state.id) {
-    if (result.data?.protocolVersion === 1) {
-      state.lastSeen = Date.now();
-      state.label = result.data.label;
-      if (allowDelivery) {
-        await deliver($, state, result.data.offer);
-        await reconcileChildren($, state);
-      }
-    }
-    $.ui.invalidate("ui.render");
-  }
-}
-
-// A turn this copy restored from the kept value and has heard nothing of: the copy that saw it
-// start may have gone before it ended, leaving it running there. Claude Code's prompt says
-// whether a turn runs, and only a hook that draws it hears that, so the kept turn ends from a
-// timer, while the prompt still says idle. A step or the end of the turn reaching this copy
-// shows it hears the turn's end itself.
-function settleRestored($, state) {
-  const turnId = state.restoredTurn;
-  $.clock.after(0, async () => {
-    if (state !== session || state.restoredTurn !== turnId || state.working !== false) return;
-    state.restoredTurn = undefined;
-    await keepTurn($, state, kept => kept.activeTurn === turnId ? { activeTurn: null, phase: "idle", question: null } : {});
-    if (state.linked) schedule($);
-  });
-}
-
-function hear(event) {
-  if (!event.agentId && session?.restoredTurn === event.turnId) session.restoredTurn = undefined;
-}
-
-function schedule($, delay = 0, registration = false) {
-  recheck ||= registration;
-  if (checking) return;
-  timer?.cancel();
-  timer = $.clock.after(delay, async () => {
-    timer = undefined;
-    checking = true;
-    let owner = true;
-    try {
-      const previous = session;
-      const state = await current($);
-      // A reload's copy took over: this one stops its loop.
-      owner = await newest($);
-      if (!owner) return;
-      if (recheck || state !== previous || pending(state)) {
-        recheck = false;
-        await refresh($);
-      }
-      // A lead without its tools can record nothing: with no heartbeat ReviewQ shows it offline.
-      if (toolsRefused) await registerTools($);
-      if (state === session && state.linked && !toolsRefused) await heartbeat($, state);
-    } finally {
-      checking = false;
-      if (!owner) recheck = false;
-      else if (recheck) schedule($, 0);
-      else if (session?.linked) schedule($, HEARTBEAT_MS);
-      else if (pending(session)) schedule($, REGISTRATION_RETRY_MS);
-    }
-  });
-}
-
 export function register(on) {
   on("session.start", async ($, event, next) => {
     try {
@@ -375,5 +225,155 @@ export function register(on) {
     return next({ ...event, props: { ...event.props,
       tail: event.props.tail ? `${event.props.tail} · ${suffix}` : suffix,
     } });
+  });
+}
+
+function reset() {
+  timer?.cancel();
+  timer = undefined;
+  session = undefined;
+}
+
+async function current($) {
+  const id = await $.session.id();
+  if (session?.id !== id) {
+    // One read of the kept companion per session, however many hooks ask at once.
+    if (opening?.id !== id) opening = { id, companion: openPresence($, id) };
+    const companion = await opening.companion;
+    if (session?.id !== id) {
+      reset();
+      session = {
+        // `proof` proves this module's requests to ReviewQ, which keeps only its hash; see `invoke`.
+        ...companion,
+        inputRevision: 0,
+        questionCalls: new Map(),
+        linked: false,
+        lastSeen: 0,
+        label: undefined,
+      };
+      $.ui.invalidate("ui.render");
+    }
+  }
+  return session;
+}
+
+async function refresh($, target) {
+  const state = await current($);
+  const result = await invoke($, "registration", state, target);
+  if (state === session && await $.session.id() === state.id && !result.error) {
+    state.linked = !!result.linked;
+    if (result.pendingLaunch && !state.pendingUntil) {
+      state.pendingUntil = Date.now() + REGISTRATION_DEADLINE_MS;
+    }
+    if (state.linked) state.pendingUntil = undefined;
+    await $.env.set("REVIEWQ_CLAUDE_LINKED", state.linked ? state.id : "");
+    if (state.linked && !state.lastSeen) state.lastSeen = Date.now();
+    $.ui.invalidate("ui.render");
+  }
+  return result;
+}
+
+// A registered name is replaced, so a later try after a refusal starts over.
+async function registerTools($) {
+  try {
+    await registerWorkflowTools($);
+    await registerServedTools($);
+    toolsRefused = undefined;
+  } catch (error) {
+    toolsRefused = String(error?.message || error) || "no reason given";
+  }
+}
+
+function pending(state) {
+  return !!state?.pendingUntil && Date.now() < state.pendingUntil;
+}
+
+async function workflowLead($) {
+  const state = await current($);
+  if (!state.linked) await refresh($);
+  for (let attempts = 0; state === session && !state.linked && pending(state) && attempts < 3; attempts += 1) {
+    await $.clock.sleep(REGISTRATION_RETRY_MS);
+    await refresh($);
+  }
+  return state;
+}
+
+async function heartbeat($, state, allowDelivery = true) {
+  const turn = await readTurn($, state);
+  const settings = await currentSettings($, state);
+  const result = await invoke($, "heartbeat", state, {
+    generation: state.generation,
+    sequence: await keepCounters($, state, "sequence"),
+    phase: phaseOf(state),
+    hasQuestions: !!turn.question,
+    questionId: turn.question ?? null,
+    turnId: turn.turnId ?? null,
+    step: turn.step ?? null,
+    latestPromptId: turn.lastPrompt ?? null,
+    latestPromptTurnId: turn.lastPromptTurn ?? null,
+    latestPromptManual: !!turn.lastPromptTurn && !!turn.lastPromptManual,
+    model: settings?.model ?? null,
+    effort: settings?.effort ?? null,
+  });
+  if (state === session && await $.session.id() === state.id) {
+    if (result.data?.protocolVersion === 1) {
+      state.lastSeen = Date.now();
+      state.label = result.data.label;
+      if (allowDelivery) {
+        await deliver($, state, result.data.offer);
+        await reconcileChildren($, state);
+      }
+    }
+    $.ui.invalidate("ui.render");
+  }
+}
+
+// A turn this copy restored from the kept value and has heard nothing of: the copy that saw it
+// start may have gone before it ended, leaving it running there. Claude Code's prompt says
+// whether a turn runs, and only a hook that draws it hears that, so the kept turn ends from a
+// timer, while the prompt still says idle. A step or the end of the turn reaching this copy
+// shows it hears the turn's end itself.
+function settleRestored($, state) {
+  const turnId = state.restoredTurn;
+  $.clock.after(0, async () => {
+    if (state !== session || state.restoredTurn !== turnId || state.working !== false) return;
+    state.restoredTurn = undefined;
+    await keepTurn($, state, kept => kept.activeTurn === turnId ? { activeTurn: null, phase: "idle", question: null } : {});
+    if (state.linked) schedule($);
+  });
+}
+
+function hear(event) {
+  if (!event.agentId && session?.restoredTurn === event.turnId) session.restoredTurn = undefined;
+}
+
+function schedule($, delay = 0, registration = false) {
+  recheck ||= registration;
+  if (checking) return;
+  timer?.cancel();
+  timer = $.clock.after(delay, async () => {
+    timer = undefined;
+    checking = true;
+    let owner = true;
+    try {
+      const previous = session;
+      const state = await current($);
+      // A reload's copy took over: this one stops its loop.
+      owner = await newest($);
+      if (!owner) return;
+      if (recheck || state !== previous || pending(state)) {
+        recheck = false;
+        await refresh($);
+      }
+      // A lead without its tools can record nothing: with no heartbeat ReviewQ shows it offline.
+      if (toolsRefused) await registerTools($);
+      if (state === session && state.linked && !toolsRefused) await heartbeat($, state);
+    } finally {
+      checking = false;
+      if (!owner) recheck = false;
+      else if (recheck) schedule($, 0);
+      else if (session?.linked) schedule($, HEARTBEAT_MS);
+      else if (pending(session)) schedule($, REGISTRATION_RETRY_MS);
+    }
   });
 }

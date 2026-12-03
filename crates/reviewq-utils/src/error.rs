@@ -5,20 +5,6 @@ use std::string::FromUtf8Error;
 
 use crate::text::with_full_stop;
 
-/// Why a bounded wait ended without its result.
-#[derive(Debug, thiserror::Error)]
-pub enum WaitError {
-    /// The deadline passed.
-    #[error("The deadline passed.")]
-    Deadline,
-    /// The work was stopped: the caller's stop flag was set or the semaphore closed.
-    #[error("The work was stopped.")]
-    Closed,
-    /// No Tokio runtime was there to wait on.
-    #[error("Internal failure.")]
-    Internal,
-}
-
 /// Why running a command or reading a line failed.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -42,6 +28,20 @@ pub enum Error {
     NotText(FromUtf8Error),
     #[error("The last line has no newline.")]
     Unterminated,
+}
+
+/// Why a bounded wait ended without its result.
+#[derive(Debug, thiserror::Error)]
+pub enum WaitError {
+    /// The deadline passed.
+    #[error("The deadline passed.")]
+    Deadline,
+    /// The work was stopped: the caller's stop flag was set or the semaphore closed.
+    #[error("The work was stopped.")]
+    Closed,
+    /// No Tokio runtime was there to wait on.
+    #[error("Internal failure.")]
+    Internal,
 }
 
 fn reason_suffix(reason: &str) -> String {

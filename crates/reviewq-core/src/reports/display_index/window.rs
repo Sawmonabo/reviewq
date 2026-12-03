@@ -51,11 +51,54 @@ pub(crate) struct Builds {
     cache: Cache,
 }
 
+impl Builds {
+    pub(crate) fn new(cache: Cache) -> Self {
+        Self {
+            state: Mutex::default(),
+            reads: Arc::new(Semaphore::new(MAX_WINDOW_READS)),
+            released: watch::channel(()).0,
+            cache,
+        }
+    }
+
+    fn claim(self: &Arc<Self>, key: &IndexKey, lane: Lane) -> Result<Claim, Error> {
+        let mut state = self.state.lock().map_err(|_| Error::Internal)?;
+        if state.publish.as_ref() == Some(key) || state.cold.as_ref() == Some(key) {
+            return Ok(Claim::Pending);
+        }
+        if matches!(lane, Lane::Cold)
+            && state
+                .cooling_until
+                .is_some_and(|until| until > Instant::now())
+        {
+            return Ok(Claim::Cooling);
+        }
+        let active = state.active(lane);
+        if active.is_some() {
+            return Ok(Claim::Busy);
+        }
+        *active = Some(key.clone());
+        Ok(Claim::Started(Build {
+            builds: self.clone(),
+            lane,
+        }))
+    }
+}
+
 #[derive(Default)]
 struct BuildState {
     publish: Option<IndexKey>,
     cold: Option<IndexKey>,
     cooling_until: Option<Instant>,
+}
+
+impl BuildState {
+    fn active(&mut self, lane: Lane) -> &mut Option<IndexKey> {
+        match lane {
+            Lane::Publish => &mut self.publish,
+            Lane::Cold => &mut self.cold,
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -67,6 +110,23 @@ enum Lane {
 struct Build {
     builds: Arc<Builds>,
     lane: Lane,
+}
+
+impl Build {
+    fn cool_down(&self) {
+        if let Ok(mut state) = self.builds.state.lock() {
+            state.cooling_until = Some(Instant::now() + BUILD_BACKOFF);
+        }
+    }
+}
+
+impl Drop for Build {
+    fn drop(&mut self) {
+        if let Ok(mut state) = self.builds.state.lock() {
+            *state.active(self.lane) = None;
+        }
+        self.builds.released.send_replace(());
+    }
 }
 
 enum Claim {
@@ -247,64 +307,13 @@ impl Core {
     }
 }
 
-impl Builds {
-    pub(crate) fn new(cache: Cache) -> Self {
-        Self {
-            state: Mutex::default(),
-            reads: Arc::new(Semaphore::new(MAX_WINDOW_READS)),
-            released: watch::channel(()).0,
-            cache,
-        }
-    }
-
-    fn claim(self: &Arc<Self>, key: &IndexKey, lane: Lane) -> Result<Claim, Error> {
-        let mut state = self.state.lock().map_err(|_| Error::Internal)?;
-        if state.publish.as_ref() == Some(key) || state.cold.as_ref() == Some(key) {
-            return Ok(Claim::Pending);
-        }
-        if matches!(lane, Lane::Cold)
-            && state
-                .cooling_until
-                .is_some_and(|until| until > Instant::now())
-        {
-            return Ok(Claim::Cooling);
-        }
-        let active = state.active(lane);
-        if active.is_some() {
-            return Ok(Claim::Busy);
-        }
-        *active = Some(key.clone());
-        Ok(Claim::Started(Build {
-            builds: self.clone(),
-            lane,
-        }))
-    }
-}
-
-impl BuildState {
-    fn active(&mut self, lane: Lane) -> &mut Option<IndexKey> {
-        match lane {
-            Lane::Publish => &mut self.publish,
-            Lane::Cold => &mut self.cold,
-        }
-    }
-}
-
-impl Build {
-    fn cool_down(&self) {
-        if let Ok(mut state) = self.builds.state.lock() {
-            state.cooling_until = Some(Instant::now() + BUILD_BACKOFF);
-        }
-    }
-}
-
-impl Drop for Build {
-    fn drop(&mut self) {
-        if let Ok(mut state) = self.builds.state.lock() {
-            *state.active(self.lane) = None;
-        }
-        self.builds.released.send_replace(());
-    }
+struct CacheEntry {
+    id: i64,
+    span_count: u32,
+    fallback: Option<String>,
+    byte_length: u32,
+    scalar_length: u32,
+    utf16_length: u32,
 }
 
 fn build_and_publish(cache: &Cache, key: &IndexKey, source: String) -> Result<(), Error> {
@@ -387,15 +396,6 @@ async fn lookup(
     })
     .await
     .map_err(|_| Error::Internal)?
-}
-
-struct CacheEntry {
-    id: i64,
-    span_count: u32,
-    fallback: Option<String>,
-    byte_length: u32,
-    scalar_length: u32,
-    utf16_length: u32,
 }
 
 fn cache_entry(connection: &Connection, key: &IndexKey) -> Result<Option<CacheEntry>, Failure> {

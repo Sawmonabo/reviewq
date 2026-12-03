@@ -1,15 +1,6 @@
 import { invoke, waitForQuestion } from "./bridge.js";
 import { keepTurn } from "./presence.js";
 
-function signature(questions) {
-  if (!Array.isArray(questions)) return undefined;
-  const encoded = JSON.stringify(questions, (_, value) => {
-    if (!value || typeof value !== "object" || Array.isArray(value)) return value;
-    return Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]]));
-  });
-  return encoded.length <= 42 * 1024 ? encoded : undefined;
-}
-
 // Watches the main loop's AskUserQuestion call. While Claude Code shows its dialog, ReviewQ's
 // dashboard may answer the same question: the first answer stands, and an answer from the
 // dashboard settles the call in the dialog's place, which closes it. This runs at `tool.call`,
@@ -72,6 +63,15 @@ export async function observeQuestion($, state, event, next, { refresh, heartbea
     if (question.waiting) await invoke($, "question-finished", state, { address: question.address, status, answers });
     refresh();
   }
+}
+
+function signature(questions) {
+  if (!Array.isArray(questions)) return undefined;
+  const encoded = JSON.stringify(questions, (_, value) => {
+    if (!value || typeof value !== "object" || Array.isArray(value)) return value;
+    return Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]]));
+  });
+  return encoded.length <= 42 * 1024 ? encoded : undefined;
 }
 
 // The dashboard's answers to `question`, or nothing once it cannot answer: the dialog then

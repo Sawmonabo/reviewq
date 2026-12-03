@@ -57,11 +57,6 @@ pub(crate) struct AbsentAgent {
     pub(crate) routes: Vec<Route>,
 }
 
-/// Every part of an agent this installation does not have, and the launcher and interrupt of
-/// one without its program. It sends nothing and starts nothing: the catalogue answers
-/// `PreconditionFailed`, as no retry changes it; every other read answers `Unavailable`.
-pub(crate) struct AbsentPart;
-
 impl AgentProvider for AbsentAgent {
     fn descriptor(&self) -> &'static AgentDescriptor {
         self.descriptor
@@ -127,6 +122,11 @@ impl AgentProvider for AbsentAgent {
         self.routes.clone()
     }
 }
+
+/// Every part of an agent this installation does not have, and the launcher and interrupt of
+/// one without its program. It sends nothing and starts nothing: the catalogue answers
+/// `PreconditionFailed`, as no retry changes it; every other read answers `Unavailable`.
+pub(crate) struct AbsentPart;
 
 impl AgentLauncher for AbsentPart {
     fn models(&self, _: AbsolutePath) -> BoxFuture<'_, Result<Vec<Model>, Error>> {

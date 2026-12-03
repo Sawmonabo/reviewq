@@ -118,6 +118,17 @@ impl Core {
     }
 }
 
+/// Index a published report version's text, whose reader shows raw HTML as text, so HTML
+/// keeps the windowed reader. Each finding card's card line and Location field also carry
+/// their leading Markdown for the findings list. Otherwise as `build_display_index`.
+pub fn build_report_display_index(source: &str) -> DisplayIndex {
+    let mut index = display_index(source, HtmlRendering::Text);
+    if let DisplayIndex::Indexed(layout) = &mut index {
+        cards::mark(source, &mut layout.blocks);
+    }
+    index
+}
+
 fn publish(
     connection: &mut Connection,
     artifact_id: &str,
@@ -168,15 +179,4 @@ fn publish(
     }
     tx.commit()?;
     Ok(())
-}
-
-/// Index a published report version's text, whose reader shows raw HTML as text, so HTML
-/// keeps the windowed reader. Each finding card's card line and Location field also carry
-/// their leading Markdown for the findings list. Otherwise as `build_display_index`.
-pub fn build_report_display_index(source: &str) -> DisplayIndex {
-    let mut index = display_index(source, HtmlRendering::Text);
-    if let DisplayIndex::Indexed(layout) = &mut index {
-        cards::mark(source, &mut layout.blocks);
-    }
-    index
 }

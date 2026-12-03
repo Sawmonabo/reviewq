@@ -44,6 +44,18 @@ pub(super) fn reset(headers: &HeaderMap) -> Option<Duration> {
     window_reset(headers).or_else(|| quota_spent(headers))
 }
 
+/// The wait a successful answer asks for when it spent the window's or a quota's last
+/// request: until that reset. `None` while requests remain or when it names no reset.
+pub(super) fn spent(headers: &HeaderMap) -> Option<Duration> {
+    let window = REMAINING
+        .iter()
+        .find_map(|name| headers.get(*name))
+        .and_then(|value| value.to_str().ok()?.trim().parse::<u64>().ok())
+        .filter(|remaining| *remaining == 0)
+        .and_then(|_| window_reset(headers));
+    window.or_else(|| quota_spent(headers))
+}
+
 fn window_reset(headers: &HeaderMap) -> Option<Duration> {
     let text = RESET
         .iter()
@@ -63,18 +75,6 @@ fn window_reset(headers: &HeaderMap) -> Option<Duration> {
         }
     };
     (!wait.is_zero()).then(|| wait.min(MAX_RESET))
-}
-
-/// The wait a successful answer asks for when it spent the window's or a quota's last
-/// request: until that reset. `None` while requests remain or when it names no reset.
-pub(super) fn spent(headers: &HeaderMap) -> Option<Duration> {
-    let window = REMAINING
-        .iter()
-        .find_map(|name| headers.get(*name))
-        .and_then(|value| value.to_str().ok()?.trim().parse::<u64>().ok())
-        .filter(|remaining| *remaining == 0)
-        .and_then(|_| window_reset(headers));
-    window.or_else(|| quota_spent(headers))
 }
 
 /// The longest wait a used-up quota names: entries are `"name";r=<left>;t=<seconds>`, comma

@@ -359,6 +359,12 @@ pub fn sorted(value: Value) -> Value {
     }
 }
 
+/// `save_finding`'s `replyToNote`: a note ID, or an empty string to remove it. Its pattern
+/// comes from the Git hosting provider's note ID form (`ToolNames::reply_to_note_pattern`).
+pub(crate) fn reply_to_note_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    schemars::json_schema!({ "type": "string" })
+}
+
 /// One self-contained schema of `T` as it is read, which a host registers as a tool's input
 /// schema as is.
 fn root<T: JsonSchema>(settings: SchemaSettings) -> Value {
@@ -414,10 +420,4 @@ fn adapt_strings(schema: &mut Value) {
         Value::Array(items) => items.iter_mut().for_each(adapt_strings),
         _ => (),
     }
-}
-
-/// `save_finding`'s `replyToNote`: a note ID, or an empty string to remove it. Its pattern
-/// comes from the Git hosting provider's note ID form (`ToolNames::reply_to_note_pattern`).
-pub(crate) fn reply_to_note_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
-    schemars::json_schema!({ "type": "string" })
 }

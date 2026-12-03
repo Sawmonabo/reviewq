@@ -44,18 +44,6 @@ pub(crate) fn mark_result_read(
     Ok(changed != 0)
 }
 
-/// The finding IDs each batch discussion tracks, across its observations.
-fn tracked(manifest: &FrozenManifest) -> BTreeMap<&str, BTreeSet<&str>> {
-    let mut tracked = BTreeMap::<&str, BTreeSet<&str>>::new();
-    for item in &manifest.observations {
-        tracked
-            .entry(&item.discussion_id)
-            .or_default()
-            .extend(item.finding_ids.iter().map(String::as_str));
-    }
-    tracked
-}
-
 /// One assessment per batch discussion, each covering the finding IDs its discussion tracks.
 pub(crate) fn assessment_errors(
     manifest: &FrozenManifest,
@@ -175,6 +163,18 @@ pub(crate) fn edit_errors(
     }
     errors.extend(conclusion_errors(&tracked, edits, &findings, assessments));
     Ok(errors)
+}
+
+/// The finding IDs each batch discussion tracks, across its observations.
+fn tracked(manifest: &FrozenManifest) -> BTreeMap<&str, BTreeSet<&str>> {
+    let mut tracked = BTreeMap::<&str, BTreeSet<&str>>::new();
+    for item in &manifest.observations {
+        tracked
+            .entry(&item.discussion_id)
+            .or_default()
+            .extend(item.finding_ids.iter().map(String::as_str));
+    }
+    tracked
 }
 
 /// The discussions an outcome concerns: its explicit links, or else every batch discussion

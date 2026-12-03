@@ -55,6 +55,52 @@ pub(in crate::sessions) fn finish_dropped(
     )
 }
 
+/// Moves what the message's owner waits on, a recovery, a follow-up batch or a retry, after
+/// its delivery ended as `outcome`.
+pub(super) fn apply_outcome(
+    tx: &mut WriteTransaction<'_>,
+    target: &LeadTarget,
+    submission: &SubmissionId,
+    guard: &MessageReadiness,
+    outcome: &DeliveryOutcome,
+    timestamp: i64,
+) -> Result<(), Error> {
+    if matches!(outcome, DeliveryOutcome::Uncertain) {
+        return uncertain(tx, target, submission, guard, timestamp);
+    }
+    if !matches!(
+        outcome,
+        DeliveryOutcome::Started(_) | DeliveryOutcome::Rejected
+    ) {
+        return Ok(());
+    }
+    let resource = match &guard.binding {
+        ReadinessBinding::Recovery(auth) => {
+            return recovery::advance(tx, target, submission, auth, outcome);
+        }
+        ReadinessBinding::Followup(batch) => {
+            apply_batch_delivery(tx, target, batch, submission, outcome, timestamp)?
+                .then_some(ResourceKey::Followup(Some(target.review_id().clone())))
+        }
+        ReadinessBinding::Action(action) => {
+            apply_retry_delivery(tx, action, submission, outcome, timestamp)?
+                .then_some(ResourceKey::Action(Some(target.run_id().clone())))
+        }
+    };
+    if let Some(resource) = resource {
+        queue::advance(tx)?;
+        crate::events::record(
+            tx,
+            &[
+                resource,
+                ResourceKey::Queue,
+                ResourceKey::Review(Some(target.review_id().clone())),
+            ],
+        )?;
+    }
+    Ok(())
+}
+
 fn record_delivery_outcome(
     tx: &mut WriteTransaction<'_>,
     claim: DeliveryClaim,
@@ -264,52 +310,6 @@ fn record_delivery_outcome(
     stored.receipt.outcome = outcome;
     stored.receipt.updated_at_ms = timestamp;
     Ok(stored.receipt)
-}
-
-/// Moves what the message's owner waits on, a recovery, a follow-up batch or a retry, after
-/// its delivery ended as `outcome`.
-pub(super) fn apply_outcome(
-    tx: &mut WriteTransaction<'_>,
-    target: &LeadTarget,
-    submission: &SubmissionId,
-    guard: &MessageReadiness,
-    outcome: &DeliveryOutcome,
-    timestamp: i64,
-) -> Result<(), Error> {
-    if matches!(outcome, DeliveryOutcome::Uncertain) {
-        return uncertain(tx, target, submission, guard, timestamp);
-    }
-    if !matches!(
-        outcome,
-        DeliveryOutcome::Started(_) | DeliveryOutcome::Rejected
-    ) {
-        return Ok(());
-    }
-    let resource = match &guard.binding {
-        ReadinessBinding::Recovery(auth) => {
-            return recovery::advance(tx, target, submission, auth, outcome);
-        }
-        ReadinessBinding::Followup(batch) => {
-            apply_batch_delivery(tx, target, batch, submission, outcome, timestamp)?
-                .then_some(ResourceKey::Followup(Some(target.review_id().clone())))
-        }
-        ReadinessBinding::Action(action) => {
-            apply_retry_delivery(tx, action, submission, outcome, timestamp)?
-                .then_some(ResourceKey::Action(Some(target.run_id().clone())))
-        }
-    };
-    if let Some(resource) = resource {
-        queue::advance(tx)?;
-        crate::events::record(
-            tx,
-            &[
-                resource,
-                ResourceKey::Queue,
-                ResourceKey::Review(Some(target.review_id().clone())),
-            ],
-        )?;
-    }
-    Ok(())
 }
 
 fn uncertain(

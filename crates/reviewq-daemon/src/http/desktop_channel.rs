@@ -41,46 +41,6 @@ pub(crate) struct BrowserDesktop {
     clients: Arc<Mutex<Vec<mpsc::Sender<Offer>>>>,
 }
 
-impl Default for BrowserDesktop {
-    fn default() -> Self {
-        Self {
-            slots: Arc::new(Semaphore::new(MAX_CLIENTS)),
-            clients: Arc::default(),
-        }
-    }
-}
-
-pub(crate) enum BrowserOffer {
-    Unavailable,
-    Declined,
-    Accepted(BrowserDisplay),
-}
-
-/// Only an accepted offer can authorize display. Dropping it cancels the offer.
-pub(crate) struct BrowserDisplay {
-    authorize: oneshot::Sender<oneshot::Sender<DesktopOutcome>>,
-}
-
-struct Offer {
-    notification: NotificationId,
-    body: String,
-    event_count: u16,
-    accepted: oneshot::Sender<BrowserDisplay>,
-}
-
-struct Registration<'a> {
-    clients: &'a Mutex<Vec<mpsc::Sender<Offer>>>,
-    sender: mpsc::Sender<Offer>,
-}
-
-#[derive(Debug)]
-enum SocketError {
-    Disconnected,
-    Policy(&'static str),
-    ProofRejected,
-    Timeout,
-}
-
 impl BrowserDesktop {
     /// Offers one exact claim to one authenticated, ready browser.
     pub(crate) async fn offer(&self, claim: &DesktopClaim) -> BrowserOffer {
@@ -116,6 +76,26 @@ impl BrowserDesktop {
     }
 }
 
+impl Default for BrowserDesktop {
+    fn default() -> Self {
+        Self {
+            slots: Arc::new(Semaphore::new(MAX_CLIENTS)),
+            clients: Arc::default(),
+        }
+    }
+}
+
+pub(crate) enum BrowserOffer {
+    Unavailable,
+    Declined,
+    Accepted(BrowserDisplay),
+}
+
+/// Only an accepted offer can authorize display. Dropping it cancels the offer.
+pub(crate) struct BrowserDisplay {
+    authorize: oneshot::Sender<oneshot::Sender<DesktopOutcome>>,
+}
+
 impl BrowserDisplay {
     /// Once authorization reaches the socket, an unknown outcome suppresses fallback.
     pub(crate) async fn show(self) -> Option<DesktopOutcome> {
@@ -129,12 +109,32 @@ impl BrowserDisplay {
     }
 }
 
+struct Offer {
+    notification: NotificationId,
+    body: String,
+    event_count: u16,
+    accepted: oneshot::Sender<BrowserDisplay>,
+}
+
+struct Registration<'a> {
+    clients: &'a Mutex<Vec<mpsc::Sender<Offer>>>,
+    sender: mpsc::Sender<Offer>,
+}
+
 impl Drop for Registration<'_> {
     fn drop(&mut self) {
         if let Ok(mut clients) = self.clients.lock() {
             clients.retain(|sender| !sender.same_channel(&self.sender));
         }
     }
+}
+
+#[derive(Debug)]
+enum SocketError {
+    Disconnected,
+    Policy(&'static str),
+    ProofRejected,
+    Timeout,
 }
 
 pub(super) async fn open(

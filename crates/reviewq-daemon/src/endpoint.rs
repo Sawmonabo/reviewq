@@ -41,6 +41,54 @@ pub struct ControlEndpoint {
     control_key: [u8; 32],
 }
 
+impl ControlEndpoint {
+    pub fn browser(&self) -> SocketAddr {
+        self.browser
+    }
+    /// The address of the listener the agents' bridge and the signed control requests use.
+    pub fn bridge_address(&self) -> SocketAddr {
+        self.bridge_address
+    }
+    /// The MCP address an agent's ReviewQ plugin gets, `http://localhost:<port>/mcp`, decided
+    /// only here. Proxy settings commonly leave `localhost` direct, as they do `127.0.0.1`, and
+    /// both loopback listeners share the port. The agent's program uses what the machine's
+    /// `localhost` resolves to, IPv4 alone where the hosts file names only `127.0.0.1`.
+    pub fn mcp_url(&self) -> String {
+        format!("http://localhost:{}/mcp", self.browser.port())
+    }
+    /// The `Host` values a request may carry: either listener's address, or `localhost` with
+    /// their port. A DNS-rebinding page sends its own host name, never these.
+    pub fn hosts(&self) -> Vec<String> {
+        let mut hosts = vec![
+            self.browser.to_string(),
+            self.bridge_address.to_string(),
+            format!("localhost:{}", self.browser.port()),
+        ];
+        hosts.dedup();
+        hosts
+    }
+    pub fn instance(&self) -> &str {
+        &self.instance
+    }
+    pub fn identity(&self) -> &ServiceIdentity {
+        &self.identity
+    }
+
+    pub fn is_valid(&self) -> bool {
+        self.browser.ip().is_loopback()
+            && self.bridge_address.ip().is_loopback()
+            && self.browser.port() != 0
+            && self.bridge_address.port() != 0
+            && decode(&self.instance).is_some()
+    }
+}
+
+impl AsRef<ControlEndpoint> for ControlEndpoint {
+    fn as_ref(&self) -> &ControlEndpoint {
+        self
+    }
+}
+
 /// Connection details stored in the private service descriptor: the control fields and the
 /// bridge key.
 #[derive(Clone, Deserialize, Serialize)]
@@ -48,31 +96,6 @@ pub struct ServiceEndpoint {
     #[serde(flatten)]
     control: ControlEndpoint,
     bridge_key: [u8; 32],
-}
-
-/// Owner-private locator for the installed agents' bridge.
-#[derive(Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct BridgeDescriptor {
-    installation_id: String,
-    bridge_address: SocketAddr,
-    browser_url: String,
-    instance: String,
-    secret: String,
-}
-
-/// Identity established from the running executable, canonical data directory and opened
-/// store.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ServiceIdentity {
-    pub build_digest: String,
-    /// The running executable's file, as `device:inode:size:mtime:ctime` with nanosecond
-    /// times, so a helper that runs the same file can skip hashing itself.
-    pub executable_file: String,
-    pub data_dir_id: String,
-    pub store_id: String,
-    pub store_application_id: i64,
 }
 
 impl ServiceEndpoint {
@@ -154,52 +177,29 @@ impl AsRef<ControlEndpoint> for ServiceEndpoint {
     }
 }
 
-impl AsRef<ControlEndpoint> for ControlEndpoint {
-    fn as_ref(&self) -> &ControlEndpoint {
-        self
-    }
+/// Owner-private locator for the installed agents' bridge.
+#[derive(Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BridgeDescriptor {
+    installation_id: String,
+    bridge_address: SocketAddr,
+    browser_url: String,
+    instance: String,
+    secret: String,
 }
 
-impl ControlEndpoint {
-    pub fn browser(&self) -> SocketAddr {
-        self.browser
-    }
-    /// The address of the listener the agents' bridge and the signed control requests use.
-    pub fn bridge_address(&self) -> SocketAddr {
-        self.bridge_address
-    }
-    /// The MCP address an agent's ReviewQ plugin gets, `http://localhost:<port>/mcp`, decided
-    /// only here. Proxy settings commonly leave `localhost` direct, as they do `127.0.0.1`, and
-    /// both loopback listeners share the port. The agent's program uses what the machine's
-    /// `localhost` resolves to, IPv4 alone where the hosts file names only `127.0.0.1`.
-    pub fn mcp_url(&self) -> String {
-        format!("http://localhost:{}/mcp", self.browser.port())
-    }
-    /// The `Host` values a request may carry: either listener's address, or `localhost` with
-    /// their port. A DNS-rebinding page sends its own host name, never these.
-    pub fn hosts(&self) -> Vec<String> {
-        let mut hosts = vec![
-            self.browser.to_string(),
-            self.bridge_address.to_string(),
-            format!("localhost:{}", self.browser.port()),
-        ];
-        hosts.dedup();
-        hosts
-    }
-    pub fn instance(&self) -> &str {
-        &self.instance
-    }
-    pub fn identity(&self) -> &ServiceIdentity {
-        &self.identity
-    }
-
-    pub fn is_valid(&self) -> bool {
-        self.browser.ip().is_loopback()
-            && self.bridge_address.ip().is_loopback()
-            && self.browser.port() != 0
-            && self.bridge_address.port() != 0
-            && decode(&self.instance).is_some()
-    }
+/// Identity established from the running executable, canonical data directory and opened
+/// store.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ServiceIdentity {
+    pub build_digest: String,
+    /// The running executable's file, as `device:inode:size:mtime:ctime` with nanosecond
+    /// times, so a helper that runs the same file can skip hashing itself.
+    pub executable_file: String,
+    pub data_dir_id: String,
+    pub store_id: String,
+    pub store_application_id: i64,
 }
 
 /// The data directory when no other is named: `reviewq` in the data home.

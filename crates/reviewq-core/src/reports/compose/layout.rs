@@ -7,6 +7,56 @@ use std::fmt::{self, Display, Formatter};
 
 use reviewq_protocol::api::reports::{FindingConclusion, Severity, Verdict, VersionKind};
 
+/// The bold labels of the four cover lines, colon included, in layout order.
+pub(crate) const COVER_LABELS: [&str; 4] = [
+    "Scope:",
+    "Reviewed source:",
+    "Reviewed target:",
+    "Checked at:",
+];
+
+/// The start of the proposed comment's bold lead line.
+pub(crate) const PROPOSED_COMMENT_OPENING: &str = "Proposed comment — ";
+
+/// Where a proposed comment would go, after `PROPOSED_COMMENT_OPENING`: a reply to the note
+/// the finding names or in its linked thread, a new comment at its first location, or a new
+/// comment on the MR.
+pub(crate) const REPLY_IN: &str = "reply in ";
+pub(crate) const REPLY_THREAD: &str = "thread";
+pub(crate) const NEW_COMMENT_AT: &str = "new comment at ";
+pub(crate) const NEW_COMMENT_ON_MR: &str = "new comment on the MR";
+
+/// Between the parts of the identity line, a card's heading, the card line, the counts line,
+/// a previous-threads cell and a disposition line.
+pub(crate) const SEPARATOR: &str = " · ";
+
+/// What the cover's reviewed source or target says when ReviewQ does not know the SHA.
+pub(crate) const UNKNOWN_REVISION: &str = "unknown";
+
+/// The first words of gap evidence, written after the `Evidence:` label.
+pub(crate) const GAP_OPENING: &str = "Not confirmed.";
+
+/// The header cells of the previous-threads table, in column order.
+pub(crate) const THREADS_HEADER: [&str; 3] =
+    ["Finding", "Outcome and verification", "Thread or evidence"];
+
+/// The text of a previous-threads link to a discussion's note, numbered from 1 after a space
+/// when the row links several.
+pub(crate) const THREAD_LINK: &str = "Thread";
+
+/// How many characters of the checked revision's SHA its previous-threads link shows.
+pub(crate) const SHORT_SHA_CHARS: usize = 8;
+
+/// A previous-threads row's last cell when the outcome links no discussion and its checked
+/// revision is unknown.
+pub(crate) const NO_THREAD_OR_EVIDENCE: &str = "—";
+
+/// Before a disposition's publication choice in a `Publication and dispositions` line.
+pub(crate) const PUBLICATION_LABEL: &str = "Publication:";
+
+/// Before a finding's monitored discussions in a `Publication and dispositions` line.
+pub(crate) const DISCUSSIONS_LABEL: &str = "Discussions:";
+
 /// One of the seven sections every version shows, in layout order.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum FixedSection {
@@ -56,14 +106,6 @@ impl FixedSection {
         }
     }
 }
-
-/// The bold labels of the four cover lines, colon included, in layout order.
-pub(crate) const COVER_LABELS: [&str; 4] = [
-    "Scope:",
-    "Reviewed source:",
-    "Reviewed target:",
-    "Checked at:",
-];
 
 /// A card's bold field label, colon included, as the composer writes it before the field.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -120,58 +162,6 @@ impl CardLabel {
             | Self::Evidence => bold == self.text(),
         }
     }
-}
-
-/// The start of the proposed comment's bold lead line.
-pub(crate) const PROPOSED_COMMENT_OPENING: &str = "Proposed comment — ";
-
-/// Where a proposed comment would go, after `PROPOSED_COMMENT_OPENING`: a reply to the note
-/// the finding names or in its linked thread, a new comment at its first location, or a new
-/// comment on the MR.
-pub(crate) const REPLY_IN: &str = "reply in ";
-pub(crate) const REPLY_THREAD: &str = "thread";
-pub(crate) const NEW_COMMENT_AT: &str = "new comment at ";
-pub(crate) const NEW_COMMENT_ON_MR: &str = "new comment on the MR";
-
-/// The fixed section whose heading an `extra` note's `title` repeats, if any. The composer
-/// writes the title as a level-two heading, whose text Markdown trims, and a heading that
-/// differs only in letter case still reads as the same section, so the comparison trims the
-/// title and ignores case. The headings are ASCII, so ASCII case folding is exact.
-pub(crate) fn repeated_fixed_section(title: &str) -> Option<FixedSection> {
-    let title = title.trim();
-    FixedSection::ALL
-        .into_iter()
-        .find(|section| section.heading().eq_ignore_ascii_case(title))
-}
-
-/// Between the parts of the identity line, a card's heading, the card line, the counts line,
-/// a previous-threads cell and a disposition line.
-pub(crate) const SEPARATOR: &str = " · ";
-
-/// The verdict line's text, which the composer writes in bold. `None` for `not_specified`,
-/// which leaves the line out.
-pub(crate) const fn verdict_line(verdict: Verdict) -> Option<&'static str> {
-    match verdict {
-        Verdict::Approve => Some("APPROVE"),
-        Verdict::RequestChanges => Some("REQUEST CHANGES"),
-        Verdict::Blocked => Some("BLOCKED"),
-        Verdict::NotSpecified => None,
-    }
-}
-
-/// The `Scope:` cover line's value for each kind of version.
-pub(crate) const fn scope(kind: VersionKind) -> &'static str {
-    match kind {
-        VersionKind::FullReview => "Full review",
-        VersionKind::SelectedThreads => "Selected threads",
-        VersionKind::Update => "Update",
-    }
-}
-
-/// The word for an effective blocking value on the card line, in the counts line and in a
-/// disposition line.
-pub(crate) const fn blocking_word(blocking: bool) -> &'static str {
-    if blocking { "Blocking" } else { "Nonblocking" }
 }
 
 /// The counts line: `P0: {n} · P1: {n} · P2: {n} · P3: {n} · Blocking: {n} · Nonblocking: {n}`,
@@ -235,15 +225,42 @@ impl Display for CountsLine {
     }
 }
 
-/// What the cover's reviewed source or target says when ReviewQ does not know the SHA.
-pub(crate) const UNKNOWN_REVISION: &str = "unknown";
+/// The fixed section whose heading an `extra` note's `title` repeats, if any. The composer
+/// writes the title as a level-two heading, whose text Markdown trims, and a heading that
+/// differs only in letter case still reads as the same section, so the comparison trims the
+/// title and ignores case. The headings are ASCII, so ASCII case folding is exact.
+pub(crate) fn repeated_fixed_section(title: &str) -> Option<FixedSection> {
+    let title = title.trim();
+    FixedSection::ALL
+        .into_iter()
+        .find(|section| section.heading().eq_ignore_ascii_case(title))
+}
 
-/// The first words of gap evidence, written after the `Evidence:` label.
-pub(crate) const GAP_OPENING: &str = "Not confirmed.";
+/// The verdict line's text, which the composer writes in bold. `None` for `not_specified`,
+/// which leaves the line out.
+pub(crate) const fn verdict_line(verdict: Verdict) -> Option<&'static str> {
+    match verdict {
+        Verdict::Approve => Some("APPROVE"),
+        Verdict::RequestChanges => Some("REQUEST CHANGES"),
+        Verdict::Blocked => Some("BLOCKED"),
+        Verdict::NotSpecified => None,
+    }
+}
 
-/// The header cells of the previous-threads table, in column order.
-pub(crate) const THREADS_HEADER: [&str; 3] =
-    ["Finding", "Outcome and verification", "Thread or evidence"];
+/// The `Scope:` cover line's value for each kind of version.
+pub(crate) const fn scope(kind: VersionKind) -> &'static str {
+    match kind {
+        VersionKind::FullReview => "Full review",
+        VersionKind::SelectedThreads => "Selected threads",
+        VersionKind::Update => "Update",
+    }
+}
+
+/// The word for an effective blocking value on the card line, in the counts line and in a
+/// disposition line.
+pub(crate) const fn blocking_word(blocking: bool) -> &'static str {
+    if blocking { "Blocking" } else { "Nonblocking" }
+}
 
 /// The outcome a previous-threads row states in bold before its reason.
 pub(crate) const fn outcome_label(conclusion: FindingConclusion) -> &'static str {
@@ -256,20 +273,3 @@ pub(crate) const fn outcome_label(conclusion: FindingConclusion) -> &'static str
         FindingConclusion::Unverified => "Unverified",
     }
 }
-
-/// The text of a previous-threads link to a discussion's note, numbered from 1 after a space
-/// when the row links several.
-pub(crate) const THREAD_LINK: &str = "Thread";
-
-/// How many characters of the checked revision's SHA its previous-threads link shows.
-pub(crate) const SHORT_SHA_CHARS: usize = 8;
-
-/// A previous-threads row's last cell when the outcome links no discussion and its checked
-/// revision is unknown.
-pub(crate) const NO_THREAD_OR_EVIDENCE: &str = "—";
-
-/// Before a disposition's publication choice in a `Publication and dispositions` line.
-pub(crate) const PUBLICATION_LABEL: &str = "Publication:";
-
-/// Before a finding's monitored discussions in a `Publication and dispositions` line.
-pub(crate) const DISCUSSIONS_LABEL: &str = "Discussions:";

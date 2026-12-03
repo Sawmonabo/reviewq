@@ -9,6 +9,9 @@ use reviewq_core::transcripts::file::records::{Part, Record, Text};
 use serde::Deserialize;
 use serde_json::json;
 
+#[cfg(test)]
+mod tests;
+
 pub(super) const PROOF_BYTES: u64 = 2 * 1024 * 1024;
 const NEARBY_BYTES: u64 = 16 * 1024;
 const NEARBY_RECORDS: usize = 8;
@@ -221,6 +224,3 @@ fn scan(
     }
     None
 }
-
-#[cfg(test)]
-mod tests;

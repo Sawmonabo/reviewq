@@ -22,34 +22,6 @@ use crate::service;
 /// this template for the older release, so `start-door` must keep working the same in every one.
 const MARKER: &str = "# ReviewQ start door. ReviewQ rewrites this file; edits are lost.";
 
-/// Each door file's path with the bytes the current `runtime.json` and data directory want
-/// there.
-fn wanted(paths: &Folders) -> Result<[(&Path, Vec<u8>); 2], Failure> {
-    let port = runtime_settings::Settings::load(&paths.data_dir, false)?.port;
-    let start = runtime_settings::start_port(port)
-        .ok_or("The browser port leaves no room for the start port.")?;
-    // With no trigger limit, a burst of connections cannot put the socket in a failed state,
-    // where it stops listening; older systemd has no poll limit to slow a burst first.
-    // `MaxConnections`, 64 by default, still bounds how many door processes run at once.
-    let socket = format!(
-        "{MARKER}\n[Unit]\nDescription=ReviewQ start door\n\n[Socket]\nListenStream=127.0.0.1:{start}\nAccept=yes\nTriggerLimitIntervalSec=0\n\n[Install]\nWantedBy=sockets.target\n"
-    );
-    // The reply goes out over standard input, the connection, so output cannot corrupt it.
-    let door = format!(
-        "{MARKER}\n[Unit]\nDescription=ReviewQ start door connection\nCollectMode=inactive-or-failed\n\n[Service]\nType=exec\nExecStart=:{} start-door\nStandardInput=socket\nStandardOutput=journal\nStandardError=journal\nRuntimeMaxSec=10\nUMask=0077\n",
-        unit::executable(paths)?
-    );
-    Ok([
-        (paths.start_socket.as_path(), socket.into_bytes()),
-        (paths.start_service.as_path(), door.into_bytes()),
-    ])
-}
-
-/// Whether `unit` is ReviewQ's: its first line is exactly the marker.
-fn owned(unit: &[u8]) -> bool {
-    unit.split(|byte| *byte == b'\n').next() == Some(MARKER.as_bytes())
-}
-
 /// Fails when either door path holds a file that is not ReviewQ's. A missing file is fine.
 pub(super) fn check(paths: &Folders) -> Result<(), Failure> {
     for path in [&paths.start_socket, &paths.start_service] {
@@ -58,16 +30,6 @@ pub(super) fn check(paths: &Folders) -> Result<(), Failure> {
         }
     }
     Ok(())
-}
-
-/// Whether either door file differs from what the current settings want.
-fn differs(paths: &Folders) -> Result<bool, Failure> {
-    for (path, wanted) in wanted(paths)? {
-        if files::read_unit(path)?.as_ref() != Some(&wanted) {
-            return Ok(true);
-        }
-    }
-    Ok(false)
 }
 
 /// Writes each door file that differs from what the current settings want, after checking
@@ -93,15 +55,6 @@ pub(super) async fn stop() -> Result<(), Failure> {
     stop_socket().await?;
     // Tolerated: with no door running there may be nothing to stop.
     let _ = systemd::control("stop", service::START_DOOR_INSTANCES).await;
-    Ok(())
-}
-
-/// Stops the start socket when it is listening. A unit the user manager does not know is
-/// not listening.
-async fn stop_socket() -> Result<(), Failure> {
-    if systemd::unit_state(service::START_SOCKET).await?.1 {
-        systemd::control("stop", service::START_SOCKET).await?;
-    }
     Ok(())
 }
 
@@ -203,4 +156,51 @@ pub(crate) async fn repair_after_start(paths: Folders) {
             with_full_stop(&error.to_string())
         );
     }
+}
+
+/// Each door file's path with the bytes the current `runtime.json` and data directory want
+/// there.
+fn wanted(paths: &Folders) -> Result<[(&Path, Vec<u8>); 2], Failure> {
+    let port = runtime_settings::Settings::load(&paths.data_dir, false)?.port;
+    let start = runtime_settings::start_port(port)
+        .ok_or("The browser port leaves no room for the start port.")?;
+    // With no trigger limit, a burst of connections cannot put the socket in a failed state,
+    // where it stops listening; older systemd has no poll limit to slow a burst first.
+    // `MaxConnections`, 64 by default, still bounds how many door processes run at once.
+    let socket = format!(
+        "{MARKER}\n[Unit]\nDescription=ReviewQ start door\n\n[Socket]\nListenStream=127.0.0.1:{start}\nAccept=yes\nTriggerLimitIntervalSec=0\n\n[Install]\nWantedBy=sockets.target\n"
+    );
+    // The reply goes out over standard input, the connection, so output cannot corrupt it.
+    let door = format!(
+        "{MARKER}\n[Unit]\nDescription=ReviewQ start door connection\nCollectMode=inactive-or-failed\n\n[Service]\nType=exec\nExecStart=:{} start-door\nStandardInput=socket\nStandardOutput=journal\nStandardError=journal\nRuntimeMaxSec=10\nUMask=0077\n",
+        unit::executable(paths)?
+    );
+    Ok([
+        (paths.start_socket.as_path(), socket.into_bytes()),
+        (paths.start_service.as_path(), door.into_bytes()),
+    ])
+}
+
+/// Whether `unit` is ReviewQ's: its first line is exactly the marker.
+fn owned(unit: &[u8]) -> bool {
+    unit.split(|byte| *byte == b'\n').next() == Some(MARKER.as_bytes())
+}
+
+/// Whether either door file differs from what the current settings want.
+fn differs(paths: &Folders) -> Result<bool, Failure> {
+    for (path, wanted) in wanted(paths)? {
+        if files::read_unit(path)?.as_ref() != Some(&wanted) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Stops the start socket when it is listening. A unit the user manager does not know is
+/// not listening.
+async fn stop_socket() -> Result<(), Failure> {
+    if systemd::unit_state(service::START_SOCKET).await?.1 {
+        systemd::control("stop", service::START_SOCKET).await?;
+    }
+    Ok(())
 }

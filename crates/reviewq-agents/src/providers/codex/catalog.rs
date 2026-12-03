@@ -122,10 +122,6 @@ impl Codex {
     }
 }
 
-fn visible(text: &str, limit: usize) -> bool {
-    !text.is_empty() && text.len() <= limit && !text.chars().any(char::is_control)
-}
-
 impl Codex {
     /// The enabled skills Codex lists for `checkout`.
     pub(super) fn list_skills(
@@ -182,4 +178,8 @@ impl Codex {
             Ok(result)
         })
     }
+}
+
+fn visible(text: &str, limit: usize) -> bool {
+    !text.is_empty() && text.len() <= limit && !text.chars().any(char::is_control)
 }

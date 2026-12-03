@@ -17,6 +17,43 @@ type Key = (String, TurnId);
 #[derive(Default)]
 pub(in crate::providers::codex) struct TurnLookups(Mutex<HashMap<Key, Position>>);
 
+impl TurnLookups {
+    fn cursor(&self, key: &Key, generation: &str) -> Result<Option<String>, Error> {
+        let mut entries = self.0.lock().map_err(|_| Error::Internal)?;
+        entries.retain(|_, value| value.at.elapsed() <= KEEP_PROGRESS);
+        Ok(entries
+            .get(key)
+            .filter(|value| value.generation == generation)
+            .map(|value| value.cursor.clone()))
+    }
+
+    fn remember(&self, key: Key, generation: String, cursor: Option<String>) -> Result<(), Error> {
+        let mut entries = self.0.lock().map_err(|_| Error::Internal)?;
+        if let Some(cursor) = cursor {
+            if entries.len() >= MAX_LOOKUPS
+                && !entries.contains_key(&key)
+                && let Some(oldest) = entries
+                    .iter()
+                    .min_by_key(|(_, value)| value.at)
+                    .map(|(key, _)| key.clone())
+            {
+                entries.remove(&oldest);
+            }
+            entries.insert(
+                key,
+                Position {
+                    generation,
+                    cursor,
+                    at: Instant::now(),
+                },
+            );
+        } else {
+            entries.remove(&key);
+        }
+        Ok(())
+    }
+}
+
 struct Position {
     generation: String,
     cursor: String,
@@ -52,42 +89,5 @@ impl Codex {
         };
         self.turn_lookups.remember(key, generation, next)?;
         Ok(found)
-    }
-}
-
-impl TurnLookups {
-    fn cursor(&self, key: &Key, generation: &str) -> Result<Option<String>, Error> {
-        let mut entries = self.0.lock().map_err(|_| Error::Internal)?;
-        entries.retain(|_, value| value.at.elapsed() <= KEEP_PROGRESS);
-        Ok(entries
-            .get(key)
-            .filter(|value| value.generation == generation)
-            .map(|value| value.cursor.clone()))
-    }
-
-    fn remember(&self, key: Key, generation: String, cursor: Option<String>) -> Result<(), Error> {
-        let mut entries = self.0.lock().map_err(|_| Error::Internal)?;
-        if let Some(cursor) = cursor {
-            if entries.len() >= MAX_LOOKUPS
-                && !entries.contains_key(&key)
-                && let Some(oldest) = entries
-                    .iter()
-                    .min_by_key(|(_, value)| value.at)
-                    .map(|(key, _)| key.clone())
-            {
-                entries.remove(&oldest);
-            }
-            entries.insert(
-                key,
-                Position {
-                    generation,
-                    cursor,
-                    at: Instant::now(),
-                },
-            );
-        } else {
-            entries.remove(&key);
-        }
-        Ok(())
     }
 }

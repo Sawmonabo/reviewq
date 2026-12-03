@@ -22,11 +22,11 @@ use crate::transcripts::document::{Index, MAX_INDEX_BYTES, Query, SourcePages, W
 use crate::transcripts::search::SourceObservation;
 use crate::transcripts::search::scan;
 
+#[cfg(test)]
+mod tests;
+
 const MAX_DOCUMENTS: usize = 3;
 const RETENTION: Duration = Duration::from_secs(30);
-
-type Key = (SessionTarget, FileContentRef);
-type Handle = Arc<AsyncMutex<Option<Prepared>>>;
 
 pub struct Documents {
     active: Arc<Mutex<HashMap<Key, Slot>>>,
@@ -34,30 +34,6 @@ pub struct Documents {
     /// holds one always finds a free place or a document no one else is using.
     uses: Places,
     collect: AtomicBool,
-}
-
-impl Default for Documents {
-    fn default() -> Self {
-        Self {
-            active: Arc::default(),
-            uses: Places::new(MAX_DOCUMENTS),
-            collect: AtomicBool::default(),
-        }
-    }
-}
-
-/// A document's handle, with the document's place among `MAX_DOCUMENTS`. The handle is
-/// declared first, so it is let go of before the place.
-pub struct Claim {
-    pub handle: Handle,
-    _place: Place,
-}
-
-struct Slot {
-    touched: Instant,
-    handle: Handle,
-    /// Held by every claim of the document; it is in use while its place is held.
-    place: Weak<OwnedSemaphorePermit>,
 }
 
 impl Documents {
@@ -174,8 +150,31 @@ impl Documents {
     }
 }
 
-fn alive(slot: &Slot) -> bool {
-    slot.touched.elapsed() < RETENTION || slot.place.strong_count() > 0
+impl Default for Documents {
+    fn default() -> Self {
+        Self {
+            active: Arc::default(),
+            uses: Places::new(MAX_DOCUMENTS),
+            collect: AtomicBool::default(),
+        }
+    }
+}
+
+type Key = (SessionTarget, FileContentRef);
+type Handle = Arc<AsyncMutex<Option<Prepared>>>;
+
+/// A document's handle, with the document's place among `MAX_DOCUMENTS`. The handle is
+/// declared first, so it is let go of before the place.
+pub struct Claim {
+    pub handle: Handle,
+    _place: Place,
+}
+
+struct Slot {
+    touched: Instant,
+    handle: Handle,
+    /// Held by every claim of the document; it is in use while its place is held.
+    place: Weak<OwnedSemaphorePermit>,
 }
 
 pub struct Prepared {
@@ -235,6 +234,10 @@ pub fn read(
     })?;
     scan::verify_observation(source, &prepared.observed)?;
     Ok(result)
+}
+
+fn alive(slot: &Slot) -> bool {
+    slot.touched.elapsed() < RETENTION || slot.place.strong_count() > 0
 }
 
 fn prepare(
@@ -299,6 +302,3 @@ fn file_span(base: u64, record_end: u64, value: records::StringSpan) -> Result<R
     }
     Ok(start..end)
 }
-
-#[cfg(test)]
-mod tests;

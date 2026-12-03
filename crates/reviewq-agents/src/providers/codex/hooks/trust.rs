@@ -129,6 +129,88 @@ impl Codex {
     }
 }
 
+struct Server {
+    input: ChildStdin,
+    output: BufReader<ChildStdout>,
+    id: u64,
+}
+
+impl Server {
+    async fn write(&mut self, edits: Vec<Value>) -> Result<(), Error> {
+        self.call("config/batchWrite", json!({"edits":edits}))
+            .await
+            .map(|_| ())
+    }
+
+    /// Fails unless Codex now lists each of `keys` as ReviewQ's own hook with `status`.
+    async fn confirm(
+        &mut self,
+        keys: &[String],
+        hooks_file: &Path,
+        command: &str,
+        status: TrustStatus,
+    ) -> Result<(), Error> {
+        let listed = self.list().await?;
+        let settled = |key: &String| {
+            listed.iter().any(|hook| {
+                hook.key == *key
+                    && is_own(hook, hooks_file, command)
+                    && hook.trust_status == Some(status)
+            })
+        };
+        if !keys.iter().all(settled) {
+            return Err(Error::Unavailable);
+        }
+        Ok(())
+    }
+
+    async fn list(&mut self) -> Result<Vec<Hook>, Error> {
+        let listed: Listed = serde_json::from_value(self.call("hooks/list", json!({})).await?)
+            .map_err(|_| Error::Unavailable)?;
+        Ok(listed.hooks())
+    }
+
+    /// Sends one request and returns its reply, skipping notifications and server requests.
+    async fn call(&mut self, method: &str, params: Value) -> Result<Value, Error> {
+        self.id += 1;
+        self.send(json!({"id":self.id,"method":method,"params":params}))
+            .await?;
+        loop {
+            let frame = self.receive().await?;
+            if frame.get("id").and_then(Value::as_u64) == Some(self.id)
+                && frame.get("method").is_none()
+            {
+                return rpc_result(frame);
+            }
+        }
+    }
+
+    async fn send(&mut self, message: Value) -> Result<(), Error> {
+        let mut line = message.to_string();
+        line.push('\n');
+        self.input
+            .write_all(line.as_bytes())
+            .await
+            .map_err(|_| Error::Unavailable)?;
+        self.input.flush().await.map_err(|_| Error::Unavailable)
+    }
+
+    /// Reads one line of at most `FRAME_LIMIT` bytes. A longer line, or one the server ends
+    /// without a newline, fails.
+    async fn receive(&mut self) -> Result<Value, Error> {
+        let mut line = Vec::new();
+        (&mut self.output)
+            .take(FRAME_LIMIT as u64 + 1)
+            .read_until(b'\n', &mut line)
+            .await
+            .map_err(|_| Error::Unavailable)?;
+        if line.pop() != Some(b'\n') {
+            return Err(Error::Unavailable);
+        }
+        serde_json::from_slice(&line).map_err(|_| Error::Unavailable)
+    }
+}
+
 /// Starts `executable app-server` for the Codex home `home` and trusts the hooks there
 /// that are ReviewQ's own: `home/hooks.json` user command hooks that run exactly
 /// `command`. Reports success only once Codex lists each of them as trusted. Fails when the
@@ -265,88 +347,6 @@ fn state_path(key: &str) -> String {
         "hooks.state.\"{}\"",
         key.replace('\\', "\\\\").replace('"', "\\\"")
     )
-}
-
-struct Server {
-    input: ChildStdin,
-    output: BufReader<ChildStdout>,
-    id: u64,
-}
-
-impl Server {
-    async fn write(&mut self, edits: Vec<Value>) -> Result<(), Error> {
-        self.call("config/batchWrite", json!({"edits":edits}))
-            .await
-            .map(|_| ())
-    }
-
-    /// Fails unless Codex now lists each of `keys` as ReviewQ's own hook with `status`.
-    async fn confirm(
-        &mut self,
-        keys: &[String],
-        hooks_file: &Path,
-        command: &str,
-        status: TrustStatus,
-    ) -> Result<(), Error> {
-        let listed = self.list().await?;
-        let settled = |key: &String| {
-            listed.iter().any(|hook| {
-                hook.key == *key
-                    && is_own(hook, hooks_file, command)
-                    && hook.trust_status == Some(status)
-            })
-        };
-        if !keys.iter().all(settled) {
-            return Err(Error::Unavailable);
-        }
-        Ok(())
-    }
-
-    async fn list(&mut self) -> Result<Vec<Hook>, Error> {
-        let listed: Listed = serde_json::from_value(self.call("hooks/list", json!({})).await?)
-            .map_err(|_| Error::Unavailable)?;
-        Ok(listed.hooks())
-    }
-
-    /// Sends one request and returns its reply, skipping notifications and server requests.
-    async fn call(&mut self, method: &str, params: Value) -> Result<Value, Error> {
-        self.id += 1;
-        self.send(json!({"id":self.id,"method":method,"params":params}))
-            .await?;
-        loop {
-            let frame = self.receive().await?;
-            if frame.get("id").and_then(Value::as_u64) == Some(self.id)
-                && frame.get("method").is_none()
-            {
-                return rpc_result(frame);
-            }
-        }
-    }
-
-    async fn send(&mut self, message: Value) -> Result<(), Error> {
-        let mut line = message.to_string();
-        line.push('\n');
-        self.input
-            .write_all(line.as_bytes())
-            .await
-            .map_err(|_| Error::Unavailable)?;
-        self.input.flush().await.map_err(|_| Error::Unavailable)
-    }
-
-    /// Reads one line of at most `FRAME_LIMIT` bytes. A longer line, or one the server ends
-    /// without a newline, fails.
-    async fn receive(&mut self) -> Result<Value, Error> {
-        let mut line = Vec::new();
-        (&mut self.output)
-            .take(FRAME_LIMIT as u64 + 1)
-            .read_until(b'\n', &mut line)
-            .await
-            .map_err(|_| Error::Unavailable)?;
-        if line.pop() != Some(b'\n') {
-            return Err(Error::Unavailable);
-        }
-        serde_json::from_slice(&line).map_err(|_| Error::Unavailable)
-    }
 }
 
 /// Sorts ReviewQ's own hooks among `hooks` by what each needs. `None` when Codex leaves out

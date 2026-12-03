@@ -73,6 +73,44 @@ struct Registration {
     trusted_at: Option<u64>,
 }
 
+impl Registration {
+    fn plan(path: &Path, event: Event, command: &str) -> Result<Option<Self>, InstallFailure> {
+        let file = read(path)?;
+        let bytes = file.as_ref().map(|file| file.bytes.as_slice());
+        let plan = json::plan(bytes, event, command)?;
+        Ok(plan.map(|added| Self {
+            path: path.to_owned(),
+            event,
+            command: command.to_owned(),
+            added,
+            applied: false,
+            trusted_at: None,
+        }))
+    }
+
+    fn install(&self) -> Result<(), InstallFailure> {
+        self.edit(true)
+    }
+
+    fn remove(&self) -> Result<(), InstallFailure> {
+        self.edit(false)
+    }
+
+    fn edit(&self, installing: bool) -> Result<(), InstallFailure> {
+        let present = rewrite(&self.path, |bytes| {
+            if installing {
+                json::install(bytes, self.event, &self.command, self.added, self.applied)
+            } else {
+                json::remove(bytes, self.event, &self.command, self.added)
+            }
+        })?;
+        if installing && !present {
+            return Err(conflict(&self.path));
+        }
+        Ok(())
+    }
+}
+
 /// What `reconcile` did with the Codex hooks.
 pub(super) enum Reconciled {
     /// ReviewQ owns exactly the entries it wants.
@@ -235,49 +273,6 @@ pub(super) fn note_trusted(state: &Path, at: SystemTime) -> Result<(), InstallFa
     write_json(&sidecar, &owned)
 }
 
-/// When ReviewQ last wrote Codex's trust in its hooks: the latest time the record, the
-/// service's note or `noted`, the note this service is still writing, holds. `None` when none
-/// holds one or the record cannot be read. A time later than now was taken while the clock ran
-/// ahead and is left out, so it never stands for every later write.
-fn trusted_at(state: &Path, noted: Option<u64>) -> Option<SystemTime> {
-    let owned = read_json::<Vec<Registration>>(&state.join(OWNERSHIP)).ok()??;
-    let now = now_millis()?;
-    let millis = owned
-        .iter()
-        .filter_map(|hook| hook.trusted_at)
-        .chain(service_note(state))
-        .chain(noted)
-        .filter(|&millis| millis <= now)
-        .max()?;
-    UNIX_EPOCH.checked_add(Duration::from_millis(millis))
-}
-
-/// Now, in milliseconds since the Unix epoch.
-fn now_millis() -> Option<u64> {
-    let since = SystemTime::now().duration_since(UNIX_EPOCH).ok()?;
-    u64::try_from(since.as_millis()).ok()
-}
-
-/// Whether the trust time `millis` takes the place of `stored`: one it holds that is earlier,
-/// or later than now, as a time taken while the clock ran ahead is. Kept, such a time would
-/// stand for every later write until the clock caught up.
-fn replaces(stored: Option<u64>, millis: u64) -> bool {
-    stored.is_none_or(|stored| stored < millis || now_millis().is_none_or(|now| stored > now))
-}
-
-/// The latest trust time the service noted, in milliseconds since the Unix epoch.
-fn service_note(state: &Path) -> Option<u64> {
-    read_json::<u64>(&state.join(SERVICE_NOTE)).ok()?
-}
-
-/// Removes the service's note with the last hook ReviewQ owned.
-fn remove_service_note(state: &Path) -> Result<(), InstallFailure> {
-    match fs::remove_file(state.join(SERVICE_NOTE)) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        removed => Ok(removed?),
-    }
-}
-
 /// The service's reader and writer of the trust time. The service writes its note to a file of
 /// its own, which nothing else writes, so it needs no installation lock and records at once,
 /// even while an install holds that lock and is about to stop the service; that install may
@@ -346,6 +341,49 @@ pub(super) fn own_prefix(cx: &InstallContext) -> Result<String, InstallFailure> 
     ))
 }
 
+/// When ReviewQ last wrote Codex's trust in its hooks: the latest time the record, the
+/// service's note or `noted`, the note this service is still writing, holds. `None` when none
+/// holds one or the record cannot be read. A time later than now was taken while the clock ran
+/// ahead and is left out, so it never stands for every later write.
+fn trusted_at(state: &Path, noted: Option<u64>) -> Option<SystemTime> {
+    let owned = read_json::<Vec<Registration>>(&state.join(OWNERSHIP)).ok()??;
+    let now = now_millis()?;
+    let millis = owned
+        .iter()
+        .filter_map(|hook| hook.trusted_at)
+        .chain(service_note(state))
+        .chain(noted)
+        .filter(|&millis| millis <= now)
+        .max()?;
+    UNIX_EPOCH.checked_add(Duration::from_millis(millis))
+}
+
+/// Now, in milliseconds since the Unix epoch.
+fn now_millis() -> Option<u64> {
+    let since = SystemTime::now().duration_since(UNIX_EPOCH).ok()?;
+    u64::try_from(since.as_millis()).ok()
+}
+
+/// Whether the trust time `millis` takes the place of `stored`: one it holds that is earlier,
+/// or later than now, as a time taken while the clock ran ahead is. Kept, such a time would
+/// stand for every later write until the clock caught up.
+fn replaces(stored: Option<u64>, millis: u64) -> bool {
+    stored.is_none_or(|stored| stored < millis || now_millis().is_none_or(|now| stored > now))
+}
+
+/// The latest trust time the service noted, in milliseconds since the Unix epoch.
+fn service_note(state: &Path) -> Option<u64> {
+    read_json::<u64>(&state.join(SERVICE_NOTE)).ok()?
+}
+
+/// Removes the service's note with the last hook ReviewQ owned.
+fn remove_service_note(state: &Path) -> Result<(), InstallFailure> {
+    match fs::remove_file(state.join(SERVICE_NOTE)) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        removed => Ok(removed?),
+    }
+}
+
 /// Removes the groups of `hooks` that run only commands starting with `prefix`, except one
 /// that runs `keep`. Returns whether a group that runs one beside other hooks was left.
 fn sweep(hooks: &Path, prefix: &str, keep: Option<&str>) -> Result<bool, InstallFailure> {
@@ -381,44 +419,6 @@ fn rewrite(
             config_file::sync_parent(hooks)?;
             Ok(true)
         }
-    }
-}
-
-impl Registration {
-    fn plan(path: &Path, event: Event, command: &str) -> Result<Option<Self>, InstallFailure> {
-        let file = read(path)?;
-        let bytes = file.as_ref().map(|file| file.bytes.as_slice());
-        let plan = json::plan(bytes, event, command)?;
-        Ok(plan.map(|added| Self {
-            path: path.to_owned(),
-            event,
-            command: command.to_owned(),
-            added,
-            applied: false,
-            trusted_at: None,
-        }))
-    }
-
-    fn install(&self) -> Result<(), InstallFailure> {
-        self.edit(true)
-    }
-
-    fn remove(&self) -> Result<(), InstallFailure> {
-        self.edit(false)
-    }
-
-    fn edit(&self, installing: bool) -> Result<(), InstallFailure> {
-        let present = rewrite(&self.path, |bytes| {
-            if installing {
-                json::install(bytes, self.event, &self.command, self.added, self.applied)
-            } else {
-                json::remove(bytes, self.event, &self.command, self.added)
-            }
-        })?;
-        if installing && !present {
-            return Err(conflict(&self.path));
-        }
-        Ok(())
     }
 }
 

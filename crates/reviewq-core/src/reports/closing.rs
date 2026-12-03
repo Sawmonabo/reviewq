@@ -54,26 +54,71 @@ struct ClosingCall {
     pub assessments: Vec<DiscussionAssessment>,
 }
 
-/// What the user reads when the lead's closing call is refused.
-fn closing_refused() -> String {
-    format!(
-        "ReviewQ refused the lead's closing call because this run's workspace, settings or follow-up batch changed. Every saved finding and section is kept. Check the run, then ask the lead to call {} again.",
-        Tool::SubmitReview.as_str()
-    )
+/// A closing call ready to commit, with its acknowledgement and what a refusal records.
+struct PreparedClosing {
+    commit: PublishCommit,
+    run: RunId,
+    /// The version the commit publishes, or the current one for an `unchanged` result or a
+    /// call answered without a version, with that version's digest.
+    ack: SubmitReceipt,
+    /// What a refused commit records.
+    refusal: FailureRecord,
 }
-/// What the lead reads when its closing call is refused; the user reads `closing_refused`.
-fn closing_refused_for_agent() -> String {
-    format!(
-        "ReviewQ could not submit this review because its workspace, repository access, settings or follow-up batch changed. Every saved finding and section is kept, and ReviewQ already shows the user why. Stop here and tell the user the review could not be submitted; do not call {} again until they have looked.",
-        Tool::SubmitReview.as_str()
-    )
+
+/// A closing call's answer without a new version, and the assessments its stored call keeps.
+struct Answer {
+    ack: SubmitReceipt,
+    assessments: Vec<DiscussionAssessment>,
 }
-/// What the lead reads when the records kept changing through every recompose.
-fn kept_changing_for_agent() -> String {
-    format!(
-        "Findings or sections kept changing while ReviewQ composed the report, so nothing was published yet, and everything saved is kept. If subagents are still saving, wait for them to finish, then call {} again.",
-        Tool::SubmitReview.as_str()
-    )
+
+/// Composed text over `MAX_COMPOSED_BYTES`, with the largest records to shorten.
+pub(super) struct TooLarge {
+    bytes: usize,
+    /// The largest records' names and sizes in bytes, largest first.
+    largest: Vec<(String, usize)>,
+}
+
+impl TooLarge {
+    fn of(snapshot: &DraftSnapshot, bytes: usize) -> Self {
+        let findings = snapshot
+            .findings
+            .iter()
+            .filter(|finding| finding.record.is_active())
+            .map(|finding| {
+                (
+                    finding.record.id.to_string(),
+                    finding.record.fields.text_bytes(),
+                )
+            });
+        let notes = snapshot
+            .notes
+            .iter()
+            .map(|note| (note.key.spoken_name(), note.body.len()));
+        let mut largest: Vec<_> = findings.chain(notes).collect();
+        largest.sort_by_key(|(_, bytes)| Reverse(*bytes));
+        largest.truncate(NAMED_RECORDS);
+        Self { bytes, largest }
+    }
+
+    fn field_error(&self) -> FieldError {
+        FieldError::new("", self.to_string())
+    }
+}
+
+impl Display for TooLarge {
+    fn fmt(&self, output: &mut Formatter<'_>) -> fmt::Result {
+        write!(
+            output,
+            "The report would be {} KiB, over the {} MiB limit. Shorten the largest records:",
+            self.bytes.div_ceil(1024),
+            MAX_COMPOSED_BYTES / (1024 * 1024)
+        )?;
+        for (index, (name, bytes)) in self.largest.iter().enumerate() {
+            let separator = if index == 0 { " " } else { ", " };
+            write!(output, "{separator}{name} ({} KiB)", bytes.div_ceil(1024))?;
+        }
+        output.write_str(".")
+    }
 }
 
 /// Closes the run's review for the lead and publishes, from a snapshot read in one short
@@ -165,17 +210,6 @@ async fn close(
     Err(root(&kept_changing_for_agent()))
 }
 
-/// A closing call ready to commit, with its acknowledgement and what a refusal records.
-struct PreparedClosing {
-    commit: PublishCommit,
-    run: RunId,
-    /// The version the commit publishes, or the current one for an `unchanged` result or a
-    /// call answered without a version, with that version's digest.
-    ack: SubmitReceipt,
-    /// What a refused commit records.
-    refusal: FailureRecord,
-}
-
 /// The last closing call's acknowledgement when this call repeats it with nothing changed:
 /// no record changed since, no pass opened, its version is still current, and the call
 /// states nothing other than the current version's verdict, revision and kind or the
@@ -248,12 +282,6 @@ fn closing_call(input: reviewing::SubmitReview) -> Result<ClosingCall, Error> {
         full_review: input.full_review,
         assessments: input.assessments,
     })
-}
-
-/// A closing call's answer without a new version, and the assessments its stored call keeps.
-struct Answer {
-    ack: SubmitReceipt,
-    assessments: Vec<DiscussionAssessment>,
 }
 
 /// `answer` as a closing commit that stores the call against the current version.
@@ -514,13 +542,6 @@ pub(super) fn update_facts(
     })
 }
 
-fn parent_reviewed(summary: &ReportSummary) -> RevisionEvidence {
-    match (&summary.reviewed_sha, &summary.revision_reason) {
-        (Some(sha), _) => RevisionEvidence::Exact(sha.clone()),
-        (None, reason) => RevisionEvidence::Unknown(reason.clone().unwrap_or_default()),
-    }
-}
-
 /// Composes the version and its changes under a new receipt, or refuses text over
 /// `MAX_COMPOSED_BYTES`.
 pub(super) fn new_version(
@@ -554,91 +575,6 @@ pub(super) fn new_version(
         composed,
         changes,
     }))
-}
-
-/// The acknowledgement of a closing call that names `receipt`, whose text has `sha256`: each
-/// finding by its state against the parent version, and the findings subagents saved or
-/// changed.
-fn acknowledgement(
-    snapshot: &DraftSnapshot,
-    result: ResultKind,
-    receipt: &ReceiptId,
-    sha256: ReportHash,
-) -> Result<SubmitReceipt, Error> {
-    let mut ack = SubmitReceipt {
-        receipt_id: resource(receipt)?,
-        sha256,
-        result,
-        new: Vec::new(),
-        updated: Vec::new(),
-        retired: Vec::new(),
-        carried: 0,
-        by_subagents: Vec::new(),
-    };
-    for finding in &snapshot.findings {
-        let id = finding.record.id;
-        match state(finding) {
-            Some(VersionState::New) => ack.new.push(id),
-            Some(VersionState::Updated) => ack.updated.push(id),
-            Some(VersionState::Retired) => ack.retired.push(id),
-            Some(VersionState::Carried) => ack.carried += 1,
-            None => {}
-        }
-        if finding.by_subagent {
-            ack.by_subagents.push(id);
-        }
-    }
-    Ok(ack)
-}
-
-/// Composed text over `MAX_COMPOSED_BYTES`, with the largest records to shorten.
-pub(super) struct TooLarge {
-    bytes: usize,
-    /// The largest records' names and sizes in bytes, largest first.
-    largest: Vec<(String, usize)>,
-}
-
-impl TooLarge {
-    fn of(snapshot: &DraftSnapshot, bytes: usize) -> Self {
-        let findings = snapshot
-            .findings
-            .iter()
-            .filter(|finding| finding.record.is_active())
-            .map(|finding| {
-                (
-                    finding.record.id.to_string(),
-                    finding.record.fields.text_bytes(),
-                )
-            });
-        let notes = snapshot
-            .notes
-            .iter()
-            .map(|note| (note.key.spoken_name(), note.body.len()));
-        let mut largest: Vec<_> = findings.chain(notes).collect();
-        largest.sort_by_key(|(_, bytes)| Reverse(*bytes));
-        largest.truncate(NAMED_RECORDS);
-        Self { bytes, largest }
-    }
-
-    fn field_error(&self) -> FieldError {
-        FieldError::new("", self.to_string())
-    }
-}
-
-impl Display for TooLarge {
-    fn fmt(&self, output: &mut Formatter<'_>) -> fmt::Result {
-        write!(
-            output,
-            "The report would be {} KiB, over the {} MiB limit. Shorten the largest records:",
-            self.bytes.div_ceil(1024),
-            MAX_COMPOSED_BYTES / (1024 * 1024)
-        )?;
-        for (index, (name, bytes)) in self.largest.iter().enumerate() {
-            let separator = if index == 0 { " " } else { ", " };
-            write!(output, "{separator}{name} ({} KiB)", bytes.div_ceil(1024))?;
-        }
-        output.write_str(".")
-    }
 }
 
 /// The findings the version would show as open with no proposed comment, in ID order. The
@@ -746,4 +682,68 @@ pub(super) fn untouched_errors(snapshot: &DraftSnapshot) -> Vec<FieldError> {
             )
         })
         .collect()
+}
+
+/// What the user reads when the lead's closing call is refused.
+fn closing_refused() -> String {
+    format!(
+        "ReviewQ refused the lead's closing call because this run's workspace, settings or follow-up batch changed. Every saved finding and section is kept. Check the run, then ask the lead to call {} again.",
+        Tool::SubmitReview.as_str()
+    )
+}
+/// What the lead reads when its closing call is refused; the user reads `closing_refused`.
+fn closing_refused_for_agent() -> String {
+    format!(
+        "ReviewQ could not submit this review because its workspace, repository access, settings or follow-up batch changed. Every saved finding and section is kept, and ReviewQ already shows the user why. Stop here and tell the user the review could not be submitted; do not call {} again until they have looked.",
+        Tool::SubmitReview.as_str()
+    )
+}
+/// What the lead reads when the records kept changing through every recompose.
+fn kept_changing_for_agent() -> String {
+    format!(
+        "Findings or sections kept changing while ReviewQ composed the report, so nothing was published yet, and everything saved is kept. If subagents are still saving, wait for them to finish, then call {} again.",
+        Tool::SubmitReview.as_str()
+    )
+}
+
+fn parent_reviewed(summary: &ReportSummary) -> RevisionEvidence {
+    match (&summary.reviewed_sha, &summary.revision_reason) {
+        (Some(sha), _) => RevisionEvidence::Exact(sha.clone()),
+        (None, reason) => RevisionEvidence::Unknown(reason.clone().unwrap_or_default()),
+    }
+}
+
+/// The acknowledgement of a closing call that names `receipt`, whose text has `sha256`: each
+/// finding by its state against the parent version, and the findings subagents saved or
+/// changed.
+fn acknowledgement(
+    snapshot: &DraftSnapshot,
+    result: ResultKind,
+    receipt: &ReceiptId,
+    sha256: ReportHash,
+) -> Result<SubmitReceipt, Error> {
+    let mut ack = SubmitReceipt {
+        receipt_id: resource(receipt)?,
+        sha256,
+        result,
+        new: Vec::new(),
+        updated: Vec::new(),
+        retired: Vec::new(),
+        carried: 0,
+        by_subagents: Vec::new(),
+    };
+    for finding in &snapshot.findings {
+        let id = finding.record.id;
+        match state(finding) {
+            Some(VersionState::New) => ack.new.push(id),
+            Some(VersionState::Updated) => ack.updated.push(id),
+            Some(VersionState::Retired) => ack.retired.push(id),
+            Some(VersionState::Carried) => ack.carried += 1,
+            None => {}
+        }
+        if finding.by_subagent {
+            ack.by_subagents.push(id);
+        }
+    }
+    Ok(ack)
 }

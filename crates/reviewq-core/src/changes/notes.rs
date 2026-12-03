@@ -226,6 +226,24 @@ pub(super) fn note_occurrence(text: &str, span: TextMatch) -> NoteOccurrence {
     }
 }
 
+pub(super) fn note_kind(outdated: bool, positioned: bool) -> NoteKind {
+    if outdated {
+        NoteKind::Outdated
+    } else if positioned {
+        NoteKind::Inline
+    } else {
+        NoteKind::General
+    }
+}
+
+pub(super) fn token<T: Serialize>(
+    core: &Core,
+    purpose: &[u8],
+    position: &T,
+) -> Result<PageCursor, Error> {
+    PageCursor::new(&core.encode_cursor(purpose, position)?).map_err(|_| Error::Internal)
+}
+
 fn resolve(
     core: &Core,
     target: DiscussionTarget,
@@ -314,24 +332,6 @@ fn draft_thread(
     })
 }
 
-pub(super) fn note_kind(outdated: bool, positioned: bool) -> NoteKind {
-    if outdated {
-        NoteKind::Outdated
-    } else if positioned {
-        NoteKind::Inline
-    } else {
-        NoteKind::General
-    }
-}
-
 fn invalidates(error: &Error) -> bool {
     error.refuses_access() || matches!(error, Error::CursorExpired | Error::NotFound)
-}
-
-pub(super) fn token<T: Serialize>(
-    core: &Core,
-    purpose: &[u8],
-    position: &T,
-) -> Result<PageCursor, Error> {
-    PageCursor::new(&core.encode_cursor(purpose, position)?).map_err(|_| Error::Internal)
 }

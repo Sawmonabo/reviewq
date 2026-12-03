@@ -40,11 +40,31 @@ use crate::http::extract::{
 };
 use crate::http::reply::{count, parse, success};
 
+#[cfg(test)]
+mod tests;
+
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct PageQuery {
     limit: Option<u16>,
     cursor: Option<String>,
+}
+
+impl PageQuery {
+    fn limit(&self) -> Result<u16, Error> {
+        let limit = self.limit.unwrap_or(50);
+        (1..=MAX_QUEUE_PAGE)
+            .contains(&limit)
+            .then_some(limit)
+            .ok_or(Error::InvalidRequest)
+    }
+
+    fn position(&self, core: &Core) -> Result<Option<PagePosition>, Error> {
+        self.cursor
+            .as_deref()
+            .map(|value| decode_page(core, value))
+            .transpose()
+    }
 }
 
 #[derive(Deserialize)]
@@ -63,23 +83,6 @@ enum PagePosition {
         started_at_ms: i64,
         run_id: String,
     },
-}
-
-impl PageQuery {
-    fn limit(&self) -> Result<u16, Error> {
-        let limit = self.limit.unwrap_or(50);
-        (1..=MAX_QUEUE_PAGE)
-            .contains(&limit)
-            .then_some(limit)
-            .ok_or(Error::InvalidRequest)
-    }
-
-    fn position(&self, core: &Core) -> Result<Option<PagePosition>, Error> {
-        self.cursor
-            .as_deref()
-            .map(|value| decode_page(core, value))
-            .transpose()
-    }
 }
 
 pub(crate) async fn overview(
@@ -245,23 +248,6 @@ pub(crate) async fn refresh_status(
         entry.core.queue().refresh_receipt(parse(&id)?).await
     })
     .await
-}
-
-async fn respond(
-    entry: &ApiState,
-    uri: &axum::http::Uri,
-    headers: &HeaderMap,
-    method: &'static str,
-    status: StatusCode,
-    value: impl std::future::Future<Output = Result<dto::RefreshResponse, Error>>,
-) -> Result<Response, ApiError> {
-    if headers.contains_key("x-reviewq-control") {
-        let target = uri.path_and_query().ok_or(Error::InvalidRequest)?.as_str();
-        let proof = entry.auth.control(method, target, headers, b"")?;
-        return signed(entry, &proof, status, value.await);
-    }
-    entry.auth.browser_actor(headers, method == "POST")?;
-    Ok((status, Json(value.await?)).into_response())
 }
 
 pub(crate) async fn track(
@@ -440,25 +426,6 @@ fn parse_queue_query(ids: ProviderIds<'_>, raw: &str) -> Result<dto::QueueReques
     Ok(request)
 }
 
-fn pair(ids: ProviderIds<'_>, value: &str) -> Result<SprintPair, Error> {
-    let (board, sprint) = value.split_once(':').ok_or(Error::InvalidRequest)?;
-    Ok(SprintPair {
-        board_id: tracker_id(ids, IssueTrackerIdKind::Board, board)?,
-        sprint_id: tracker_id(ids, IssueTrackerIdKind::Sprint, sprint)?,
-    })
-}
-
-/// `value` as an issue tracker ID of `kind`; `InvalidRequest` unless the tracker writes it
-/// exactly so.
-fn tracker_id<T: FromStr>(
-    ids: ProviderIds<'_>,
-    kind: IssueTrackerIdKind,
-    value: &str,
-) -> Result<T, Error> {
-    ids.exact_tracker(kind, value)?;
-    value.parse().map_err(|_| Error::InvalidRequest)
-}
-
 /// `value` as a Git hosting ID of `kind`; `InvalidRequest` unless the host writes it exactly
 /// so.
 fn hosting_id<T: FromStr>(
@@ -478,6 +445,42 @@ pub(crate) async fn load_sprints(
     Ok(Json(entry.core.queue().load_sprints(actor, query).await?))
 }
 
+async fn respond(
+    entry: &ApiState,
+    uri: &axum::http::Uri,
+    headers: &HeaderMap,
+    method: &'static str,
+    status: StatusCode,
+    value: impl std::future::Future<Output = Result<dto::RefreshResponse, Error>>,
+) -> Result<Response, ApiError> {
+    if headers.contains_key("x-reviewq-control") {
+        let target = uri.path_and_query().ok_or(Error::InvalidRequest)?.as_str();
+        let proof = entry.auth.control(method, target, headers, b"")?;
+        return signed(entry, &proof, status, value.await);
+    }
+    entry.auth.browser_actor(headers, method == "POST")?;
+    Ok((status, Json(value.await?)).into_response())
+}
+
+fn pair(ids: ProviderIds<'_>, value: &str) -> Result<SprintPair, Error> {
+    let (board, sprint) = value.split_once(':').ok_or(Error::InvalidRequest)?;
+    Ok(SprintPair {
+        board_id: tracker_id(ids, IssueTrackerIdKind::Board, board)?,
+        sprint_id: tracker_id(ids, IssueTrackerIdKind::Sprint, sprint)?,
+    })
+}
+
+/// `value` as an issue tracker ID of `kind`; `InvalidRequest` unless the tracker writes it
+/// exactly so.
+fn tracker_id<T: FromStr>(
+    ids: ProviderIds<'_>,
+    kind: IssueTrackerIdKind,
+    value: &str,
+) -> Result<T, Error> {
+    ids.exact_tracker(kind, value)?;
+    value.parse().map_err(|_| Error::InvalidRequest)
+}
+
 fn encode_page(core: &Core, position: PagePosition) -> Result<PageCursor, Error> {
     PageCursor::new(&core.encode_cursor(b"reviewq-page-v1", &position)?)
         .map_err(|_| Error::Internal)
@@ -486,6 +489,3 @@ fn encode_page(core: &Core, position: PagePosition) -> Result<PageCursor, Error>
 fn decode_page(core: &Core, value: &str) -> Result<PagePosition, Error> {
     core.decode_cursor(b"reviewq-page-v1", value)
 }
-
-#[cfg(test)]
-mod tests;

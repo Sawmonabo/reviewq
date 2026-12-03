@@ -15,17 +15,6 @@ use serde_json::Value;
 use crate::client::{self, Context};
 use crate::install::folders::data_dir;
 
-type Failure = Box<dyn std::error::Error + Send + Sync>;
-
-/// An isolated service to act on in place of the data directory's.
-#[derive(Args)]
-pub(crate) struct Scope {
-    #[arg(long, global = true, conflicts_with = "data_dir")]
-    runtime_root: Option<PathBuf>,
-    #[arg(long, global = true, requires = "runtime_root")]
-    port: Option<u16>,
-}
-
 #[derive(Subcommand)]
 pub(crate) enum Action {
     /// Record the current user's exact publication instruction.
@@ -38,6 +27,17 @@ pub(crate) enum Action {
         comments_file: Option<PathBuf>,
     },
     Reconcile,
+}
+
+type Failure = Box<dyn std::error::Error + Send + Sync>;
+
+/// An isolated service to act on in place of the data directory's.
+#[derive(Args)]
+pub(crate) struct Scope {
+    #[arg(long, global = true, conflicts_with = "data_dir")]
+    runtime_root: Option<PathBuf>,
+    #[arg(long, global = true, requires = "runtime_root")]
+    port: Option<u16>,
 }
 
 #[derive(Clone, Copy, ValueEnum)]

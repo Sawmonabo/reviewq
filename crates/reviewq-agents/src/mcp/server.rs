@@ -92,16 +92,6 @@ impl Server {
     }
 }
 
-/// The agent whose tools reach ReviewQ through this server: the first in list order that
-/// declares it. `InvalidRequest` when none does, as for an agent the registry does not hold.
-fn mcp_agent(core: &Core) -> Result<&RegisteredAgent, Error> {
-    core.providers()?
-        .agents()
-        .with(|capabilities| capabilities.tools_reached_by == ToolTransport::Mcp)
-        .next()
-        .ok_or(Error::InvalidRequest)
-}
-
 impl ServerHandler for Server {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
@@ -201,6 +191,16 @@ pub(crate) fn tools(names: &ToolNames) -> Arc<[Tool]> {
     group(ToolGroup::Managing, names)
         .chain(group(ToolGroup::Reviewing, names))
         .collect()
+}
+
+/// The agent whose tools reach ReviewQ through this server: the first in list order that
+/// declares it. `InvalidRequest` when none does, as for an agent the registry does not hold.
+fn mcp_agent(core: &Core) -> Result<&RegisteredAgent, Error> {
+    core.providers()?
+        .agents()
+        .with(|capabilities| capabilities.tools_reached_by == ToolTransport::Mcp)
+        .next()
+        .ok_or(Error::InvalidRequest)
 }
 
 /// The tools of `kind`, in `TOOLS` order, as the server lists them.

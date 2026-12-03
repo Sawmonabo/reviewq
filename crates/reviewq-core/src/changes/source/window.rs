@@ -200,13 +200,13 @@ impl SourceIndex {
     }
 }
 
-fn exact_text(bytes: &[u8]) -> Result<&str, Error> {
-    std::str::from_utf8(bytes).map_err(|_| Error::Unavailable)
-}
-
 /// Whether `byte` continues a UTF-8 character rather than starting one.
 pub(in crate::changes) fn is_continuation(byte: u8) -> bool {
     byte & 0xc0 == 0x80
+}
+
+fn exact_text(bytes: &[u8]) -> Result<&str, Error> {
+    std::str::from_utf8(bytes).map_err(|_| Error::Unavailable)
 }
 
 fn crlf(bytes: &[u8], at: usize) -> bool {

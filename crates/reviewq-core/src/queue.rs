@@ -75,21 +75,6 @@ pub const MAX_QUEUE_PAGE: u16 = 100;
 /// How long a read waits for the archive's cache or a sprint load before answering busy.
 const LOCK_WAIT: Duration = Duration::from_secs(30);
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct PageContext {
-    pub generation: Revision,
-    pub authority: [u8; 32],
-    pub limit: u16,
-    pub projection: Option<i64>,
-}
-
-pub struct QueueReadiness {
-    pub settings: Revision,
-    pub projects: usize,
-    pub total_mrs: u64,
-    pub sync: SourceSync,
-}
-
 /// What the queue does for a caller: the routes' bodies, over the running core.
 pub struct Queue<'a> {
     core: &'a Core,
@@ -145,6 +130,21 @@ impl Queue<'_> {
             .read(move |tx| snapshot(tx, overview::overview(tx, actor, review_id, after, limit)?))
             .await
     }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PageContext {
+    pub generation: Revision,
+    pub authority: [u8; 32],
+    pub limit: u16,
+    pub projection: Option<i64>,
+}
+
+pub struct QueueReadiness {
+    pub settings: Revision,
+    pub projects: usize,
+    pub total_mrs: u64,
+    pub sync: SourceSync,
 }
 
 impl Core {

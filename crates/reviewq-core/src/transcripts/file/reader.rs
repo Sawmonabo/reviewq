@@ -119,66 +119,6 @@ impl Read for Input<'_> {
     }
 }
 
-pub fn next_line(
-    file: &File,
-    start: u64,
-    end: u64,
-    budget: &mut u64,
-    cancelled: &AtomicBool,
-) -> Result<u64, Error> {
-    let mut offset = start;
-    let mut block = [0; BLOCK];
-    while offset < end {
-        let length = block_size(end - offset, budget, cancelled)?;
-        let read = &mut block[..length];
-        file.read_exact_at(read, offset).map_err(io_error)?;
-        if let Some(index) = read.iter().position(|byte| *byte == b'\n') {
-            *budget -= index as u64 + 1;
-            return Ok(offset + index as u64 + 1);
-        }
-        *budget -= length as u64;
-        offset += length as u64;
-    }
-    Ok(end)
-}
-
-pub fn end_of_line(
-    file: &File,
-    mut end: u64,
-    budget: &mut u64,
-    cancelled: &AtomicBool,
-) -> Result<u64, Error> {
-    let mut block = [0; BLOCK];
-    while end > 0 {
-        let length = block_size(end, budget, cancelled)?;
-        let start = end - length as u64;
-        let read = &mut block[..length];
-        file.read_exact_at(read, start).map_err(io_error)?;
-        if let Some(index) = read.iter().rposition(|byte| *byte == b'\n') {
-            *budget -= (length - index) as u64;
-            return Ok(start + index as u64 + 1);
-        }
-        *budget -= length as u64;
-        end = start;
-    }
-    Ok(0)
-}
-
-fn block_size(remaining: u64, budget: &mut u64, cancelled: &AtomicBool) -> Result<usize, Error> {
-    if cancelled.load(Ordering::Relaxed) {
-        return Err(Error::Unavailable);
-    }
-    let length = remaining.min(*budget).min(BLOCK as u64);
-    if length == 0 {
-        return Err(Error::PayloadTooLarge);
-    }
-    Ok(length as usize)
-}
-
-pub fn input<'a>(file: &'a File, start: u64, end: u64, cancel: &'a AtomicBool) -> impl Read + 'a {
-    FileInput::new(file, start, end, cancel)
-}
-
 struct FileInput<'a> {
     bytes: BufReader<FileRange<'a>>,
     cancel: &'a AtomicBool,
@@ -231,6 +171,55 @@ impl Read for FileRange<'_> {
     }
 }
 
+pub fn next_line(
+    file: &File,
+    start: u64,
+    end: u64,
+    budget: &mut u64,
+    cancelled: &AtomicBool,
+) -> Result<u64, Error> {
+    let mut offset = start;
+    let mut block = [0; BLOCK];
+    while offset < end {
+        let length = block_size(end - offset, budget, cancelled)?;
+        let read = &mut block[..length];
+        file.read_exact_at(read, offset).map_err(io_error)?;
+        if let Some(index) = read.iter().position(|byte| *byte == b'\n') {
+            *budget -= index as u64 + 1;
+            return Ok(offset + index as u64 + 1);
+        }
+        *budget -= length as u64;
+        offset += length as u64;
+    }
+    Ok(end)
+}
+
+pub fn end_of_line(
+    file: &File,
+    mut end: u64,
+    budget: &mut u64,
+    cancelled: &AtomicBool,
+) -> Result<u64, Error> {
+    let mut block = [0; BLOCK];
+    while end > 0 {
+        let length = block_size(end, budget, cancelled)?;
+        let start = end - length as u64;
+        let read = &mut block[..length];
+        file.read_exact_at(read, start).map_err(io_error)?;
+        if let Some(index) = read.iter().rposition(|byte| *byte == b'\n') {
+            *budget -= (length - index) as u64;
+            return Ok(start + index as u64 + 1);
+        }
+        *budget -= length as u64;
+        end = start;
+    }
+    Ok(0)
+}
+
+pub fn input<'a>(file: &'a File, start: u64, end: u64, cancel: &'a AtomicBool) -> impl Read + 'a {
+    FileInput::new(file, start, end, cancel)
+}
+
 pub fn io_error(error: io::Error) -> Error {
     match error.kind() {
         io::ErrorKind::NotFound => Error::NotFound,
@@ -238,6 +227,17 @@ pub fn io_error(error: io::Error) -> Error {
         io::ErrorKind::UnexpectedEof => Error::CursorExpired,
         _ => Error::Unavailable,
     }
+}
+
+fn block_size(remaining: u64, budget: &mut u64, cancelled: &AtomicBool) -> Result<usize, Error> {
+    if cancelled.load(Ordering::Relaxed) {
+        return Err(Error::Unavailable);
+    }
+    let length = remaining.min(*budget).min(BLOCK as u64);
+    if length == 0 {
+        return Err(Error::PayloadTooLarge);
+    }
+    Ok(length as usize)
 }
 
 #[cfg(test)]

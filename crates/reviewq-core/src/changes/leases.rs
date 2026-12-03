@@ -26,89 +26,13 @@ use crate::providers::git_hosting::MrIdentity;
 
 mod scratch;
 
+#[cfg(test)]
+mod tests;
+
 const MAX_LEASES: usize = 4;
 const MAX_SOURCE_READS: usize = 12;
 const INACTIVITY: Duration = Duration::from_secs(30);
 pub(super) const MEMORY_LIMIT: usize = 2 * 1024 * 1024;
-
-#[derive(Eq, PartialEq)]
-pub(super) struct Key {
-    pub source: MrIdentity,
-    pub revision: String,
-    pub file: String,
-}
-
-#[derive(Clone, Eq, PartialEq)]
-pub(super) struct IndexKey {
-    pub source: MrIdentity,
-    pub revision: String,
-    pub offset: (u32, u16),
-    pub preferred: Option<PatchFileSelection>,
-}
-
-type PatchCell = Arc<OnceCell<PatchBytes>>;
-/// A leased patch: its body, built once, and when it was last used.
-type Lease = Slot<Key, PatchBytes, Instant>;
-
-pub(super) struct IndexedPage {
-    pub page: SourcePage<PatchFile>,
-    pub small: Vec<(usize, Arc<Body>)>,
-    pub selected: Option<(usize, Weak<Body>)>,
-}
-
-impl IndexedPage {
-    pub(super) fn for_reader(
-        &self,
-        preview: Option<PatchPagePreview>,
-    ) -> Result<SourcePage<PatchFile>, Error> {
-        let mut page = self.page.clone();
-        let Some(preview) = preview else {
-            return Ok(page);
-        };
-        if matches!(preview, PatchPagePreview::Selected) {
-            if let Some((index, body)) = &self.selected
-                && let Some(body) = body.upgrade()
-                && let Some(bytes) = body.memory()
-            {
-                page.items[*index].preview = Some(
-                    std::str::from_utf8(bytes)
-                        .map_err(|_| Error::Unavailable)?
-                        .to_owned(),
-                );
-            }
-            return Ok(page);
-        };
-        // Use only bytes from this verified scan. Preparing adjacent files never performs I/O.
-        let mut available = 64 * 1024;
-        let len = page.items.len();
-        for (index, body) in &self.small {
-            let distance = match preview {
-                PatchPagePreview::Selected => unreachable!("already returned the selected preview"),
-                PatchPagePreview::Start => *index,
-                PatchPagePreview::End => len - 1 - index,
-            };
-            let file = &mut page.items[*index];
-            if distance >= 3 || !file.metrics.as_ref().is_some_and(previewable) {
-                continue;
-            }
-            if let Some(bytes) = body.memory()
-                && !bytes.is_empty()
-                && bytes.len() <= available
-            {
-                let value = std::str::from_utf8(bytes).map_err(|_| Error::Unavailable)?;
-                file.preview = Some(value.to_owned());
-                available -= bytes.len();
-            }
-        }
-        Ok(page)
-    }
-}
-
-type IndexSlot = OnceCell<IndexedPage>;
-/// The file-index pages, each with when it was last used.
-type Indexed = SlotCache<IndexKey, IndexedPage, Instant>;
-/// The patch leases.
-type Leased = SlotCache<Key, PatchBytes, Instant>;
 
 /// The patch leases and file-index pages of one connection. An index page's place is held by
 /// the callers building it or waiting for it, so it is in use while its place is held; a built
@@ -317,6 +241,85 @@ impl Leases {
     }
 }
 
+#[derive(Eq, PartialEq)]
+pub(super) struct Key {
+    pub source: MrIdentity,
+    pub revision: String,
+    pub file: String,
+}
+
+#[derive(Clone, Eq, PartialEq)]
+pub(super) struct IndexKey {
+    pub source: MrIdentity,
+    pub revision: String,
+    pub offset: (u32, u16),
+    pub preferred: Option<PatchFileSelection>,
+}
+
+type PatchCell = Arc<OnceCell<PatchBytes>>;
+/// A leased patch: its body, built once, and when it was last used.
+type Lease = Slot<Key, PatchBytes, Instant>;
+
+pub(super) struct IndexedPage {
+    pub page: SourcePage<PatchFile>,
+    pub small: Vec<(usize, Arc<Body>)>,
+    pub selected: Option<(usize, Weak<Body>)>,
+}
+
+impl IndexedPage {
+    pub(super) fn for_reader(
+        &self,
+        preview: Option<PatchPagePreview>,
+    ) -> Result<SourcePage<PatchFile>, Error> {
+        let mut page = self.page.clone();
+        let Some(preview) = preview else {
+            return Ok(page);
+        };
+        if matches!(preview, PatchPagePreview::Selected) {
+            if let Some((index, body)) = &self.selected
+                && let Some(body) = body.upgrade()
+                && let Some(bytes) = body.memory()
+            {
+                page.items[*index].preview = Some(
+                    std::str::from_utf8(bytes)
+                        .map_err(|_| Error::Unavailable)?
+                        .to_owned(),
+                );
+            }
+            return Ok(page);
+        };
+        // Use only bytes from this verified scan. Preparing adjacent files never performs I/O.
+        let mut available = 64 * 1024;
+        let len = page.items.len();
+        for (index, body) in &self.small {
+            let distance = match preview {
+                PatchPagePreview::Selected => unreachable!("already returned the selected preview"),
+                PatchPagePreview::Start => *index,
+                PatchPagePreview::End => len - 1 - index,
+            };
+            let file = &mut page.items[*index];
+            if distance >= 3 || !file.metrics.as_ref().is_some_and(previewable) {
+                continue;
+            }
+            if let Some(bytes) = body.memory()
+                && !bytes.is_empty()
+                && bytes.len() <= available
+            {
+                let value = std::str::from_utf8(bytes).map_err(|_| Error::Unavailable)?;
+                file.preview = Some(value.to_owned());
+                available -= bytes.len();
+            }
+        }
+        Ok(page)
+    }
+}
+
+type IndexSlot = OnceCell<IndexedPage>;
+/// The file-index pages, each with when it was last used.
+type Indexed = SlotCache<IndexKey, IndexedPage, Instant>;
+/// The patch leases.
+type Leased = SlotCache<Key, PatchBytes, Instant>;
+
 pub(super) struct Body {
     storage: Storage,
     index: OnceLock<Arc<SourceIndex>>,
@@ -344,12 +347,6 @@ impl Body {
     pub(super) fn index(&self) -> Option<&Arc<SourceIndex>> {
         self.index.get()
     }
-}
-
-pub(super) enum Storage {
-    Memory(Vec<u8>),
-    File(Arc<ScratchFile>),
-    Window { start: usize, bytes: Vec<u8> },
 }
 
 impl PatchContent for Body {
@@ -424,6 +421,12 @@ impl SourceRead for &Body {
     }
 }
 
+pub(super) enum Storage {
+    Memory(Vec<u8>),
+    File(Arc<ScratchFile>),
+    Window { start: usize, bytes: Vec<u8> },
+}
+
 /// Whether a reader still holds the lease's cell or its body.
 fn in_use(lease: &Lease) -> bool {
     Arc::strong_count(&lease.value) > 1
@@ -432,6 +435,3 @@ fn in_use(lease: &Lease) -> bool {
             .get()
             .is_some_and(|patch| Arc::strong_count(&patch.body) > 1)
 }
-
-#[cfg(test)]
-mod tests;

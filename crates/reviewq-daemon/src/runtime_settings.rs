@@ -34,19 +34,6 @@ pub struct Settings {
     agent_commands: BTreeMap<&'static str, String>,
 }
 
-impl Default for Settings {
-    fn default() -> Self {
-        Self {
-            port: DEFAULT_PORT,
-            poll_seconds: 300,
-            desktop_notifications: true,
-            chromium_command: None,
-            wsl_distribution: None,
-            agent_commands: BTreeMap::new(),
-        }
-    }
-}
-
 impl Settings {
     /// Loads one private, non-secret startup snapshot before binding or opening SQLite.
     pub fn load(data_dir: &Path, validation: bool) -> Result<Self, Error> {
@@ -148,6 +135,19 @@ impl Settings {
     /// The program an agent's command setting names, by the setting's key in `runtime.json`.
     pub fn command(&self, key: &str) -> Option<&str> {
         self.agent_commands.get(key).map(String::as_str)
+    }
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            port: DEFAULT_PORT,
+            poll_seconds: 300,
+            desktop_notifications: true,
+            chromium_command: None,
+            wsl_distribution: None,
+            agent_commands: BTreeMap::new(),
+        }
     }
 }
 

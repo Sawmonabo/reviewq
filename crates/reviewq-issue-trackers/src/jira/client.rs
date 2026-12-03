@@ -123,13 +123,6 @@ pub(super) struct Site<'a> {
     token_type: TokenType,
 }
 
-/// How a Jira token reads Jira: on the site, or through Atlassian's gateway.
-#[derive(Clone, Copy)]
-enum TokenType {
-    Unscoped,
-    Scoped,
-}
-
 impl<'a> Site<'a> {
     /// The values of a saved Jira `connection`, its site under the `validation` rule:
     /// `InvalidRequest` for another provider's connection, `Internal` when its email or token
@@ -172,6 +165,13 @@ impl<'a> Site<'a> {
         }
         Ok(tenant.cloud_id)
     }
+}
+
+/// How a Jira token reads Jira: on the site, or through Atlassian's gateway.
+#[derive(Clone, Copy)]
+enum TokenType {
+    Unscoped,
+    Scoped,
 }
 
 #[derive(Deserialize)]

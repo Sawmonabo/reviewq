@@ -29,42 +29,6 @@ pub(super) const FIXED: &[&str] = &[
     "packaging/notification.png",
 ];
 
-/// A release's manifest. A key it does not name makes the bytes differ from what it writes, so
-/// `Bundle::inventory` refuses that manifest as noncanonical.
-#[derive(Deserialize, Serialize)]
-pub(crate) struct Manifest {
-    format: u32,
-    pub version: String,
-    target: String,
-    source: String,
-    protocol: u32,
-    pub files: Vec<Entry>,
-}
-
-impl Manifest {
-    /// The manifest of a release built from `source`, its files sorted by path.
-    pub(super) fn new(version: String, source: String, mut files: Vec<Entry>) -> Self {
-        files.sort_by(|left, right| left.path.cmp(&right.path));
-        Self {
-            format: 1,
-            version,
-            target: target(),
-            source,
-            protocol: 1,
-            files,
-        }
-    }
-}
-
-#[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct Entry {
-    pub path: String,
-    pub mode: u32,
-    pub size: u64,
-    pub sha256: String,
-}
-
 pub(crate) struct Bundle {
     pub id: String,
     pub root: PathBuf,
@@ -179,6 +143,42 @@ impl Bundle {
     }
 }
 
+/// A release's manifest. A key it does not name makes the bytes differ from what it writes, so
+/// `Bundle::inventory` refuses that manifest as noncanonical.
+#[derive(Deserialize, Serialize)]
+pub(crate) struct Manifest {
+    format: u32,
+    pub version: String,
+    target: String,
+    source: String,
+    protocol: u32,
+    pub files: Vec<Entry>,
+}
+
+impl Manifest {
+    /// The manifest of a release built from `source`, its files sorted by path.
+    pub(super) fn new(version: String, source: String, mut files: Vec<Entry>) -> Self {
+        files.sort_by(|left, right| left.path.cmp(&right.path));
+        Self {
+            format: 1,
+            version,
+            target: target(),
+            source,
+            protocol: 1,
+            files,
+        }
+    }
+}
+
+#[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Entry {
+    pub path: String,
+    pub mode: u32,
+    pub size: u64,
+    pub sha256: String,
+}
+
 /// Every file a release must hold: its own, then each agent's at the paths it gives.
 pub(super) fn required_files() -> Result<impl Iterator<Item = Cow<'static, str>>, Failure> {
     let agents = super::build::release_paths()?;
@@ -191,6 +191,23 @@ pub(super) fn required_files() -> Result<impl Iterator<Item = Cow<'static, str>>
 /// The platform a release runs on, as its manifest names it.
 pub(super) fn target() -> String {
     format!("{}-unknown-linux-{}", std::env::consts::ARCH, target_env())
+}
+
+pub(super) fn relative(value: &str) -> bool {
+    value.len() <= 1024
+        && value
+            .split('/')
+            .all(|part| path_token(part) && part != "." && part != "..")
+        && Path::new(value)
+            .components()
+            .all(|part| matches!(part, Component::Normal(_)))
+}
+
+pub(super) fn hash_string(value: &str, size: usize) -> bool {
+    value.len() == size
+        && value
+            .bytes()
+            .all(|ch| ch.is_ascii_digit() || (b'a'..=b'f').contains(&ch))
 }
 
 fn walk(root: &Path, directory: &Path, output: &mut BTreeSet<String>) -> Result<(), Failure> {
@@ -224,16 +241,6 @@ fn walk(root: &Path, directory: &Path, output: &mut BTreeSet<String>) -> Result<
     Ok(())
 }
 
-pub(super) fn relative(value: &str) -> bool {
-    value.len() <= 1024
-        && value
-            .split('/')
-            .all(|part| path_token(part) && part != "." && part != "..")
-        && Path::new(value)
-            .components()
-            .all(|part| matches!(part, Component::Normal(_)))
-}
-
 fn path_token(value: &str) -> bool {
     !value.is_empty()
         && value
@@ -250,13 +257,6 @@ fn allowed(path: &str) -> bool {
         || ["web/", "hosts/"]
             .iter()
             .any(|prefix| path.starts_with(prefix))
-}
-
-pub(super) fn hash_string(value: &str, size: usize) -> bool {
-    value.len() == size
-        && value
-            .bytes()
-            .all(|ch| ch.is_ascii_digit() || (b'a'..=b'f').contains(&ch))
 }
 
 const fn target_env() -> &'static str {

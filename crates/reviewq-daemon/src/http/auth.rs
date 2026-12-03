@@ -22,53 +22,6 @@ const MAX_NONCES: usize = 1024;
 const FETCH_SITE: &str = "sec-fetch-site";
 const CSRF: &str = "x-reviewq-csrf";
 
-/// A request that carries the bridge credential and a JSON body, checked from its headers
-/// alone. Every bridge route takes it ahead of its body, so the body of a request
-/// without the credential, or of another content type, is never read, and decodes that body
-/// with `command`.
-pub(super) struct Bridge {
-    /// When the request's headers were read, before its body.
-    pub(super) arrived: tokio::time::Instant,
-}
-
-impl FromRequestParts<Arc<ApiState>> for Bridge {
-    type Rejection = ApiError;
-
-    /// Fails with `Unauthorized` without the credential, which is checked first, and then with
-    /// `InvalidRequest` for a content type other than JSON.
-    async fn from_request_parts(
-        parts: &mut Parts,
-        entry: &Arc<ApiState>,
-    ) -> Result<Self, ApiError> {
-        let arrived = tokio::time::Instant::now();
-        entry.auth.endpoint.verify_bridge(&parts.headers)?;
-        let json = parts
-            .headers
-            .get(header::CONTENT_TYPE)
-            .and_then(|value| value.to_str().ok())
-            .is_some_and(|value| value.split(';').next() == Some("application/json"));
-        if !json {
-            return Err(Error::InvalidRequest.into());
-        }
-        Ok(Self { arrived })
-    }
-}
-
-impl Bridge {
-    /// The request's JSON `body` of at most `limit` bytes, decoded as `T`. Fails with
-    /// `InvalidRequest` for a longer body or a body that does not decode.
-    pub(super) fn command<T: DeserializeOwned>(
-        &self,
-        body: &[u8],
-        limit: usize,
-    ) -> Result<T, Error> {
-        if body.len() > limit {
-            return Err(Error::InvalidRequest);
-        }
-        serde_json::from_slice(body).map_err(|_| Error::InvalidRequest)
-    }
-}
-
 pub(crate) struct Auth {
     pub(super) endpoint: ServiceEndpoint,
     pub(super) origin: String,
@@ -218,6 +171,53 @@ impl Auth {
             return Err(Error::Forbidden);
         }
         Ok(())
+    }
+}
+
+/// A request that carries the bridge credential and a JSON body, checked from its headers
+/// alone. Every bridge route takes it ahead of its body, so the body of a request
+/// without the credential, or of another content type, is never read, and decodes that body
+/// with `command`.
+pub(super) struct Bridge {
+    /// When the request's headers were read, before its body.
+    pub(super) arrived: tokio::time::Instant,
+}
+
+impl Bridge {
+    /// The request's JSON `body` of at most `limit` bytes, decoded as `T`. Fails with
+    /// `InvalidRequest` for a longer body or a body that does not decode.
+    pub(super) fn command<T: DeserializeOwned>(
+        &self,
+        body: &[u8],
+        limit: usize,
+    ) -> Result<T, Error> {
+        if body.len() > limit {
+            return Err(Error::InvalidRequest);
+        }
+        serde_json::from_slice(body).map_err(|_| Error::InvalidRequest)
+    }
+}
+
+impl FromRequestParts<Arc<ApiState>> for Bridge {
+    type Rejection = ApiError;
+
+    /// Fails with `Unauthorized` without the credential, which is checked first, and then with
+    /// `InvalidRequest` for a content type other than JSON.
+    async fn from_request_parts(
+        parts: &mut Parts,
+        entry: &Arc<ApiState>,
+    ) -> Result<Self, ApiError> {
+        let arrived = tokio::time::Instant::now();
+        entry.auth.endpoint.verify_bridge(&parts.headers)?;
+        let json = parts
+            .headers
+            .get(header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .is_some_and(|value| value.split(';').next() == Some("application/json"));
+        if !json {
+            return Err(Error::InvalidRequest.into());
+        }
+        Ok(Self { arrived })
     }
 }
 

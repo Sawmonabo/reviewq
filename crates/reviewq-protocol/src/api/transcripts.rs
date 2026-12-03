@@ -73,13 +73,6 @@ pub struct TranscriptPage {
 #[schemars(transparent)]
 pub struct TranscriptPageResponse(Success<TranscriptPage>);
 
-/// An over-budget history page or a JSON serializer failure.
-#[derive(Debug)]
-pub enum TranscriptPageEncodeError {
-    TooLarge,
-    Serialization(serde_json::Error),
-}
-
 impl TranscriptPageResponse {
     pub fn new(data: TranscriptPage, cursor: EventCursor) -> Self {
         Self(Success { data, cursor })
@@ -102,6 +95,13 @@ impl TranscriptPageResponse {
             Err(error) => Err(TranscriptPageEncodeError::Serialization(error)),
         }
     }
+}
+
+/// An over-budget history page or a JSON serializer failure.
+#[derive(Debug)]
+pub enum TranscriptPageEncodeError {
+    TooLarge,
+    Serialization(serde_json::Error),
 }
 
 impl fmt::Display for TranscriptPageEncodeError {

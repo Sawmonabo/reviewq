@@ -107,14 +107,6 @@ static DESCRIPTOR: GitHostingDescriptor = GitHostingDescriptor {
 
 const NO_CHOICES: &[FieldChoice] = &[];
 
-/// The GitLab address of `connection`; `InvalidRequest` when it is another provider's.
-fn address(connection: &Connection) -> Result<&str, Error> {
-    if connection.provider.as_str() != DESCRIPTOR.id {
-        return Err(Error::InvalidRequest);
-    }
-    Ok(&connection.origin)
-}
-
 /// GitLab, built once with the service's shared client.
 struct GitLabProvider {
     services: GitHostingServices,
@@ -272,6 +264,14 @@ impl GitHostingProvider for GitLabProvider {
     fn link(&self, origin: &GitHostingOrigin, target: LinkTarget<'_>) -> Result<String, Error> {
         web_link(origin, target).map(String::from)
     }
+}
+
+/// The GitLab address of `connection`; `InvalidRequest` when it is another provider's.
+fn address(connection: &Connection) -> Result<&str, Error> {
+    if connection.provider.as_str() != DESCRIPTOR.id {
+        return Err(Error::InvalidRequest);
+    }
+    Ok(&connection.origin)
 }
 
 fn build(services: GitHostingServices) -> Arc<dyn GitHostingProvider> {

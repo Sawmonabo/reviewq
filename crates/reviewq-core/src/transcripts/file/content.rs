@@ -28,15 +28,6 @@ pub struct Streams {
     readers: Arc<Semaphore>,
 }
 
-impl Default for Streams {
-    fn default() -> Self {
-        Self {
-            active: Mutex::new(IdleCache::new(MAX_STREAMS, RETAIN_FOR, Boundary::KeepBelow)),
-            readers: Arc::new(Semaphore::new(MAX_STREAMS)),
-        }
-    }
-}
-
 impl Streams {
     pub async fn read(
         &self,
@@ -82,6 +73,15 @@ impl Streams {
             .insert(key, Arc::new(AsyncMutex::new(None)), Instant::now(), in_use)
             .map_err(|_| Error::Internal)?;
         Ok(slot.clone())
+    }
+}
+
+impl Default for Streams {
+    fn default() -> Self {
+        Self {
+            active: Mutex::new(IdleCache::new(MAX_STREAMS, RETAIN_FOR, Boundary::KeepBelow)),
+            readers: Arc::new(Semaphore::new(MAX_STREAMS)),
+        }
     }
 }
 

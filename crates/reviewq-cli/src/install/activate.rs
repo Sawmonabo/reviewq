@@ -286,22 +286,6 @@ fn report_preserved(entries: Vec<PathBuf>) {
     }
 }
 
-/// Records that the service of `release` may recover against the store it opened, then waits
-/// until it has.
-async fn approve_recovery(
-    paths: &Folders,
-    release: &Release,
-    identity: &ServiceIdentity,
-    record: &mut InstallRecord,
-) -> Result<ServiceIdentity, Failure> {
-    record.approve_recovery(paths, &release.id, &identity.store_id)?;
-    let recovered = service::ready(paths, &release.binary, StartupCheck::Recovered).await?;
-    if recovered.store_id != identity.store_id {
-        return Err("The service completed recovery against a different store.".into());
-    }
-    Ok(recovered)
-}
-
 async fn activate(
     paths: &Folders,
     contexts: &agents::Agents,
@@ -443,6 +427,22 @@ fn verified_unit(
 /// `None` when the data directory has no store.
 pub(super) async fn probe(paths: &Folders) -> Result<Option<String>, Failure> {
     stored(paths, true).await
+}
+
+/// Records that the service of `release` may recover against the store it opened, then waits
+/// until it has.
+async fn approve_recovery(
+    paths: &Folders,
+    release: &Release,
+    identity: &ServiceIdentity,
+    record: &mut InstallRecord,
+) -> Result<ServiceIdentity, Failure> {
+    record.approve_recovery(paths, &release.id, &identity.store_id)?;
+    let recovered = service::ready(paths, &release.binary, StartupCheck::Recovered).await?;
+    if recovered.store_id != identity.store_id {
+        return Err("The service completed recovery against a different store.".into());
+    }
+    Ok(recovered)
 }
 
 /// The identity of the stopped data directory's store. `supported` also requires it to be one this

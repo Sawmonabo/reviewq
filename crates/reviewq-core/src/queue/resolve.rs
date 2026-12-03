@@ -22,6 +22,9 @@ use crate::queue::history::{
 use crate::settings::git_hosting;
 use crate::{Core, Error};
 
+#[cfg(test)]
+mod tests;
+
 /// As many matches as an ambiguous answer lists, and as many closed merge requests as one
 /// lookup reads at a time to confirm them: a ticket that a hundred closed merge requests name
 /// is ambiguous long before the last one is read.
@@ -303,6 +306,3 @@ fn retryable(texts: &'static ProviderTexts, error: Error) -> Error {
         error => error,
     }
 }
-
-#[cfg(test)]
-mod tests;

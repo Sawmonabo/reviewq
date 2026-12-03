@@ -320,6 +320,14 @@ pub struct WorkflowSnapshot {
     pub discussion_fingerprint: [u8; 32],
 }
 
+impl WorkflowSnapshot {
+    pub fn reviewer_approval(&self, reviewers: &BTreeSet<UserId>) -> Option<bool> {
+        self.approved_reviewers
+            .as_ref()
+            .map(|approved| approved.iter().any(|actor| reviewers.contains(actor)))
+    }
+}
+
 pub struct DiscoveryEvidence {
     pub review: ReviewSource,
     pub authenticated_actor: UserId,
@@ -345,14 +353,6 @@ impl From<&WorkflowNote> for DiscussionNoteTime {
             author: note.author.clone(),
             created_at_ms: note.created_at_ms,
         }
-    }
-}
-
-impl WorkflowSnapshot {
-    pub fn reviewer_approval(&self, reviewers: &BTreeSet<UserId>) -> Option<bool> {
-        self.approved_reviewers
-            .as_ref()
-            .map(|approved| approved.iter().any(|actor| reviewers.contains(actor)))
     }
 }
 

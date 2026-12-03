@@ -17,56 +17,6 @@ const PENDING_DELTAS: usize = 4;
 #[derive(Default)]
 pub(in crate::providers::codex) struct Live(Mutex<HashMap<String, Source>>);
 
-struct Source {
-    generation: String,
-    send: broadcast::Sender<LiveSignal>,
-    item: Option<ActiveItem>,
-}
-
-struct ActiveItem {
-    turn: TurnId,
-    entry: InputId,
-    offset: u64,
-}
-
-impl Codex {
-    pub(in crate::providers::codex) async fn open_history_signals(
-        &self,
-        source: TranscriptSession,
-        file: Option<(AbsolutePath, SourceAnchor)>,
-        generation: String,
-    ) -> Result<Option<broadcast::Receiver<LiveSignal>>, Error> {
-        let identity = source.binding.identity();
-        if !DESCRIPTOR.owns(identity.provider()) || identity.agent_home() != &self.home {
-            return Ok(None);
-        }
-        let thread = self.bound_history_thread(&source).await?;
-        if let Some((path, anchor)) = file {
-            if thread.path.as_deref() != Some(path.as_path()) || anchor.generation != generation {
-                return Err(Error::Conflict);
-            }
-            crate::providers::codex::transcript::verify_codex_live_source(source, path, anchor)
-                .await?;
-        } else if self.history_generation(&thread).await? != generation {
-            return Err(Error::CursorExpired);
-        }
-        let mut live = self.connection.live.0.lock().map_err(|_| Error::Internal)?;
-        live.retain(|_, source| source.send.receiver_count() > 0);
-        if live
-            .get(&thread.id)
-            .is_some_and(|source| source.generation != generation)
-        {
-            live.remove(&thread.id);
-        }
-        let source = live.entry(thread.id).or_insert_with(|| Source {
-            generation,
-            send: broadcast::channel(PENDING_DELTAS).0,
-            item: None,
-        });
-        Ok(Some(source.send.subscribe()))
-    }
-}
-
 impl Live {
     pub(in crate::providers::codex) fn active(&self) -> bool {
         let Ok(mut sources) = self.0.lock() else {
@@ -152,6 +102,12 @@ impl Live {
     }
 }
 
+struct Source {
+    generation: String,
+    send: broadcast::Sender<LiveSignal>,
+    item: Option<ActiveItem>,
+}
+
 impl Source {
     fn matches(&self, turn: &str, entry: &str) -> bool {
         self.item
@@ -193,5 +149,49 @@ impl Source {
             offset,
             text: text.to_owned(),
         });
+    }
+}
+
+struct ActiveItem {
+    turn: TurnId,
+    entry: InputId,
+    offset: u64,
+}
+
+impl Codex {
+    pub(in crate::providers::codex) async fn open_history_signals(
+        &self,
+        source: TranscriptSession,
+        file: Option<(AbsolutePath, SourceAnchor)>,
+        generation: String,
+    ) -> Result<Option<broadcast::Receiver<LiveSignal>>, Error> {
+        let identity = source.binding.identity();
+        if !DESCRIPTOR.owns(identity.provider()) || identity.agent_home() != &self.home {
+            return Ok(None);
+        }
+        let thread = self.bound_history_thread(&source).await?;
+        if let Some((path, anchor)) = file {
+            if thread.path.as_deref() != Some(path.as_path()) || anchor.generation != generation {
+                return Err(Error::Conflict);
+            }
+            crate::providers::codex::transcript::verify_codex_live_source(source, path, anchor)
+                .await?;
+        } else if self.history_generation(&thread).await? != generation {
+            return Err(Error::CursorExpired);
+        }
+        let mut live = self.connection.live.0.lock().map_err(|_| Error::Internal)?;
+        live.retain(|_, source| source.send.receiver_count() > 0);
+        if live
+            .get(&thread.id)
+            .is_some_and(|source| source.generation != generation)
+        {
+            live.remove(&thread.id);
+        }
+        let source = live.entry(thread.id).or_insert_with(|| Source {
+            generation,
+            send: broadcast::channel(PENDING_DELTAS).0,
+            item: None,
+        });
+        Ok(Some(source.send.subscribe()))
     }
 }

@@ -15,8 +15,6 @@ use super::ApiState;
 use super::error::ApiError;
 
 pub(super) struct ApiPath<T>(pub(super) T);
-pub(super) struct ApiQuery<T>(pub(super) T);
-pub(super) struct ApiBytes(pub(super) Bytes);
 
 impl<S: Send + Sync, T: DeserializeOwned + Send> FromRequestParts<S> for ApiPath<T> {
     type Rejection = ApiError;
@@ -29,6 +27,8 @@ impl<S: Send + Sync, T: DeserializeOwned + Send> FromRequestParts<S> for ApiPath
     }
 }
 
+pub(super) struct ApiQuery<T>(pub(super) T);
+
 impl<S: Send + Sync, T: DeserializeOwned> FromRequestParts<S> for ApiQuery<T> {
     type Rejection = ApiError;
 
@@ -39,6 +39,8 @@ impl<S: Send + Sync, T: DeserializeOwned> FromRequestParts<S> for ApiQuery<T> {
             .map_err(|_| Error::InvalidRequest.into())
     }
 }
+
+pub(super) struct ApiBytes(pub(super) Bytes);
 
 impl<S: Send + Sync> FromRequest<S> for ApiBytes {
     type Rejection = ApiError;

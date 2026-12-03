@@ -346,46 +346,6 @@ impl Codex {
     }
 }
 
-fn turn_neighbors(
-    position: &Position,
-    id: &TurnId,
-    turns: Turns,
-    from_tail: bool,
-) -> (Option<Position>, Option<Position>) {
-    let next = turns.next_cursor.map(|cursor| Position {
-        cursor: Some(cursor),
-        ascending: position.ascending,
-        ..Position::default()
-    });
-    let previous = if from_tail {
-        None
-    } else {
-        turns.backwards_cursor.map(|cursor| Position {
-            cursor: Some(cursor),
-            ascending: !position.ascending,
-            skip_turn: Some(id.clone()),
-            within: None,
-            file: None,
-        })
-    };
-    if position.ascending {
-        (previous, next)
-    } else {
-        (next, previous)
-    }
-}
-
-fn within(position: &Position, turn: &TurnId, item_cursor: String, forward: bool) -> Position {
-    let mut result = position.clone();
-    result.within = Some(TurnWindow {
-        turn: turn.clone(),
-        forward,
-        item_cursor: Some(item_cursor),
-        item_anchor: None,
-    });
-    result
-}
-
 pub(super) fn visible(
     item: Item,
     thread: &str,
@@ -491,6 +451,46 @@ pub(super) fn visible(
             })
             .map_err(|_| Error::Unavailable),
     )
+}
+
+fn turn_neighbors(
+    position: &Position,
+    id: &TurnId,
+    turns: Turns,
+    from_tail: bool,
+) -> (Option<Position>, Option<Position>) {
+    let next = turns.next_cursor.map(|cursor| Position {
+        cursor: Some(cursor),
+        ascending: position.ascending,
+        ..Position::default()
+    });
+    let previous = if from_tail {
+        None
+    } else {
+        turns.backwards_cursor.map(|cursor| Position {
+            cursor: Some(cursor),
+            ascending: !position.ascending,
+            skip_turn: Some(id.clone()),
+            within: None,
+            file: None,
+        })
+    };
+    if position.ascending {
+        (previous, next)
+    } else {
+        (next, previous)
+    }
+}
+
+fn within(position: &Position, turn: &TurnId, item_cursor: String, forward: bool) -> Position {
+    let mut result = position.clone();
+    result.within = Some(TurnWindow {
+        turn: turn.clone(),
+        forward,
+        item_cursor: Some(item_cursor),
+        item_anchor: None,
+    });
+    result
 }
 
 fn rpc_tool(

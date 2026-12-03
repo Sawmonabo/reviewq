@@ -17,6 +17,9 @@ use crate::providers::agents::provider::ToolCaller;
 use crate::reports::{HoldReceipt, NoteKey, RecordReceipt};
 use crate::rows::{parse, stored};
 
+/// The target of a `save_finding` create, which names no record; its result holds the ID.
+pub(crate) const NEW_FINDING: &str = "finding:new";
+
 /// The runs that accepted a tool call from `session`, a session of `provider`: at most two.
 pub fn runs_called_from(
     db: &Connection,
@@ -75,9 +78,6 @@ pub(crate) fn replay(
     let sequence = Revision::try_from(sequence).map_err(|_| Error::Internal)?;
     Ok(Some((from_json(&result)?, sequence)))
 }
-
-/// The target of a `save_finding` create, which names no record; its result holds the ID.
-pub(crate) const NEW_FINDING: &str = "finding:new";
 
 pub(crate) fn finding_target(id: FindingId) -> String {
     format!("finding:{id}")

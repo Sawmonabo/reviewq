@@ -27,6 +27,9 @@ use parts::{QUESTION_TURN_BYTES, bind_question_turn};
 
 pub(super) mod parts;
 
+#[cfg(test)]
+mod tests;
+
 const MAX_FORMS: usize = 8;
 const ANSWER_BYTES: u64 = 384 * 1024;
 const DISCOVERY_BYTES: u64 = 256 * 1024;
@@ -266,6 +269,34 @@ pub(super) fn read(
     Ok(forms)
 }
 
+/// The form of the pending question `evidence`, proven against the file.
+pub(super) fn prove(
+    source: &FileSource,
+    evidence: &ObservedAgentQuestion,
+    cancel: &AtomicBool,
+) -> Result<QuestionForm, Error> {
+    let generation = position::generation(source)?;
+    if evidence.state != QuestionState::Pending {
+        return Err(Error::PreconditionFailed);
+    }
+    if evidence.key.anchor.generation != generation {
+        return Err(Error::StaleRevision);
+    }
+    let complete = length(source)?;
+    if !position::boundary(&source.file, complete)? {
+        return Err(Error::Unavailable);
+    }
+    let mut lines = reader::Lines::new(&source.file, cancel);
+    let found =
+        exact(source, &mut lines, &generation, complete, evidence)?.ok_or(Error::StaleRevision)?;
+    let state = if answered_after(source, &mut lines, complete, &evidence.key)? {
+        QuestionState::Answered
+    } else {
+        QuestionState::Pending
+    };
+    Ok(found.located(source, state))
+}
+
 fn observe(
     source: &FileSource,
     started_at_ms: i64,
@@ -347,34 +378,6 @@ fn question_locations(
         offset = start;
     }
     Ok(found)
-}
-
-/// The form of the pending question `evidence`, proven against the file.
-pub(super) fn prove(
-    source: &FileSource,
-    evidence: &ObservedAgentQuestion,
-    cancel: &AtomicBool,
-) -> Result<QuestionForm, Error> {
-    let generation = position::generation(source)?;
-    if evidence.state != QuestionState::Pending {
-        return Err(Error::PreconditionFailed);
-    }
-    if evidence.key.anchor.generation != generation {
-        return Err(Error::StaleRevision);
-    }
-    let complete = length(source)?;
-    if !position::boundary(&source.file, complete)? {
-        return Err(Error::Unavailable);
-    }
-    let mut lines = reader::Lines::new(&source.file, cancel);
-    let found =
-        exact(source, &mut lines, &generation, complete, evidence)?.ok_or(Error::StaleRevision)?;
-    let state = if answered_after(source, &mut lines, complete, &evidence.key)? {
-        QuestionState::Answered
-    } else {
-        QuestionState::Pending
-    };
-    Ok(found.located(source, state))
 }
 
 fn length(source: &FileSource) -> Result<u64, Error> {
@@ -606,6 +609,3 @@ fn observe_question(
         end: start + bytes.len() as u64,
     })
 }
-
-#[cfg(test)]
-mod tests;

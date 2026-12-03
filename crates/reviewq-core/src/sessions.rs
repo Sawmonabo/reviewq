@@ -68,6 +68,13 @@ pub const DELIVERY: Topic = Topic::new("hosts.delivery");
 /// The sessions feature's tables, view and indexes.
 pub(crate) const SCHEMA: Schema = Schema::new("sessions", &[include_str!("sessions/tables.sql")]);
 
+/// What sessions does for a caller: the routes' and the agent tools' bodies, over the running
+/// core.
+#[derive(Clone, Copy)]
+pub struct Sessions<'a> {
+    core: &'a Core,
+}
+
 /// The sessions feature's memory: the presence watch, made before the store opens its
 /// connections, behind the SQL functions every connection registers.
 pub(crate) struct State {
@@ -86,13 +93,6 @@ impl State {
         let watch = Arc::clone(&self.presence);
         Arc::new(move |connection| presence::register(connection, &watch))
     }
-}
-
-/// What sessions does for a caller: the routes' and the agent tools' bodies, over the running
-/// core.
-#[derive(Clone, Copy)]
-pub struct Sessions<'a> {
-    core: &'a Core,
 }
 
 impl Core {

@@ -123,6 +123,10 @@ fn home_directory(config: &Path) -> Result<Option<&Path>, InstallFailure> {
     Ok(Some(parent))
 }
 
+pub(super) fn sync_parent(config: &Path) -> Result<(), InstallFailure> {
+    Ok(File::open(parent(config)?)?.sync_all()?)
+}
+
 /// Replaces `config` with the file staged in `stage`, or removes it when `after` is `None`.
 /// `false`, with the config as another writer left it, when that writer changed it during the
 /// swap.
@@ -223,10 +227,6 @@ fn same(left: Option<&Existing>, right: Option<&Existing>) -> bool {
         (None, None) => true,
         _ => false,
     }
-}
-
-pub(super) fn sync_parent(config: &Path) -> Result<(), InstallFailure> {
-    Ok(File::open(parent(config)?)?.sync_all()?)
 }
 
 fn parent(path: &Path) -> Result<&Path, InstallFailure> {

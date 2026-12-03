@@ -36,6 +36,9 @@ mod reach;
 mod served;
 mod tool_startups;
 
+#[cfg(test)]
+mod tests;
+
 /// How many plain requests, those without a guard, may wait for their reply at once. Guarded
 /// requests have `CHECK_LIMIT` places of their own, so at most `PLAIN_LIMIT + CHECK_LIMIT`
 /// written requests wait for a reply at once.
@@ -54,8 +57,6 @@ const IDLE_TIME: Duration = Duration::from_secs(60);
 /// connected or not, so the wait ends while the loop runs; a day only keeps the timer finite.
 pub(super) const IN_LINE: Duration = Duration::from_secs(24 * 60 * 60);
 
-type Socket = WebSocketStream<UnixStream>;
-
 pub(super) struct Connection {
     plain: mpsc::Sender<Rpc>,
     guarded: mpsc::Sender<Guarded>,
@@ -64,89 +65,6 @@ pub(super) struct Connection {
     reach: Arc<Mutex<Reach>>,
     served: Arc<Mutex<Option<Arc<Served>>>>,
     loads: loads::Loads,
-}
-
-struct Pending {
-    reply: oneshot::Sender<Result<Reply, CallError>>,
-    deadline: Instant,
-    /// Whether it holds one of the `PLAIN_LIMIT` places.
-    plain: bool,
-}
-
-enum Effect {
-    Delivery(DispatchGuard, Option<PathBuf>),
-    FollowupResume(FollowupResume),
-    Launch(LaunchProgress),
-    /// A guard that passes once its sender fires or is dropped, for tests of the loop.
-    #[cfg(test)]
-    Wait(oneshot::Receiver<()>),
-}
-
-impl Effect {
-    async fn check(self, questions: &Mutex<Questions>) -> Result<(), Error> {
-        match self {
-            Self::Delivery(guard, question_source) => {
-                if let Some(question) = guard.async_question() {
-                    let path = question_source.ok_or(Error::Unavailable)?;
-                    if !crate::providers::codex::transcript::questions::verify_pending_async_question(
-                        question.session.clone(),
-                        path,
-                        question.question.clone(),
-                    )
-                    .await?
-                    {
-                        return Err(Error::PreconditionFailed);
-                    }
-                }
-                let pending = if guard.is_followup() {
-                    pending_threads(questions)?
-                } else {
-                    Vec::new()
-                };
-                guard.check(pending).await
-            }
-            Self::FollowupResume(guard) => guard.check(pending_threads(questions)?).await,
-            Self::Launch(guard) => guard.check().await,
-            #[cfg(test)]
-            Self::Wait(release) => {
-                let _ = release.await;
-                Ok(())
-            }
-        }
-    }
-}
-
-fn pending_threads(questions: &Mutex<Questions>) -> Result<Vec<AgentSessionId>, Error> {
-    Ok(questions
-        .lock()
-        .map_err(|_| Error::Internal)?
-        .pending_threads())
-}
-
-pub(super) enum AnswerError {
-    BeforeSend,
-    Uncertain,
-}
-
-pub(super) enum CallError {
-    BeforeSend(Error),
-    Denied(Error),
-    Remote(Error),
-    Uncertain,
-}
-
-impl CallError {
-    fn app(self) -> Error {
-        match self {
-            Self::BeforeSend(error) | Self::Denied(error) | Self::Remote(error) => error,
-            Self::Uncertain => Error::Unavailable,
-        }
-    }
-}
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Initialized {
-    codex_home: PathBuf,
 }
 
 impl Connection {
@@ -354,6 +272,84 @@ impl Connection {
     }
 }
 
+type Socket = WebSocketStream<UnixStream>;
+
+struct Pending {
+    reply: oneshot::Sender<Result<Reply, CallError>>,
+    deadline: Instant,
+    /// Whether it holds one of the `PLAIN_LIMIT` places.
+    plain: bool,
+}
+
+enum Effect {
+    Delivery(DispatchGuard, Option<PathBuf>),
+    FollowupResume(FollowupResume),
+    Launch(LaunchProgress),
+    /// A guard that passes once its sender fires or is dropped, for tests of the loop.
+    #[cfg(test)]
+    Wait(oneshot::Receiver<()>),
+}
+
+impl Effect {
+    async fn check(self, questions: &Mutex<Questions>) -> Result<(), Error> {
+        match self {
+            Self::Delivery(guard, question_source) => {
+                if let Some(question) = guard.async_question() {
+                    let path = question_source.ok_or(Error::Unavailable)?;
+                    if !crate::providers::codex::transcript::questions::verify_pending_async_question(
+                        question.session.clone(),
+                        path,
+                        question.question.clone(),
+                    )
+                    .await?
+                    {
+                        return Err(Error::PreconditionFailed);
+                    }
+                }
+                let pending = if guard.is_followup() {
+                    pending_threads(questions)?
+                } else {
+                    Vec::new()
+                };
+                guard.check(pending).await
+            }
+            Self::FollowupResume(guard) => guard.check(pending_threads(questions)?).await,
+            Self::Launch(guard) => guard.check().await,
+            #[cfg(test)]
+            Self::Wait(release) => {
+                let _ = release.await;
+                Ok(())
+            }
+        }
+    }
+}
+
+pub(super) enum AnswerError {
+    BeforeSend,
+    Uncertain,
+}
+
+pub(super) enum CallError {
+    BeforeSend(Error),
+    Denied(Error),
+    Remote(Error),
+    Uncertain,
+}
+
+impl CallError {
+    fn app(self) -> Error {
+        match self {
+            Self::BeforeSend(error) | Self::Denied(error) | Self::Remote(error) => error,
+            Self::Uncertain => Error::Unavailable,
+        }
+    }
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Initialized {
+    codex_home: PathBuf,
+}
+
 /// A place held in a connection's queue of guarded requests for one answer.
 pub(super) struct AnswerSlot {
     permit: mpsc::OwnedPermit<Guarded>,
@@ -463,5 +459,9 @@ pub(super) fn rpc_result(mut frame: Value) -> Result<Value, Error> {
     })
 }
 
-#[cfg(test)]
-mod tests;
+fn pending_threads(questions: &Mutex<Questions>) -> Result<Vec<AgentSessionId>, Error> {
+    Ok(questions
+        .lock()
+        .map_err(|_| Error::Internal)?
+        .pending_threads())
+}

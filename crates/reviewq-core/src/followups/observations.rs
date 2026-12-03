@@ -114,24 +114,6 @@ pub(crate) fn monitored_reviewers(
     Ok(output)
 }
 
-fn reviewer_threads<'a>(
-    snapshot: &'a WorkflowSnapshot,
-    reviewers: &'a BTreeSet<UserId>,
-) -> impl Iterator<Item = VerifiedThread<'a>> {
-    snapshot.discussions.iter().filter_map(|discussion| {
-        let root = discussion.root_note_id.as_ref()?;
-        let note = discussion
-            .notes
-            .iter()
-            .find(|note| note.id == *root && reviewers.contains(&note.author))?;
-        Some(VerifiedThread {
-            note,
-            discussion,
-            finding_ids: &[],
-        })
-    })
-}
-
 pub(crate) fn save_selection(
     db: &Connection,
     review: &ReviewId,
@@ -245,80 +227,6 @@ pub(crate) fn add_reviewer_threads(
     Ok(changed)
 }
 
-fn save_thread(
-    db: &Connection,
-    review: &ReviewId,
-    generation: Revision,
-    thread: &VerifiedThread<'_>,
-    selected: bool,
-    previous_complete_at: Option<i64>,
-) -> Result<(), Error> {
-    let original = thread.note.id.as_str();
-    let through = previous_complete_at.map(|previous| previous.max(thread.note.created_at_ms));
-    let fingerprint = through.is_none().then(|| fingerprint(thread.discussion));
-    db.prepare_cached(
-        "INSERT INTO followup_threads(review_id, generation, original_note_id, discussion_id,
-            reviewer_id, selected, discussion_version, baseline_sha256, resolved)
-         VALUES(?1,?2,?3,?4,?5,?6,'1',?7,?8)",
-    )?
-    .execute(params![
-        review.as_str(),
-        generation.as_sqlite_integer(),
-        original,
-        thread.discussion.id,
-        thread.note.author.as_str(),
-        selected,
-        fingerprint.as_ref().map(ReportHash::as_str),
-        thread.discussion.resolution.resolved()
-    ])?;
-    for finding in thread.finding_ids {
-        db.prepare_cached(
-            "INSERT INTO followup_thread_findings(review_id,generation,original_note_id,finding_id)
-             VALUES(?1,?2,?3,?4) ON CONFLICT DO NOTHING",
-        )?
-        .execute(params![
-            review.as_str(),
-            generation.as_sqlite_integer(),
-            original,
-            finding
-        ])?;
-    }
-    if selected {
-        save_notes(db, review, generation, original, thread.discussion, through)?;
-    }
-    Ok(())
-}
-
-fn save_notes(
-    db: &Connection,
-    review: &ReviewId,
-    generation: Revision,
-    original: &str,
-    discussion: &WorkflowDiscussion,
-    through_ms: Option<i64>,
-) -> Result<(), Error> {
-    let mut insert = db.prepare_cached(
-        "INSERT INTO followup_note_baselines(review_id,generation,original_note_id,note_id,body_sha256)
-         VALUES(?1,?2,?3,?4,?5)
-         ON CONFLICT(review_id,generation,original_note_id,note_id)
-         DO UPDATE SET body_sha256=excluded.body_sha256",
-    )?;
-    for note in discussion
-        .notes
-        .iter()
-        .filter(|note| through_ms.is_none_or(|end| note.created_at_ms <= end))
-    {
-        insert.execute(params![
-            review.as_str(),
-            generation.as_sqlite_integer(),
-            original,
-            note.id.as_str(),
-            note.body_hash.as_str(),
-        ])?;
-    }
-    Ok(())
-}
-
 pub(super) fn fingerprint(discussion: &WorkflowDiscussion) -> ReportHash {
     let mut notes: Vec<_> = discussion.notes.iter().collect();
     notes.sort_unstable_by(|left, right| left.id.cmp(&right.id));
@@ -331,56 +239,6 @@ pub(super) fn fingerprint(discussion: &WorkflowDiscussion) -> ReportHash {
         update_framed(&mut digest, note.body_hash.as_str().as_bytes());
     }
     ReportHash::from_sha256(digest.finalize().into())
-}
-
-fn selected(
-    db: &Connection,
-    review: &ReviewId,
-    generation: Revision,
-) -> Result<Vec<SelectionRow>, Error> {
-    let mut statement = db.prepare_cached(
-        "SELECT original_note_id, discussion_version, reviewer_id FROM followup_threads
-         WHERE review_id=?1 AND generation=?2 AND selected=1 ORDER BY original_note_id LIMIT 501",
-    )?;
-    let rows = statement.query_map(
-        params![review.as_str(), generation.as_sqlite_integer()],
-        |row| {
-            Ok(SelectionRow {
-                original: row.get(0)?,
-                version: row.get(1)?,
-                reviewer: row.get(2)?,
-            })
-        },
-    )?;
-    let output = rows.collect::<rusqlite::Result<Vec<_>>>()?;
-    if output.len() > 500 {
-        return Err(Error::PayloadTooLarge);
-    }
-    Ok(output)
-}
-
-fn exact_discussion<'a>(
-    row: &SelectionRow,
-    snapshot: &'a WorkflowSnapshot,
-) -> Result<&'a WorkflowDiscussion, Error> {
-    let id = row
-        .original
-        .parse::<NoteId>()
-        .map_err(|_| Error::Internal)?;
-    let reviewer = row
-        .reviewer
-        .parse::<UserId>()
-        .map_err(|_| Error::Internal)?;
-    snapshot
-        .discussions
-        .iter()
-        .find(|discussion| {
-            discussion
-                .notes
-                .iter()
-                .any(|note| note.id == id && note.author == reviewer)
-        })
-        .ok_or(Error::Conflict)
 }
 
 pub(crate) fn require_known_threads(
@@ -443,20 +301,6 @@ pub(crate) fn review_now(
     Ok(batch)
 }
 
-fn link_original(
-    db: &Connection,
-    review: &ReviewId,
-    generation: Revision,
-    observation: &str,
-    original: &str,
-) -> Result<(), Error> {
-    db.prepare_cached(
-        "INSERT INTO followup_observation_origins(review_id,observation_id,generation,original_note_id)
-         VALUES(?1,?2,?3,?4) ON CONFLICT DO NOTHING",
-    )?.execute(params![review.as_str(),observation,generation.as_sqlite_integer(),original])?;
-    Ok(())
-}
-
 pub(crate) fn same_enrollment(
     db: &Connection,
     review: &ReviewId,
@@ -492,15 +336,6 @@ pub(crate) fn same_enrollment(
         })
         .collect();
     Ok(current == next)
-}
-
-fn attach(db: &Connection, review: &ReviewId, batch: &str, observation: &str) -> Result<(), Error> {
-    db.prepare_cached(
-        "INSERT INTO followup_members(review_id,batch_id,observation_id)
-         VALUES(?1,?2,?3) ON CONFLICT DO NOTHING",
-    )?
-    .execute(params![review.as_str(), batch, observation])?;
-    Ok(())
 }
 
 /// Moves the members of batch `old` to a pending batch of `generation`, opened by the first
@@ -753,4 +588,169 @@ pub(crate) fn adopt_remote(
         }
     }
     Ok(changed)
+}
+
+fn reviewer_threads<'a>(
+    snapshot: &'a WorkflowSnapshot,
+    reviewers: &'a BTreeSet<UserId>,
+) -> impl Iterator<Item = VerifiedThread<'a>> {
+    snapshot.discussions.iter().filter_map(|discussion| {
+        let root = discussion.root_note_id.as_ref()?;
+        let note = discussion
+            .notes
+            .iter()
+            .find(|note| note.id == *root && reviewers.contains(&note.author))?;
+        Some(VerifiedThread {
+            note,
+            discussion,
+            finding_ids: &[],
+        })
+    })
+}
+
+fn save_thread(
+    db: &Connection,
+    review: &ReviewId,
+    generation: Revision,
+    thread: &VerifiedThread<'_>,
+    selected: bool,
+    previous_complete_at: Option<i64>,
+) -> Result<(), Error> {
+    let original = thread.note.id.as_str();
+    let through = previous_complete_at.map(|previous| previous.max(thread.note.created_at_ms));
+    let fingerprint = through.is_none().then(|| fingerprint(thread.discussion));
+    db.prepare_cached(
+        "INSERT INTO followup_threads(review_id, generation, original_note_id, discussion_id,
+            reviewer_id, selected, discussion_version, baseline_sha256, resolved)
+         VALUES(?1,?2,?3,?4,?5,?6,'1',?7,?8)",
+    )?
+    .execute(params![
+        review.as_str(),
+        generation.as_sqlite_integer(),
+        original,
+        thread.discussion.id,
+        thread.note.author.as_str(),
+        selected,
+        fingerprint.as_ref().map(ReportHash::as_str),
+        thread.discussion.resolution.resolved()
+    ])?;
+    for finding in thread.finding_ids {
+        db.prepare_cached(
+            "INSERT INTO followup_thread_findings(review_id,generation,original_note_id,finding_id)
+             VALUES(?1,?2,?3,?4) ON CONFLICT DO NOTHING",
+        )?
+        .execute(params![
+            review.as_str(),
+            generation.as_sqlite_integer(),
+            original,
+            finding
+        ])?;
+    }
+    if selected {
+        save_notes(db, review, generation, original, thread.discussion, through)?;
+    }
+    Ok(())
+}
+
+fn save_notes(
+    db: &Connection,
+    review: &ReviewId,
+    generation: Revision,
+    original: &str,
+    discussion: &WorkflowDiscussion,
+    through_ms: Option<i64>,
+) -> Result<(), Error> {
+    let mut insert = db.prepare_cached(
+        "INSERT INTO followup_note_baselines(review_id,generation,original_note_id,note_id,body_sha256)
+         VALUES(?1,?2,?3,?4,?5)
+         ON CONFLICT(review_id,generation,original_note_id,note_id)
+         DO UPDATE SET body_sha256=excluded.body_sha256",
+    )?;
+    for note in discussion
+        .notes
+        .iter()
+        .filter(|note| through_ms.is_none_or(|end| note.created_at_ms <= end))
+    {
+        insert.execute(params![
+            review.as_str(),
+            generation.as_sqlite_integer(),
+            original,
+            note.id.as_str(),
+            note.body_hash.as_str(),
+        ])?;
+    }
+    Ok(())
+}
+
+fn selected(
+    db: &Connection,
+    review: &ReviewId,
+    generation: Revision,
+) -> Result<Vec<SelectionRow>, Error> {
+    let mut statement = db.prepare_cached(
+        "SELECT original_note_id, discussion_version, reviewer_id FROM followup_threads
+         WHERE review_id=?1 AND generation=?2 AND selected=1 ORDER BY original_note_id LIMIT 501",
+    )?;
+    let rows = statement.query_map(
+        params![review.as_str(), generation.as_sqlite_integer()],
+        |row| {
+            Ok(SelectionRow {
+                original: row.get(0)?,
+                version: row.get(1)?,
+                reviewer: row.get(2)?,
+            })
+        },
+    )?;
+    let output = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+    if output.len() > 500 {
+        return Err(Error::PayloadTooLarge);
+    }
+    Ok(output)
+}
+
+fn exact_discussion<'a>(
+    row: &SelectionRow,
+    snapshot: &'a WorkflowSnapshot,
+) -> Result<&'a WorkflowDiscussion, Error> {
+    let id = row
+        .original
+        .parse::<NoteId>()
+        .map_err(|_| Error::Internal)?;
+    let reviewer = row
+        .reviewer
+        .parse::<UserId>()
+        .map_err(|_| Error::Internal)?;
+    snapshot
+        .discussions
+        .iter()
+        .find(|discussion| {
+            discussion
+                .notes
+                .iter()
+                .any(|note| note.id == id && note.author == reviewer)
+        })
+        .ok_or(Error::Conflict)
+}
+
+fn link_original(
+    db: &Connection,
+    review: &ReviewId,
+    generation: Revision,
+    observation: &str,
+    original: &str,
+) -> Result<(), Error> {
+    db.prepare_cached(
+        "INSERT INTO followup_observation_origins(review_id,observation_id,generation,original_note_id)
+         VALUES(?1,?2,?3,?4) ON CONFLICT DO NOTHING",
+    )?.execute(params![review.as_str(),observation,generation.as_sqlite_integer(),original])?;
+    Ok(())
+}
+
+fn attach(db: &Connection, review: &ReviewId, batch: &str, observation: &str) -> Result<(), Error> {
+    db.prepare_cached(
+        "INSERT INTO followup_members(review_id,batch_id,observation_id)
+         VALUES(?1,?2,?3) ON CONFLICT DO NOTHING",
+    )?
+    .execute(params![review.as_str(), batch, observation])?;
+    Ok(())
 }

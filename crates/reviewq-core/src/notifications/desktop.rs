@@ -21,6 +21,18 @@ use super::DESKTOP;
 use crate::Error;
 use crate::rows::{parse, parsed_optional, text};
 
+/// The most notifications one popup groups.
+const MAX_GROUP: u16 = 25;
+/// The sends a receipt is claimed for, the first included.
+const MAX_SENDS: i64 = 3;
+/// How long a failed send waits for each send already made.
+const RETRY_STEP_MS: i64 = 60_000;
+/// A member of receipt `d` that is unread, not dismissed and not yet sent to the desktop.
+const UNREAD_MEMBER: &str = "
+    FROM desktop_members m JOIN notifications n USING(notification_id)
+    WHERE m.receipt_id=d.receipt_id AND n.read_at_ms IS NULL
+      AND n.dismissed=0 AND n.notified_at_ms IS NULL";
+
 labelled!(
     /// Where a desktop receipt stands: claimed for one send, delivered, failed (perhaps due
     /// again), or uncertain.
@@ -46,18 +58,6 @@ labelled!(
         BrowserAcknowledgementUnavailable => "browser_notification_acknowledgement_unavailable",
     }
 );
-
-/// The most notifications one popup groups.
-const MAX_GROUP: u16 = 25;
-/// The sends a receipt is claimed for, the first included.
-const MAX_SENDS: i64 = 3;
-/// How long a failed send waits for each send already made.
-const RETRY_STEP_MS: i64 = 60_000;
-/// A member of receipt `d` that is unread, not dismissed and not yet sent to the desktop.
-const UNREAD_MEMBER: &str = "
-    FROM desktop_members m JOIN notifications n USING(notification_id)
-    WHERE m.receipt_id=d.receipt_id AND n.read_at_ms IS NULL
-      AND n.dismissed=0 AND n.notified_at_ms IS NULL";
 
 /// One claimed receipt: its fence, the notification it shows, and how many unread notifications
 /// it groups.

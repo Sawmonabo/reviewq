@@ -19,10 +19,10 @@ use crate::files::DataDir;
 use crate::schema::Schema;
 use crate::{Error, SearchIndex, events};
 
+pub use open::{StoppedStore, StoreIdentity};
+
 mod open;
 mod wal;
-
-pub use open::{StoppedStore, StoreIdentity};
 
 const QUEUE_CAPACITY: usize = 64;
 

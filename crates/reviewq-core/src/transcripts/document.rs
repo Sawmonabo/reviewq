@@ -62,64 +62,6 @@ pub struct Index {
     canonical: bool,
 }
 
-struct Bounds {
-    bytes: Range<u64>,
-    previous: Option<u64>,
-    next: Option<u64>,
-}
-
-#[derive(Default)]
-pub struct SourcePages {
-    bytes: u64,
-    breaks: Vec<u64>,
-    table: Option<Builder>,
-}
-
-impl SourcePages {
-    pub fn for_bytes(bytes: u64) -> Self {
-        Self {
-            table: (MAX_INDEX_BYTES as u64 + 1..=MAX_INDEXED_BYTES)
-                .contains(&bytes)
-                .then(|| Builder::new(HtmlRendering::Markup)),
-            ..Self::default()
-        }
-    }
-
-    pub fn push(&mut self, text: &str) {
-        let end = self.bytes + text.len() as u64;
-        // Start each page on a UTF-8 scalar and reserve the maximum retreat
-        // from the nominal boundary so the original byte cap still holds.
-        while (self.breaks.len() as u64 + 1) * (MAX_WINDOW_BYTES - 3) < end {
-            let offset = (self.breaks.len() as u64 + 1) * (MAX_WINDOW_BYTES - 3);
-            let offset = text.floor_char_boundary((offset - self.bytes) as usize);
-            self.breaks.push(self.bytes + offset as u64);
-        }
-        self.bytes = end;
-        if let Some(table) = &mut self.table {
-            table.push(text);
-        }
-    }
-
-    fn page(&self, offset: u64) -> Bounds {
-        if self.bytes <= MAX_WINDOW_BYTES {
-            return Bounds {
-                bytes: 0..self.bytes,
-                previous: None,
-                next: None,
-            };
-        }
-        let page = self.breaks.partition_point(|start| *start <= offset);
-        let start = |index: usize| index.checked_sub(1).map_or(0, |i| self.breaks[i]);
-        let previous = page.checked_sub(1).map(start);
-        let next = self.breaks.get(page).copied();
-        Bounds {
-            bytes: start(page)..next.unwrap_or(self.bytes),
-            previous,
-            next,
-        }
-    }
-}
-
 impl Index {
     pub fn new(hash: ReportHash, mut source: SourcePages, text: Option<&str>) -> Self {
         let bytes = source.bytes;
@@ -341,6 +283,64 @@ impl Index {
             },
             WindowResult::Ready(blocks),
         ))
+    }
+}
+
+struct Bounds {
+    bytes: Range<u64>,
+    previous: Option<u64>,
+    next: Option<u64>,
+}
+
+#[derive(Default)]
+pub struct SourcePages {
+    bytes: u64,
+    breaks: Vec<u64>,
+    table: Option<Builder>,
+}
+
+impl SourcePages {
+    pub fn for_bytes(bytes: u64) -> Self {
+        Self {
+            table: (MAX_INDEX_BYTES as u64 + 1..=MAX_INDEXED_BYTES)
+                .contains(&bytes)
+                .then(|| Builder::new(HtmlRendering::Markup)),
+            ..Self::default()
+        }
+    }
+
+    pub fn push(&mut self, text: &str) {
+        let end = self.bytes + text.len() as u64;
+        // Start each page on a UTF-8 scalar and reserve the maximum retreat
+        // from the nominal boundary so the original byte cap still holds.
+        while (self.breaks.len() as u64 + 1) * (MAX_WINDOW_BYTES - 3) < end {
+            let offset = (self.breaks.len() as u64 + 1) * (MAX_WINDOW_BYTES - 3);
+            let offset = text.floor_char_boundary((offset - self.bytes) as usize);
+            self.breaks.push(self.bytes + offset as u64);
+        }
+        self.bytes = end;
+        if let Some(table) = &mut self.table {
+            table.push(text);
+        }
+    }
+
+    fn page(&self, offset: u64) -> Bounds {
+        if self.bytes <= MAX_WINDOW_BYTES {
+            return Bounds {
+                bytes: 0..self.bytes,
+                previous: None,
+                next: None,
+            };
+        }
+        let page = self.breaks.partition_point(|start| *start <= offset);
+        let start = |index: usize| index.checked_sub(1).map_or(0, |i| self.breaks[i]);
+        let previous = page.checked_sub(1).map(start);
+        let next = self.breaks.get(page).copied();
+        Bounds {
+            bytes: start(page)..next.unwrap_or(self.bytes),
+            previous,
+            next,
+        }
     }
 }
 

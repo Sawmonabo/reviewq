@@ -214,6 +214,39 @@ impl Polling for Core {
     }
 }
 
+/// Whether `lead`'s presence of `generation` is live with the session idle and no question
+/// open, and the settings of its last turn when all of them are known.
+pub fn fresh(
+    db: &Connection,
+    lead: &LeadTarget,
+    generation: &str,
+) -> Result<(bool, Option<ReadyWorkflow>), Error> {
+    let value = db.query_row(
+        "SELECT s.state='idle' AND s.questions_pending=0,c.model,c.effort,c.latest_user_item_id,
+                c.latest_user_turn_id
+         FROM session_presence c JOIN sessions s USING(session_key)
+         WHERE c.session_key=?1 AND c.generation=?2 AND reviewq_presence_live(c.seen_at_ms) AND s.run_id=?3",
+        params![lead.session_key().as_str(),generation,lead.run_id().as_str()],
+        |row| Ok((row.get::<_, Option<bool>>(0)?,row.get::<_, Option<String>>(1)?,row.get::<_, Option<String>>(2)?,
+            row.get::<_, Option<String>>(3)?,row.get::<_, Option<String>>(4)?)),
+    ).optional()?;
+    let Some((Some(true), model, effort, prompt, turn)) = value else {
+        return Ok((false, None));
+    };
+    if let (Some(model), Some(effort), Some(prompt), Some(turn)) = (model, effort, prompt, turn) {
+        return Ok((
+            true,
+            Some(ReadyWorkflow {
+                model,
+                effort,
+                latest_user_entry_id: Some(parse(&prompt)?),
+                latest_user_turn_id: Some(parse(&turn)?),
+            }),
+        ));
+    }
+    Ok((true, None))
+}
+
 fn offer(
     tx: &mut WriteTransaction<'_>,
     lead: LeadTarget,
@@ -502,39 +535,6 @@ fn replay(
         return Err(Error::Conflict);
     }
     Ok(true)
-}
-
-/// Whether `lead`'s presence of `generation` is live with the session idle and no question
-/// open, and the settings of its last turn when all of them are known.
-pub fn fresh(
-    db: &Connection,
-    lead: &LeadTarget,
-    generation: &str,
-) -> Result<(bool, Option<ReadyWorkflow>), Error> {
-    let value = db.query_row(
-        "SELECT s.state='idle' AND s.questions_pending=0,c.model,c.effort,c.latest_user_item_id,
-                c.latest_user_turn_id
-         FROM session_presence c JOIN sessions s USING(session_key)
-         WHERE c.session_key=?1 AND c.generation=?2 AND reviewq_presence_live(c.seen_at_ms) AND s.run_id=?3",
-        params![lead.session_key().as_str(),generation,lead.run_id().as_str()],
-        |row| Ok((row.get::<_, Option<bool>>(0)?,row.get::<_, Option<String>>(1)?,row.get::<_, Option<String>>(2)?,
-            row.get::<_, Option<String>>(3)?,row.get::<_, Option<String>>(4)?)),
-    ).optional()?;
-    let Some((Some(true), model, effort, prompt, turn)) = value else {
-        return Ok((false, None));
-    };
-    if let (Some(model), Some(effort), Some(prompt), Some(turn)) = (model, effort, prompt, turn) {
-        return Ok((
-            true,
-            Some(ReadyWorkflow {
-                model,
-                effort,
-                latest_user_entry_id: Some(parse(&prompt)?),
-                latest_user_turn_id: Some(parse(&turn)?),
-            }),
-        ));
-    }
-    Ok((true, None))
 }
 
 /// The polled send of `lead`'s agent.

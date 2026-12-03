@@ -8,19 +8,6 @@ use reviewq_protocol::timestamp::Timestamp;
 use crate::actor::Actor;
 use crate::{Core, Error};
 
-/// What only the running process knows about itself, apart from its mode. The System page's
-/// reply adds the version, the dashboard address and the last refresh.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct SystemFacts {
-    /// The data folder for display, with the home folder shortened to `~`.
-    pub data_folder: String,
-    /// The total size of the data an uninstall with "delete my data" removes, or `None` when a
-    /// size cannot be read.
-    pub data_bytes: Option<u64>,
-    /// Whether the service starts at login, read from systemd. `None` unless installed.
-    pub start_at_login: Option<bool>,
-}
-
 /// What the System page reads from core: the last refresh, and the page's facts.
 pub struct System<'a> {
     core: &'a Core,
@@ -63,6 +50,19 @@ impl System<'_> {
             start_at_login: facts.start_at_login,
         })
     }
+}
+
+/// What only the running process knows about itself, apart from its mode. The System page's
+/// reply adds the version, the dashboard address and the last refresh.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SystemFacts {
+    /// The data folder for display, with the home folder shortened to `~`.
+    pub data_folder: String,
+    /// The total size of the data an uninstall with "delete my data" removes, or `None` when a
+    /// size cannot be read.
+    pub data_bytes: Option<u64>,
+    /// Whether the service starts at login, read from systemd. `None` unless installed.
+    pub start_at_login: Option<bool>,
 }
 
 impl Core {

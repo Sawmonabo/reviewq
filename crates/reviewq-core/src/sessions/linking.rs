@@ -286,66 +286,6 @@ impl Sessions<'_> {
     }
 }
 
-/// The stored review `actor` may register a lead on, in a configured project, with the
-/// settings revision it was read under.
-async fn authorize_registration(
-    core: &Core,
-    actor: Actor,
-    review: ReviewId,
-) -> Result<(Revision, ReviewSource), Error> {
-    let (revision, source) = core
-        .queue()
-        .authorized_source(actor.clone(), review)
-        .await?
-        .value;
-    let mr = &source.identity;
-    let workspace = core.settings().workspace(actor).await?.value;
-    if revision != workspace.revision {
-        return Err(Error::StaleRevision);
-    }
-    if !workspace
-        .projects
-        .iter()
-        .any(|project| project.origin == *mr.origin() && project.project_id == *mr.project_id())
-    {
-        return Err(Error::NotFound);
-    }
-    Ok((revision, source))
-}
-
-/// One binding operation for operator selection and host-issued terminal links.
-async fn register_proven(
-    core: &Core,
-    proof: SessionProof,
-    review: ReviewSource,
-    expected_settings: Revision,
-) -> Result<Snapshot<LeadTarget>, Error> {
-    let identity = proof.binding.identity();
-    let (descriptor, facts) = lead_terms(core, identity.provider())?;
-    let session_key = descriptor
-        .session_key(identity.agent_session_id())
-        .map_err(|_| Error::InvalidRequest)?;
-    core.sessions()
-        .register_lead(
-            Actor::agent_session(identity.clone()),
-            RegisterLead {
-                expected_settings,
-                review,
-                provider: identity.provider().clone(),
-                agent_home: identity.agent_home().clone(),
-                agent_session_id: identity.agent_session_id().clone(),
-                session_key,
-                cwd: proof.binding.cwd().clone(),
-                source_path: proof.source,
-                activity: proof.activity,
-                metadata: proof.metadata,
-                metadata_told: descriptor.capabilities.metadata,
-                facts,
-            },
-        )
-        .await
-}
-
 /// The descriptor of the agent `provider`, which keys its sessions and says how much of their
 /// metadata it tells, and the facts its sessions' rows keep. Every listed agent is registered,
 /// an absent one with its own descriptor.
@@ -729,10 +669,6 @@ pub(in crate::sessions) fn bytes(path: &reviewq_utils::fs::AbsolutePath) -> &[u8
     path.as_path().as_os_str().as_bytes()
 }
 
-fn row_exists(_: &rusqlite::Row<'_>) -> rusqlite::Result<()> {
-    Ok(())
-}
-
 pub(in crate::sessions) fn allow_target(
     connection: &Connection,
     actor: &Actor,
@@ -762,6 +698,70 @@ pub fn ensure_lead(db: &Connection, lead: &LeadTarget) -> Result<(), Error> {
         return Err(Error::NotFound);
     }
     allow_target(db, &Actor::agent_session(identity.clone()), lead)
+}
+
+/// The stored review `actor` may register a lead on, in a configured project, with the
+/// settings revision it was read under.
+async fn authorize_registration(
+    core: &Core,
+    actor: Actor,
+    review: ReviewId,
+) -> Result<(Revision, ReviewSource), Error> {
+    let (revision, source) = core
+        .queue()
+        .authorized_source(actor.clone(), review)
+        .await?
+        .value;
+    let mr = &source.identity;
+    let workspace = core.settings().workspace(actor).await?.value;
+    if revision != workspace.revision {
+        return Err(Error::StaleRevision);
+    }
+    if !workspace
+        .projects
+        .iter()
+        .any(|project| project.origin == *mr.origin() && project.project_id == *mr.project_id())
+    {
+        return Err(Error::NotFound);
+    }
+    Ok((revision, source))
+}
+
+/// One binding operation for operator selection and host-issued terminal links.
+async fn register_proven(
+    core: &Core,
+    proof: SessionProof,
+    review: ReviewSource,
+    expected_settings: Revision,
+) -> Result<Snapshot<LeadTarget>, Error> {
+    let identity = proof.binding.identity();
+    let (descriptor, facts) = lead_terms(core, identity.provider())?;
+    let session_key = descriptor
+        .session_key(identity.agent_session_id())
+        .map_err(|_| Error::InvalidRequest)?;
+    core.sessions()
+        .register_lead(
+            Actor::agent_session(identity.clone()),
+            RegisterLead {
+                expected_settings,
+                review,
+                provider: identity.provider().clone(),
+                agent_home: identity.agent_home().clone(),
+                agent_session_id: identity.agent_session_id().clone(),
+                session_key,
+                cwd: proof.binding.cwd().clone(),
+                source_path: proof.source,
+                activity: proof.activity,
+                metadata: proof.metadata,
+                metadata_told: descriptor.capabilities.metadata,
+                facts,
+            },
+        )
+        .await
+}
+
+fn row_exists(_: &rusqlite::Row<'_>) -> rusqlite::Result<()> {
+    Ok(())
 }
 
 /// The one review of the run whose session the agent session `identity` is.

@@ -30,6 +30,11 @@ use crate::sessions::{
 };
 use crate::{Core, Error, settings};
 
+pub enum Readiness {
+    Ready(ReadyWorkflow),
+    Held(ReadinessHold),
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ReadyWorkflow {
     pub model: String,
@@ -47,11 +52,6 @@ pub enum ReadinessHold {
     UnknownSettings,
     PresenceUnavailable,
     IdleSendUnavailable,
-}
-
-pub enum Readiness {
-    Ready(ReadyWorkflow),
-    Held(ReadinessHold),
 }
 
 /// What a lead is asked to be ready for.
@@ -103,29 +103,6 @@ pub struct ReadinessRequirements {
     pub identity: MrIdentity,
     pub reviewer_id: UserId,
     pub requirement: Requirement,
-}
-
-pub enum Requirement {
-    Publication {
-        remaining_targets: Vec<crate::actions::CommentTarget>,
-        approval_pending: bool,
-    },
-    Recovery,
-    Followup {
-        discussions: Vec<SelectedDiscussion>,
-        configured_reviewers: std::collections::BTreeSet<UserId>,
-    },
-}
-
-pub struct SelectedDiscussion {
-    pub discussion_id: String,
-    pub originals: Vec<SelectedNote>,
-}
-
-#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
-pub struct SelectedNote {
-    pub note_id: NoteId,
-    pub reviewer_id: UserId,
 }
 
 impl ReadinessRequirements {
@@ -198,6 +175,29 @@ impl ReadinessRequirements {
         }
         Ok(())
     }
+}
+
+pub enum Requirement {
+    Publication {
+        remaining_targets: Vec<crate::actions::CommentTarget>,
+        approval_pending: bool,
+    },
+    Recovery,
+    Followup {
+        discussions: Vec<SelectedDiscussion>,
+        configured_reviewers: std::collections::BTreeSet<UserId>,
+    },
+}
+
+pub struct SelectedDiscussion {
+    pub discussion_id: String,
+    pub originals: Vec<SelectedNote>,
+}
+
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub struct SelectedNote {
+    pub note_id: NoteId,
+    pub reviewer_id: UserId,
 }
 
 impl Sessions<'_> {
@@ -366,39 +366,6 @@ pub(in crate::sessions) fn authorize_followup_dispatch(
     delivery::authorize_dispatch(db, claim)
 }
 
-fn workflow_digest(guard: &MessageReadiness, input: &SubmitMessage) -> [u8; 32] {
-    let binding = match &guard.binding {
-        ReadinessBinding::Action(action) => action.as_str(),
-        ReadinessBinding::Followup(batch) => batch,
-        ReadinessBinding::Recovery(auth) => auth.episode.as_str(),
-    };
-    let ready = &guard.ready;
-    automatic_message_digest(
-        [
-            input.target.review_id().as_str(),
-            input.target.run_id().as_str(),
-            input.target.session_key().as_str(),
-            purpose_label(input.purpose),
-            input.text.as_str(),
-        ],
-        [
-            binding,
-            guard.head.as_str(),
-            ready.model.as_str(),
-            ready.effort.as_str(),
-            ready
-                .latest_user_entry_id
-                .as_ref()
-                .map_or("", |id| id.as_str()),
-            ready
-                .latest_user_turn_id
-                .as_ref()
-                .map_or("", |id| id.as_str()),
-        ],
-        guard.settings.get(),
-    )
-}
-
 /// The digest an automatic message's receipt holds: the message's review, run, session, purpose
 /// and text, then its readiness row's binding (action, batch or recovery episode), head, model,
 /// effort, latest user item and turn (empty when absent), and settings revision. Admission
@@ -522,33 +489,6 @@ pub(in crate::sessions) fn current(
                 submission.as_str(),guard.head.as_str()],|row|row.get(0),
         )?),
     }
-}
-
-fn authority_revision(db: &Connection, binding: &ReadinessBinding) -> Result<Revision, Error> {
-    let (query, id) = match binding {
-        ReadinessBinding::Recovery(auth) => (
-            "SELECT revision FROM recovery_episodes WHERE episode_id=?1",
-            auth.episode.as_str(),
-        ),
-        ReadinessBinding::Action(id) => (
-            "SELECT revision FROM actions WHERE action_id=?1",
-            id.as_str(),
-        ),
-        ReadinessBinding::Followup(id) => (
-            "SELECT CASE WHEN submission_id IS NOT NULL THEN 1 ELSE 0 END FROM followup_batches
-             WHERE batch_id=?1 AND authority_verified=1",
-            id.as_str(),
-        ),
-    };
-    let revision: i64 = db
-        .prepare_cached(query)?
-        .query_row([id], |row| row.get(0))
-        .optional()?
-        .ok_or(Error::Forbidden)?;
-    if revision <= 0 {
-        return Err(Error::Forbidden);
-    }
-    Revision::try_from(revision).map_err(|_| Error::Internal)
 }
 
 pub(in crate::sessions) fn requirements(
@@ -704,4 +644,64 @@ pub(crate) fn pending_agent_input(
             Error::Busy
         }
     }))
+}
+
+fn workflow_digest(guard: &MessageReadiness, input: &SubmitMessage) -> [u8; 32] {
+    let binding = match &guard.binding {
+        ReadinessBinding::Action(action) => action.as_str(),
+        ReadinessBinding::Followup(batch) => batch,
+        ReadinessBinding::Recovery(auth) => auth.episode.as_str(),
+    };
+    let ready = &guard.ready;
+    automatic_message_digest(
+        [
+            input.target.review_id().as_str(),
+            input.target.run_id().as_str(),
+            input.target.session_key().as_str(),
+            purpose_label(input.purpose),
+            input.text.as_str(),
+        ],
+        [
+            binding,
+            guard.head.as_str(),
+            ready.model.as_str(),
+            ready.effort.as_str(),
+            ready
+                .latest_user_entry_id
+                .as_ref()
+                .map_or("", |id| id.as_str()),
+            ready
+                .latest_user_turn_id
+                .as_ref()
+                .map_or("", |id| id.as_str()),
+        ],
+        guard.settings.get(),
+    )
+}
+
+fn authority_revision(db: &Connection, binding: &ReadinessBinding) -> Result<Revision, Error> {
+    let (query, id) = match binding {
+        ReadinessBinding::Recovery(auth) => (
+            "SELECT revision FROM recovery_episodes WHERE episode_id=?1",
+            auth.episode.as_str(),
+        ),
+        ReadinessBinding::Action(id) => (
+            "SELECT revision FROM actions WHERE action_id=?1",
+            id.as_str(),
+        ),
+        ReadinessBinding::Followup(id) => (
+            "SELECT CASE WHEN submission_id IS NOT NULL THEN 1 ELSE 0 END FROM followup_batches
+             WHERE batch_id=?1 AND authority_verified=1",
+            id.as_str(),
+        ),
+    };
+    let revision: i64 = db
+        .prepare_cached(query)?
+        .query_row([id], |row| row.get(0))
+        .optional()?
+        .ok_or(Error::Forbidden)?;
+    if revision <= 0 {
+        return Err(Error::Forbidden);
+    }
+    Revision::try_from(revision).map_err(|_| Error::Internal)
 }

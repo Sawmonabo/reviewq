@@ -15,6 +15,22 @@ use super::records::author_name;
 use crate::reports::{Author, FindingFields, FindingOutcome, FindingRecord, NoteKey, NoteRecord};
 use crate::rows::{parse, parsed_optional, stored, text};
 
+/// The columns `finding` decodes, in order, from `report_draft_changes c`.
+pub(crate) const FINDING_COLUMNS: &str = "c.finding, c.revision, c.author, c.title, c.severity,
+    c.blocking, c.kind, c.category, c.locations, c.issue, c.consequence, c.evidence_kind,
+    c.evidence, c.proposed_comment, c.reply_to_note, c.details, c.conclusion, c.outcome_reason,
+    c.discussion_ids, c.checked_sha";
+
+/// How many columns `FINDING_COLUMNS` names.
+pub(crate) const FINDING_WIDTH: usize = 20;
+
+/// The columns `note` decodes, in order, from `report_draft_changes c`.
+pub(crate) const NOTE_COLUMNS: &str = "c.note_section, c.note_title, c.revision, c.body";
+
+/// The columns `line` decodes, in order, from `report_draft_changes c`.
+pub(crate) const LINE_COLUMNS: &str =
+    "c.finding, c.revision, c.severity, c.blocking, c.title, c.author";
+
 labelled!(RecordField {
     Title => "title",
     Severity => "severity",
@@ -34,22 +50,6 @@ labelled!(RecordField {
     CheckedSha => "checkedSha",
     Body => "body",
 });
-
-/// The columns `finding` decodes, in order, from `report_draft_changes c`.
-pub(crate) const FINDING_COLUMNS: &str = "c.finding, c.revision, c.author, c.title, c.severity,
-    c.blocking, c.kind, c.category, c.locations, c.issue, c.consequence, c.evidence_kind,
-    c.evidence, c.proposed_comment, c.reply_to_note, c.details, c.conclusion, c.outcome_reason,
-    c.discussion_ids, c.checked_sha";
-
-/// How many columns `FINDING_COLUMNS` names.
-pub(crate) const FINDING_WIDTH: usize = 20;
-
-/// The columns `note` decodes, in order, from `report_draft_changes c`.
-pub(crate) const NOTE_COLUMNS: &str = "c.note_section, c.note_title, c.revision, c.body";
-
-/// The columns `line` decodes, in order, from `report_draft_changes c`.
-pub(crate) const LINE_COLUMNS: &str =
-    "c.finding, c.revision, c.severity, c.blocking, c.title, c.author";
 
 /// Decodes `LINE_COLUMNS` starting at column 0.
 pub(crate) fn line(row: &Row<'_>) -> Result<FindingLine, Error> {

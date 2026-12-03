@@ -18,6 +18,9 @@ use super::{CLAUDE, read_identity};
 
 use crate::providers::claude::descriptor::DESCRIPTOR;
 
+#[cfg(test)]
+mod tests;
+
 /// The canonical path of the file that proves the Claude lead `binding` names: `path` when
 /// its rows prove it, or, with no `path`, the file found under the home's project folders.
 pub(crate) fn verified_claude_source(
@@ -185,6 +188,3 @@ pub(crate) fn verified_claude_child(
         .ok_or(Error::NotFound)?;
     AbsolutePath::from_canonical(source.path).map_err(|_| Error::Forbidden)
 }
-
-#[cfg(test)]
-mod tests;

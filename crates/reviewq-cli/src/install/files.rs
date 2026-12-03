@@ -18,30 +18,6 @@ use super::folders::{self, Folders};
 use super::journal::Release;
 use super::{Failure, retention};
 
-fn current(paths: &Folders) -> PathBuf {
-    paths.data_dir.join("current")
-}
-
-fn release_target(release: &Release) -> PathBuf {
-    PathBuf::from("releases").join(&release.id)
-}
-
-/// The link `agent` keeps for `release`, with its target through `current`.
-fn agent_link(
-    paths: &Folders,
-    agent: &AgentRegistration,
-    release: &Release,
-) -> Option<(PathBuf, PathBuf)> {
-    let link = agent
-        .installer
-        .owned_link(release.agents.get(agent.descriptor.id)?)?;
-    Some((link.path, current(paths).join(link.target)))
-}
-
-fn launcher_target(paths: &Folders) -> PathBuf {
-    current(paths).join("bin/reviewq")
-}
-
 pub(super) fn unit_digest(path: &Path) -> Result<Option<String>, Failure> {
     Ok(read_unit(path)?.map(|bytes| HEXLOWER.encode(&Sha256::digest(bytes))))
 }
@@ -126,16 +102,6 @@ pub(super) fn check_new_links(
             && exists(&path)?
         {
             return Err(conflict(&path));
-        }
-    }
-    Ok(())
-}
-
-fn allowed_link(path: &Path, allowed: impl Iterator<Item = PathBuf>) -> Result<(), Failure> {
-    if exists(path)? {
-        let actual = fs::read_link(path).map_err(|_| conflict(path))?;
-        if !allowed.into_iter().any(|target| target == actual) {
-            return Err(conflict(path));
         }
     }
     Ok(())
@@ -282,15 +248,6 @@ fn ensure_link(path: &Path, target: &Path) -> Result<(), Failure> {
     folders::link(path, target, exists)
 }
 
-fn remove_link(path: &Path, target: &Path) -> Result<(), Failure> {
-    allowed_link(path, std::iter::once(target.to_path_buf()))?;
-    if exists(path)? {
-        fs::remove_file(path)?;
-        sync(parent(path)?)?;
-    }
-    Ok(())
-}
-
 pub(super) fn remove(
     paths: &Folders,
     release: &Release,
@@ -361,4 +318,47 @@ pub(super) fn quarantine(tombstones: &Path, id: &str, source: &Path) -> Result<(
     )?;
     sync(tombstones)?;
     sync(parent(source)?)
+}
+
+fn current(paths: &Folders) -> PathBuf {
+    paths.data_dir.join("current")
+}
+
+fn release_target(release: &Release) -> PathBuf {
+    PathBuf::from("releases").join(&release.id)
+}
+
+/// The link `agent` keeps for `release`, with its target through `current`.
+fn agent_link(
+    paths: &Folders,
+    agent: &AgentRegistration,
+    release: &Release,
+) -> Option<(PathBuf, PathBuf)> {
+    let link = agent
+        .installer
+        .owned_link(release.agents.get(agent.descriptor.id)?)?;
+    Some((link.path, current(paths).join(link.target)))
+}
+
+fn launcher_target(paths: &Folders) -> PathBuf {
+    current(paths).join("bin/reviewq")
+}
+
+fn allowed_link(path: &Path, allowed: impl Iterator<Item = PathBuf>) -> Result<(), Failure> {
+    if exists(path)? {
+        let actual = fs::read_link(path).map_err(|_| conflict(path))?;
+        if !allowed.into_iter().any(|target| target == actual) {
+            return Err(conflict(path));
+        }
+    }
+    Ok(())
+}
+
+fn remove_link(path: &Path, target: &Path) -> Result<(), Failure> {
+    allowed_link(path, std::iter::once(target.to_path_buf()))?;
+    if exists(path)? {
+        fs::remove_file(path)?;
+        sync(parent(path)?)?;
+    }
+    Ok(())
 }

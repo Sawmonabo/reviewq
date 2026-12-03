@@ -92,56 +92,6 @@ pub(crate) struct FieldProblem {
     pub(crate) kind: ProblemKind,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum ProblemKind {
-    /// The line exceeds `MAX_FIELD_LINE_BYTES`.
-    LongLine,
-    /// A code fence opens here and never closes, so it would swallow what follows the field.
-    OpenFence,
-    /// An HTML block starts here and never ends, such as an unclosed comment or `<pre>`.
-    OpenHtml,
-    /// Another block starts here and runs past the end of the field.
-    OpenBlock,
-    /// A link reference definition starts here. Once the report is composed it would apply
-    /// to every field, and it makes the reader index the whole document at once.
-    ReferenceDefinition,
-    /// A footnote definition or reference starts here. Like a link reference definition, it
-    /// would resolve across fields once the report is composed.
-    Footnote,
-    /// The field holds no Markdown block, only blank space.
-    Empty,
-    /// The field must begin with a paragraph but begins with another block here.
-    NoOpeningParagraph,
-    /// The field follows a list in the report and begins with a list or indented text here,
-    /// which would join that list.
-    JoinsList,
-    /// A `summary` or `rationale` holds a block other than a paragraph here.
-    NotPlain,
-    /// A `summary` or `rationale` holds a paragraph beyond its limit here.
-    TooManyParagraphs { max: usize },
-    /// A `summary` or `rationale` paragraph starts with bold text here.
-    BoldStart,
-    /// A `summary` or `rationale` paragraph starts with a label the report header uses.
-    LabelStart(&'static str),
-    /// A `summary` or `rationale` paragraph reads as the report's counts line.
-    CountsLine,
-    /// A finding field's paragraph starts with one of the card's bold labels here.
-    CardLabel(CardLabel),
-    /// The `flow` note holds no fenced Mermaid block with a diagram in it.
-    NoDiagram,
-    /// The `flow` note holds no diagram, and the line here reads as a ```` ```mermaid ```` line
-    /// but is indented as code, so the page shows it as text.
-    IndentedFence,
-    /// The `flow` note's Mermaid blocks are all ones the page shows as source instead of
-    /// drawing, the first of them for this reason.
-    NotDrawn(Undrawable),
-    /// The `changes` note holds no top-level table the page draws as Before and After.
-    NoBeforeAfter,
-    /// The `changes` note holds no top-level table of the affected operations after its Before
-    /// and After table.
-    NoOperations,
-}
-
 impl Display for FieldProblem {
     fn fmt(&self, output: &mut Formatter<'_>) -> fmt::Result {
         let line = self.line;
@@ -249,6 +199,77 @@ impl Display for FieldProblem {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum ProblemKind {
+    /// The line exceeds `MAX_FIELD_LINE_BYTES`.
+    LongLine,
+    /// A code fence opens here and never closes, so it would swallow what follows the field.
+    OpenFence,
+    /// An HTML block starts here and never ends, such as an unclosed comment or `<pre>`.
+    OpenHtml,
+    /// Another block starts here and runs past the end of the field.
+    OpenBlock,
+    /// A link reference definition starts here. Once the report is composed it would apply
+    /// to every field, and it makes the reader index the whole document at once.
+    ReferenceDefinition,
+    /// A footnote definition or reference starts here. Like a link reference definition, it
+    /// would resolve across fields once the report is composed.
+    Footnote,
+    /// The field holds no Markdown block, only blank space.
+    Empty,
+    /// The field must begin with a paragraph but begins with another block here.
+    NoOpeningParagraph,
+    /// The field follows a list in the report and begins with a list or indented text here,
+    /// which would join that list.
+    JoinsList,
+    /// A `summary` or `rationale` holds a block other than a paragraph here.
+    NotPlain,
+    /// A `summary` or `rationale` holds a paragraph beyond its limit here.
+    TooManyParagraphs { max: usize },
+    /// A `summary` or `rationale` paragraph starts with bold text here.
+    BoldStart,
+    /// A `summary` or `rationale` paragraph starts with a label the report header uses.
+    LabelStart(&'static str),
+    /// A `summary` or `rationale` paragraph reads as the report's counts line.
+    CountsLine,
+    /// A finding field's paragraph starts with one of the card's bold labels here.
+    CardLabel(CardLabel),
+    /// The `flow` note holds no fenced Mermaid block with a diagram in it.
+    NoDiagram,
+    /// The `flow` note holds no diagram, and the line here reads as a ```` ```mermaid ```` line
+    /// but is indented as code, so the page shows it as text.
+    IndentedFence,
+    /// The `flow` note's Mermaid blocks are all ones the page shows as source instead of
+    /// drawing, the first of them for this reason.
+    NotDrawn(Undrawable),
+    /// The `changes` note holds no top-level table the page draws as Before and After.
+    NoBeforeAfter,
+    /// The `changes` note holds no top-level table of the affected operations after its Before
+    /// and After table.
+    NoOperations,
+}
+
+enum BlockKind {
+    Paragraph {
+        /// The text of the strong emphasis the paragraph begins with, if it begins with one,
+        /// as the page shows it (`ShownText`).
+        bold: Option<String>,
+        /// The paragraph's text as the page shows it (`ShownText`).
+        text: String,
+    },
+    Heading,
+    List,
+    Code,
+    Html,
+    Table,
+    Other,
+}
+
+struct Block {
+    start: usize,
+    kind: BlockKind,
+}
+
 /// Checks one non-empty authored field. Every field keeps each line within
 /// `MAX_FIELD_LINE_BYTES`, stands alone (a heading written after it still reads as a heading,
 /// so an open code fence or an HTML block that never ends is refused), defines no link
@@ -347,27 +368,6 @@ pub(crate) fn check_field(field: MarkdownField, text: &str) -> Result<(), FieldP
         MarkdownField::Changes => diagrams_and_tables::tables(text),
         MarkdownField::ProposedComment | MarkdownField::Note => Ok(()),
     }
-}
-
-enum BlockKind {
-    Paragraph {
-        /// The text of the strong emphasis the paragraph begins with, if it begins with one,
-        /// as the page shows it (`ShownText`).
-        bold: Option<String>,
-        /// The paragraph's text as the page shows it (`ShownText`).
-        text: String,
-    },
-    Heading,
-    List,
-    Code,
-    Html,
-    Table,
-    Other,
-}
-
-struct Block {
-    start: usize,
-    kind: BlockKind,
 }
 
 /// The document's top-level blocks in order, each with its starting byte, and where the first

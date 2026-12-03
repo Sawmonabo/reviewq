@@ -218,6 +218,36 @@ impl Reports<'_> {
     }
 }
 
+/// Where the work a full review is checked against began, in the run's own order rather than
+/// by time.
+struct Touched {
+    /// A finding whose change sequence is above this was changed or assessed since.
+    after_sequence: i64,
+    /// An accepted `save_finding` or `set_finding_outcome` call with an ordinal above this also
+    /// touched its finding, even when it equalled the stored record and so advanced nothing.
+    after_call: i64,
+}
+
+impl Touched {
+    /// The open pass's opening; with no pass, the lead's last accepted closing call, or the
+    /// run's start when it has none. A version that settling published by itself is no
+    /// closing call, so it does not move the start: what the lead did before it still counts.
+    /// `closing` is that call's sequence and ordinal.
+    fn began(pass: Option<&PassRow>, closing: Option<(i64, i64)>) -> Self {
+        if let Some(pass) = pass {
+            return Self {
+                after_sequence: pass.opened_sequence,
+                after_call: pass.opened_call,
+            };
+        }
+        let (after_sequence, after_call) = closing.unwrap_or((0, 0));
+        Self {
+            after_sequence,
+            after_call,
+        }
+    }
+}
+
 /// `submit_review`'s read: a replay, the snapshot of a call from the run's lead, or a refusal
 /// the caller records.
 pub(crate) fn closing(
@@ -289,6 +319,27 @@ fn refused(db: &Connection, run: RunId, caller: &ToolCaller) -> Result<RefusedCl
 pub(crate) fn update(db: &Connection, run: &RunId) -> Result<DraftSnapshot, Error> {
     let lead = crate::sessions::lead_for_run(db, run)?.ok_or(Error::NotFound)?;
     read(db, lead)?.ok_or(Error::Conflict)
+}
+
+/// Hashes the configured project, its Git host principal and its checkout, or `None` when the
+/// project is not configured. A changed hash means the report's authority changed.
+pub(crate) fn for_project(
+    db: &Connection,
+    mr: &MrIdentity,
+) -> Result<Option<ReportAuthority>, Error> {
+    let material: Option<String> = db.query_row(
+        "SELECT json_array(p.origin, p.project_id, s.origin, s.identity_id, hex(r.checkout), hex(r.common_dir))
+         FROM settings_projects p
+         LEFT JOIN connections s ON s.kind='git_hosting'
+         LEFT JOIN settings_repositories r USING(project_id)
+         WHERE p.origin=?1 AND p.project_id=?2",
+        params![mr.origin().as_str(), mr.project_id().as_str()],
+        |row| row.get(0),
+    ).optional()?;
+    Ok(
+        material
+            .map(|value| ReportAuthority(ReportHash::from_sha256(Sha256::digest(value).into()))),
+    )
 }
 
 /// The snapshot of `lead`'s run, or `None` when its project no longer has authority.
@@ -438,36 +489,6 @@ fn thread_notes(
             .or_insert(row.get::<_, String>(1)?);
     }
     Ok(notes)
-}
-
-/// Where the work a full review is checked against began, in the run's own order rather than
-/// by time.
-struct Touched {
-    /// A finding whose change sequence is above this was changed or assessed since.
-    after_sequence: i64,
-    /// An accepted `save_finding` or `set_finding_outcome` call with an ordinal above this also
-    /// touched its finding, even when it equalled the stored record and so advanced nothing.
-    after_call: i64,
-}
-
-impl Touched {
-    /// The open pass's opening; with no pass, the lead's last accepted closing call, or the
-    /// run's start when it has none. A version that settling published by itself is no
-    /// closing call, so it does not move the start: what the lead did before it still counts.
-    /// `closing` is that call's sequence and ordinal.
-    fn began(pass: Option<&PassRow>, closing: Option<(i64, i64)>) -> Self {
-        if let Some(pass) = pass {
-            return Self {
-                after_sequence: pass.opened_sequence,
-                after_call: pass.opened_call,
-            };
-        }
-        let (after_sequence, after_call) = closing.unwrap_or((0, 0));
-        Self {
-            after_sequence,
-            after_call,
-        }
-    }
 }
 
 /// Every active finding, every finding on the parent version and every finding changed
@@ -621,25 +642,4 @@ fn notes(db: &Connection, run: &str) -> Result<Vec<NoteRecord>, Error> {
     }
     notes.sort_by_key(|(first, note)| (section_order(note.key.section()), *first));
     Ok(notes.into_iter().map(|(_, note)| note).collect())
-}
-
-/// Hashes the configured project, its Git host principal and its checkout, or `None` when the
-/// project is not configured. A changed hash means the report's authority changed.
-pub(crate) fn for_project(
-    db: &Connection,
-    mr: &MrIdentity,
-) -> Result<Option<ReportAuthority>, Error> {
-    let material: Option<String> = db.query_row(
-        "SELECT json_array(p.origin, p.project_id, s.origin, s.identity_id, hex(r.checkout), hex(r.common_dir))
-         FROM settings_projects p
-         LEFT JOIN connections s ON s.kind='git_hosting'
-         LEFT JOIN settings_repositories r USING(project_id)
-         WHERE p.origin=?1 AND p.project_id=?2",
-        params![mr.origin().as_str(), mr.project_id().as_str()],
-        |row| row.get(0),
-    ).optional()?;
-    Ok(
-        material
-            .map(|value| ReportAuthority(ReportHash::from_sha256(Sha256::digest(value).into()))),
-    )
 }

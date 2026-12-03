@@ -386,6 +386,65 @@ fn store_version(
     Ok(())
 }
 
+/// Resolves the run's failures and withdraws their notifications and those of earlier runs'
+/// failures, raises the ready notification and emits the change events.
+fn finish(
+    tx: &mut WriteTransaction<'_>,
+    lead: &LeadTarget,
+    receipt: &str,
+    time: i64,
+    ready: Option<ReportNotice>,
+) -> Result<(), Error> {
+    let run = lead.run_id().as_str();
+    let mut alerts = super::delivery_failures::resolve(tx, run)?;
+    alerts.extend(super::delivery_failures::unresolved_alerts(
+        tx,
+        lead.review_id(),
+        Some(run),
+    )?);
+    let mut changed = withdraw(tx, alerts)?;
+    let notification = match ready {
+        Some(ready) => {
+            let occurrence = ready.occurrence(receipt);
+            record_notification(
+                tx,
+                Observation {
+                    source: NotificationSource::Report,
+                    provider: None,
+                    occurrence_id: occurrence.clone(),
+                    kind: ready.kind(),
+                    review: lead.review_id().clone(),
+                    run: Some(lead.run_id().clone()),
+                    session: Some(lead.session_key().clone()),
+                    event_ref: Some(occurrence),
+                    label: ready.label().to_owned(),
+                    occurred_at_ms: time,
+                    desktop_episode: None,
+                },
+            )?
+        }
+        None => None,
+    };
+    changed.extend(notification);
+    publish(tx, &changed)?;
+    queue::advance(tx)?;
+    crate::events::record(
+        tx,
+        &[
+            ResourceKey::Queue,
+            ResourceKey::Review(Some(lead.review_id().clone())),
+            ResourceKey::Run(Some(lead.run_id().clone())),
+            ResourceKey::Report(Some(lead.run_id().clone())),
+        ],
+    )?;
+    Ok(())
+}
+
+/// Builds the display index of a version that just committed.
+pub(crate) async fn index(store: &Core, run: RunId, receipt: ReceiptId) -> Result<(), Error> {
+    store.cache_report_display(run, receipt).await
+}
+
 /// The version's finding, section and outcome rows. Each names the draft change row it was
 /// read from: a card the record at the guarded sequence, an outcome the record it was taken from.
 fn rows(db: &Connection, run: &str, receipt: &str, version: &NewVersion) -> Result<(), Error> {
@@ -452,63 +511,4 @@ fn rows(db: &Connection, run: &str, receipt: &str, version: &NewVersion) -> Resu
         ])?;
     }
     Ok(())
-}
-
-/// Resolves the run's failures and withdraws their notifications and those of earlier runs'
-/// failures, raises the ready notification and emits the change events.
-fn finish(
-    tx: &mut WriteTransaction<'_>,
-    lead: &LeadTarget,
-    receipt: &str,
-    time: i64,
-    ready: Option<ReportNotice>,
-) -> Result<(), Error> {
-    let run = lead.run_id().as_str();
-    let mut alerts = super::delivery_failures::resolve(tx, run)?;
-    alerts.extend(super::delivery_failures::unresolved_alerts(
-        tx,
-        lead.review_id(),
-        Some(run),
-    )?);
-    let mut changed = withdraw(tx, alerts)?;
-    let notification = match ready {
-        Some(ready) => {
-            let occurrence = ready.occurrence(receipt);
-            record_notification(
-                tx,
-                Observation {
-                    source: NotificationSource::Report,
-                    provider: None,
-                    occurrence_id: occurrence.clone(),
-                    kind: ready.kind(),
-                    review: lead.review_id().clone(),
-                    run: Some(lead.run_id().clone()),
-                    session: Some(lead.session_key().clone()),
-                    event_ref: Some(occurrence),
-                    label: ready.label().to_owned(),
-                    occurred_at_ms: time,
-                    desktop_episode: None,
-                },
-            )?
-        }
-        None => None,
-    };
-    changed.extend(notification);
-    publish(tx, &changed)?;
-    queue::advance(tx)?;
-    crate::events::record(
-        tx,
-        &[
-            ResourceKey::Queue,
-            ResourceKey::Review(Some(lead.review_id().clone())),
-            ResourceKey::Run(Some(lead.run_id().clone())),
-            ResourceKey::Report(Some(lead.run_id().clone())),
-        ],
-    )?;
-    Ok(())
-}
-
-/// Builds the display index of a version that just committed.
-pub(crate) async fn index(store: &Core, run: RunId, receipt: ReceiptId) -> Result<(), Error> {
-    store.cache_report_display(run, receipt).await
 }

@@ -29,6 +29,11 @@ pub(super) const RESTORE_GRACE: Duration = Duration::from_secs(120);
 /// raises.
 const USAGE_LIMITED: &str = "Codex usage is limited";
 
+/// The control socket Codex binds in its home for the daemon it runs.
+const CONTROL_SOCKET: &str = "app-server-control/app-server-control.sock";
+/// The longest the lifecycle lock is held for a connection attempt to that socket.
+const PROBE_LIMIT: Duration = Duration::from_secs(1);
+
 impl Codex {
     pub(crate) async fn attention(
         &self,
@@ -253,11 +258,6 @@ impl Codex {
             .unwrap_or(false)
     }
 }
-
-/// The control socket Codex binds in its home for the daemon it runs.
-const CONTROL_SOCKET: &str = "app-server-control/app-server-control.sock";
-/// The longest the lifecycle lock is held for a connection attempt to that socket.
-const PROBE_LIMIT: Duration = Duration::from_secs(1);
 
 /// A shared hold on a lock file, released explicitly so a child process forked meanwhile
 /// cannot keep it held.

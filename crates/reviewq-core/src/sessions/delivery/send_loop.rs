@@ -35,25 +35,6 @@ pub struct DispatchGuard {
     deadline: Instant,
 }
 
-/// Checks a saved lead's existing follow-up claim before loading it.
-pub struct FollowupResume {
-    core: Core,
-    claim: DeliveryClaim,
-}
-
-impl FollowupResume {
-    pub fn thread(&self) -> &AgentSessionId {
-        self.claim.target.binding().identity().agent_session_id()
-    }
-
-    pub async fn check(self, pending_threads: Vec<AgentSessionId>) -> Result<(), Error> {
-        self.core
-            .sessions()
-            .authorize_followup_dispatch(self.claim, pending_threads)
-            .await
-    }
-}
-
 impl DispatchGuard {
     /// When the host must have returned its observation of this delivery attempt.
     pub fn deadline(&self) -> Instant {
@@ -137,64 +118,23 @@ impl DispatchGuard {
     }
 }
 
-/// Claims `candidate`, a delivery to a session of `agent`, sends it through the agent's
-/// `direct_send` part or reads whether it started a turn, and records the outcome.
-pub async fn deliver_one(
+/// Checks a saved lead's existing follow-up claim before loading it.
+pub struct FollowupResume {
     core: Core,
-    agent: ProviderId,
-    candidate: RecoverableDelivery,
-) -> Result<(), Error> {
-    let deadline = Instant::now() + DELIVERY_LIMIT - FINISH_RESERVE;
-    let registered = core.providers()?.agents().get(&agent)?;
-    let host = registered.provider.direct_send().ok_or(Error::Internal)?;
-    let Some(claim) = core
-        .sessions()
-        .claim_delivery(candidate.cursor.delivery_id, candidate.state)
-        .await?
-    else {
-        return Ok(());
-    };
-    let result = match &claim.work {
-        DeliveryWork::Dispatch {
-            text, report_ref, ..
-        } => {
-            host.dispatch(
-                claim.target.clone(),
-                claim.delivery_id.clone(),
-                text.clone(),
-                report_ref.clone(),
-                DispatchGuard {
-                    core: core.clone(),
-                    claim: claim.clone(),
-                    workflow_confirmed: false,
-                    deadline,
-                },
-            )
+    claim: DeliveryClaim,
+}
+
+impl FollowupResume {
+    pub fn thread(&self) -> &AgentSessionId {
+        self.claim.target.binding().identity().agent_session_id()
+    }
+
+    pub async fn check(self, pending_threads: Vec<AgentSessionId>) -> Result<(), Error> {
+        self.core
+            .sessions()
+            .authorize_followup_dispatch(self.claim, pending_threads)
             .await
-        }
-        DeliveryWork::Reconcile {
-            cursor,
-            latest_only,
-        } => {
-            host.observe(
-                claim.target.clone(),
-                claim.delivery_id.clone(),
-                cursor.clone(),
-                claim.purpose.requires_new_turn(),
-                *latest_only,
-            )
-            .await
-        }
-    };
-    // The outcome is known now: it is recorded beside the service's cut of this attempt, so a
-    // `NotSubmitted` that waits for the store still returns the delivery to the queue.
-    until_recorded(move || {
-        let core = core.clone();
-        let (claim, result) = (claim.clone(), result.clone());
-        async move { core.sessions().finish_delivery(claim, result).await }
-    })
-    .await?;
-    Ok(())
+    }
 }
 
 impl Sessions<'_> {
@@ -385,4 +325,64 @@ impl Sessions<'_> {
             .write(move |tx| super::finish(tx, claim, observation))
             .await
     }
+}
+
+/// Claims `candidate`, a delivery to a session of `agent`, sends it through the agent's
+/// `direct_send` part or reads whether it started a turn, and records the outcome.
+pub async fn deliver_one(
+    core: Core,
+    agent: ProviderId,
+    candidate: RecoverableDelivery,
+) -> Result<(), Error> {
+    let deadline = Instant::now() + DELIVERY_LIMIT - FINISH_RESERVE;
+    let registered = core.providers()?.agents().get(&agent)?;
+    let host = registered.provider.direct_send().ok_or(Error::Internal)?;
+    let Some(claim) = core
+        .sessions()
+        .claim_delivery(candidate.cursor.delivery_id, candidate.state)
+        .await?
+    else {
+        return Ok(());
+    };
+    let result = match &claim.work {
+        DeliveryWork::Dispatch {
+            text, report_ref, ..
+        } => {
+            host.dispatch(
+                claim.target.clone(),
+                claim.delivery_id.clone(),
+                text.clone(),
+                report_ref.clone(),
+                DispatchGuard {
+                    core: core.clone(),
+                    claim: claim.clone(),
+                    workflow_confirmed: false,
+                    deadline,
+                },
+            )
+            .await
+        }
+        DeliveryWork::Reconcile {
+            cursor,
+            latest_only,
+        } => {
+            host.observe(
+                claim.target.clone(),
+                claim.delivery_id.clone(),
+                cursor.clone(),
+                claim.purpose.requires_new_turn(),
+                *latest_only,
+            )
+            .await
+        }
+    };
+    // The outcome is known now: it is recorded beside the service's cut of this attempt, so a
+    // `NotSubmitted` that waits for the store still returns the delivery to the queue.
+    until_recorded(move || {
+        let core = core.clone();
+        let (claim, result) = (claim.clone(), result.clone());
+        async move { core.sessions().finish_delivery(claim, result).await }
+    })
+    .await?;
+    Ok(())
 }

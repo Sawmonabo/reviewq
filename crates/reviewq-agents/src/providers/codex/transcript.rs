@@ -38,6 +38,9 @@ pub(crate) mod questions;
 pub(crate) mod turns;
 mod wait;
 
+#[cfg(test)]
+mod tests;
+
 /// The transcript format of Codex.
 pub(crate) static CODEX: CodexFormat = CodexFormat;
 /// The most bytes a read of turn settings or of a call's opening walks back from the end.
@@ -310,6 +313,3 @@ fn codex_parent<R: Read>(reader: &mut JsonStreamReader<R>) -> Result<Option<Stri
     })?;
     Ok(parent)
 }
-
-#[cfg(test)]
-mod tests;

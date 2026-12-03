@@ -34,6 +34,10 @@ mod saving;
 /// Longest review target a terminal decision names, in bytes.
 const MAX_TARGET_BYTES: usize = 2048;
 
+/// The decisions tables: each review's current decision, the receipt of every save, what each
+/// save marked handled, and the two views of what is not handled yet.
+pub(crate) const SCHEMA: Schema = Schema::new("decisions", &[include_str!("decisions/tables.sql")]);
+
 labelled!(
     /// The save a replay receipt records.
     DecisionOperation {
@@ -42,10 +46,6 @@ labelled!(
         Terminal => "terminal_review_decision",
     }
 );
-
-/// The decisions tables: each review's current decision, the receipt of every save, what each
-/// save marked handled, and the two views of what is not handled yet.
-pub(crate) const SCHEMA: Schema = Schema::new("decisions", &[include_str!("decisions/tables.sql")]);
 
 /// What decisions does for a caller: saves a disposition or a checkpoint and hands out the
 /// checkpoints the review page shows.

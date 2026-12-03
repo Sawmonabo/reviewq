@@ -78,40 +78,6 @@ struct Work<'a> {
     checks: FuturesUnordered<Check<'a>>,
 }
 
-/// Serves one daemon session from its `first` request until the socket fails, every
-/// `Connection` is gone, or it has been idle for `IDLE_TIME` with nothing live. Every request
-/// it took is answered: one still waiting for its reply as `Uncertain`, and one never written
-/// as `BeforeSend`.
-pub(super) async fn run(
-    socket: &mut Socket,
-    first: First,
-    inbox: &mut Inbox,
-    questions: &Mutex<Questions>,
-    live: &Live,
-    session: &Arc<Served>,
-    id: &mut u64,
-) {
-    let mut work = Work {
-        socket,
-        questions,
-        id,
-        pending: HashMap::new(),
-        checks: FuturesUnordered::new(),
-    };
-    let opened = match first {
-        First::Plain(request) => work.write(request, true).await,
-        First::Guarded(guarded) => {
-            let (request, guard) = *guarded;
-            work.take(Guarded::Rpc(request, guard));
-            Ok(())
-        }
-    };
-    if opened.is_ok() {
-        work.serve(inbox, live, session).await;
-    }
-    work.end();
-}
-
 impl<'a> Work<'a> {
     async fn serve(&mut self, inbox: &mut Inbox, live: &Live, session: &Arc<Served>) {
         let mut last_activity = Instant::now();
@@ -323,6 +289,40 @@ impl<'a> Work<'a> {
             let _ = item.reply.send(Err(CallError::Uncertain));
         }
     }
+}
+
+/// Serves one daemon session from its `first` request until the socket fails, every
+/// `Connection` is gone, or it has been idle for `IDLE_TIME` with nothing live. Every request
+/// it took is answered: one still waiting for its reply as `Uncertain`, and one never written
+/// as `BeforeSend`.
+pub(super) async fn run(
+    socket: &mut Socket,
+    first: First,
+    inbox: &mut Inbox,
+    questions: &Mutex<Questions>,
+    live: &Live,
+    session: &Arc<Served>,
+    id: &mut u64,
+) {
+    let mut work = Work {
+        socket,
+        questions,
+        id,
+        pending: HashMap::new(),
+        checks: FuturesUnordered::new(),
+    };
+    let opened = match first {
+        First::Plain(request) => work.write(request, true).await,
+        First::Guarded(guarded) => {
+            let (request, guard) = *guarded;
+            work.take(Guarded::Rpc(request, guard));
+            Ok(())
+        }
+    };
+    if opened.is_ok() {
+        work.serve(inbox, live, session).await;
+    }
+    work.end();
 }
 
 fn outcome(checked: Result<Result<(), Error>, tokio::time::error::Elapsed>) -> Outcome {

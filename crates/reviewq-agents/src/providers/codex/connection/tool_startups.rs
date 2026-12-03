@@ -29,25 +29,6 @@ const LIMIT: usize = 256;
 /// Codex's error for a failed start, cut to this many characters for the journal.
 const ERROR_LIMIT: usize = 300;
 
-/// The last state Codex reported of ReviewQ's server in one conversation.
-#[derive(Clone)]
-enum Seen {
-    Starting,
-    /// `Ok` when the server is ready, or why it is not.
-    Ended(Result<(), String>),
-}
-
-/// What a load learned of ReviewQ's tools in the conversation it loaded.
-pub(in crate::providers::codex) enum Tools {
-    Ready,
-    /// Codex reported the start failed or cancelled, or reported it starting and no end of it
-    /// in time: the conversation keeps no ReviewQ tools.
-    Failed(String),
-    /// Codex reported nothing in time, or the session ended first. Nothing says the tools
-    /// failed, so the conversation is used as it is.
-    Unreported(&'static str),
-}
-
 #[derive(Default)]
 pub(in crate::providers::codex) struct ToolStartups {
     /// The last state of each conversation, with when it came.
@@ -154,4 +135,23 @@ impl ToolStartups {
         }
         Ok(state)
     }
+}
+
+/// The last state Codex reported of ReviewQ's server in one conversation.
+#[derive(Clone)]
+enum Seen {
+    Starting,
+    /// `Ok` when the server is ready, or why it is not.
+    Ended(Result<(), String>),
+}
+
+/// What a load learned of ReviewQ's tools in the conversation it loaded.
+pub(in crate::providers::codex) enum Tools {
+    Ready,
+    /// Codex reported the start failed or cancelled, or reported it starting and no end of it
+    /// in time: the conversation keeps no ReviewQ tools.
+    Failed(String),
+    /// Codex reported nothing in time, or the session ended first. Nothing says the tools
+    /// failed, so the conversation is used as it is.
+    Unreported(&'static str),
 }

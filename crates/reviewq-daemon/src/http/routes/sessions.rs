@@ -87,20 +87,6 @@ async fn save_recovery_preferences(
     ))
 }
 
-async fn recovery(
-    State(entry): State<Arc<ApiState>>,
-    BrowserRead(actor): BrowserRead,
-    Path((run, session)): Path<(String, String)>,
-) -> Result<Json<RecoveryStateResponse>, ApiError> {
-    Ok(Json(
-        entry
-            .core
-            .sessions()
-            .recovery(actor, parse(&run)?, parse(&session)?)
-            .await?,
-    ))
-}
-
 async fn cancel_recovery(
     State(entry): State<Arc<ApiState>>,
     BrowserWrite(actor): BrowserWrite,
@@ -327,6 +313,20 @@ pub(crate) async fn open_terminal(
     Path((run, session)): Path<(String, String)>,
 ) -> Result<Json<TerminalResponse>, ApiError> {
     resolve_terminal(&entry, &headers, run, session, true).await
+}
+
+async fn recovery(
+    State(entry): State<Arc<ApiState>>,
+    BrowserRead(actor): BrowserRead,
+    Path((run, session)): Path<(String, String)>,
+) -> Result<Json<RecoveryStateResponse>, ApiError> {
+    Ok(Json(
+        entry
+            .core
+            .sessions()
+            .recovery(actor, parse(&run)?, parse(&session)?)
+            .await?,
+    ))
 }
 
 async fn resolve_terminal(

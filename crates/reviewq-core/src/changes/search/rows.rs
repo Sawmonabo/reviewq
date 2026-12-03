@@ -7,22 +7,6 @@ use super::super::source::is_continuation;
 const WINDOW_BYTES: usize = 8 * 1024;
 const CONTEXT_BYTES: usize = 96;
 
-pub(in crate::changes) struct Occurrence {
-    pub side: PatchSide,
-    pub line: u32,
-    pub hunk: usize,
-    pub start: usize,
-    pub end: usize,
-    pub snippet: String,
-    pub highlight_start: usize,
-    pub highlight_end: usize,
-}
-
-pub(in crate::changes) struct Matches {
-    pub hits: Vec<Occurrence>,
-    pub next_offset: Option<usize>,
-}
-
 pub(in crate::changes) struct Rows<'a> {
     query: &'a Regex,
     after: usize,
@@ -228,6 +212,22 @@ impl<'a> Rows<'a> {
         self.line = None;
         self.window.clear();
     }
+}
+
+pub(in crate::changes) struct Occurrence {
+    pub side: PatchSide,
+    pub line: u32,
+    pub hunk: usize,
+    pub start: usize,
+    pub end: usize,
+    pub snippet: String,
+    pub highlight_start: usize,
+    pub highlight_end: usize,
+}
+
+pub(in crate::changes) struct Matches {
+    pub hits: Vec<Occurrence>,
+    pub next_offset: Option<usize>,
 }
 
 /// The next line number of one side of a hunk, and how many of its rows remain.

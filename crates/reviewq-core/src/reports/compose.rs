@@ -7,12 +7,6 @@
 //! written. A span runs from its heading to the end of its last line, without the line
 //! ending; a section's span holds its cards.
 
-pub(super) mod layout;
-pub(super) mod links;
-mod output;
-#[cfg(test)]
-mod tests;
-
 use std::fmt::{self, Write};
 
 use output::{
@@ -41,6 +35,12 @@ use layout::{
     THREADS_HEADER, UNKNOWN_REVISION, blocking_word, outcome_label, scope, verdict_line,
 };
 use reviewq_protocol::api::reports::FindingLocation;
+
+pub(super) mod layout;
+pub(super) mod links;
+mod output;
+#[cfg(test)]
+mod tests;
 
 /// Bytes reserved per card or note beyond its record's own text: labels, the card line and
 /// the blank lines between blocks.
@@ -83,81 +83,6 @@ pub struct Span {
     pub bytes: Range<usize>,
     pub scalar_offset: u64,
     pub scalar_length: u64,
-}
-
-/// Composes the version `facts` describes from the snapshot's cover facts, findings (in ID
-/// order) and notes (fixed sections in layout order, then extra notes in the order first
-/// saved). Returns the text with one span per active finding's card and per section, its
-/// SHA-256 and its line statistics. Every field was checked when it was saved, so the only
-/// failure is `Internal` for a count past the largest exact JSON integer.
-pub(super) fn compose(
-    cover: &CoverFacts,
-    facts: &VersionFacts,
-    findings: &[SnapshotFinding],
-    notes: &[NoteRecord],
-) -> Result<Composed, Error> {
-    let report = Report {
-        cover,
-        facts,
-        findings,
-        notes,
-    };
-    let mut out = Output::with_capacity(report.reserve());
-    report
-        .write(&mut out)
-        .expect("composing into a String cannot fail");
-    out.finish()
-}
-
-/// How the finding relates to the parent version, or `None` when the version leaves it out.
-pub(super) fn state(finding: &SnapshotFinding) -> Option<VersionState> {
-    version_state(
-        finding.parent.map(|parent| parent.revision),
-        finding.record.revision,
-        !finding.record.is_active(),
-    )
-}
-
-/// The outcome this version records for `finding`: one recorded since the parent version,
-/// on a finding the version shows or retires. Each has a row under `Our previous threads`
-/// and an entry in the version's changes.
-pub(super) fn recorded_outcome(finding: &SnapshotFinding) -> Option<&FindingOutcome> {
-    let outcome = finding
-        .record
-        .outcome
-        .as_ref()
-        .filter(|_| finding.outcome_is_new)?;
-    state(finding).map(|_| outcome)
-}
-
-/// An outcome's checked revision: its own `checkedSha`, otherwise the version's exact
-/// reviewed SHA, otherwise unknown.
-pub(super) fn checked_revision<'a>(
-    outcome: &'a FindingOutcome,
-    reviewed: &'a RevisionEvidence,
-) -> Option<&'a GitSha> {
-    outcome.checked_sha.as_ref().or(reviewed.exact())
-}
-
-/// The effective blocking value at publish: the user's disposition when it sets one,
-/// otherwise the lead's.
-fn effective_blocking(finding: &SnapshotFinding) -> bool {
-    finding
-        .disposition
-        .as_ref()
-        .and_then(|disposition| disposition.blocking)
-        .unwrap_or(finding.record.fields.blocking)
-}
-
-/// Where `severity` stands from P0 to P3: its place in the counts line and in the findings'
-/// order.
-const fn severity_rank(severity: Severity) -> usize {
-    match severity {
-        Severity::P0 => 0,
-        Severity::P1 => 1,
-        Severity::P2 => 2,
-        Severity::P3 => 3,
-    }
 }
 
 struct Report<'a> {
@@ -621,6 +546,81 @@ impl Report<'_> {
             out.authored(&shift_headings(&note.body))?;
         }
         out.close_fixed_section(section, start)
+    }
+}
+
+/// Composes the version `facts` describes from the snapshot's cover facts, findings (in ID
+/// order) and notes (fixed sections in layout order, then extra notes in the order first
+/// saved). Returns the text with one span per active finding's card and per section, its
+/// SHA-256 and its line statistics. Every field was checked when it was saved, so the only
+/// failure is `Internal` for a count past the largest exact JSON integer.
+pub(super) fn compose(
+    cover: &CoverFacts,
+    facts: &VersionFacts,
+    findings: &[SnapshotFinding],
+    notes: &[NoteRecord],
+) -> Result<Composed, Error> {
+    let report = Report {
+        cover,
+        facts,
+        findings,
+        notes,
+    };
+    let mut out = Output::with_capacity(report.reserve());
+    report
+        .write(&mut out)
+        .expect("composing into a String cannot fail");
+    out.finish()
+}
+
+/// How the finding relates to the parent version, or `None` when the version leaves it out.
+pub(super) fn state(finding: &SnapshotFinding) -> Option<VersionState> {
+    version_state(
+        finding.parent.map(|parent| parent.revision),
+        finding.record.revision,
+        !finding.record.is_active(),
+    )
+}
+
+/// The outcome this version records for `finding`: one recorded since the parent version,
+/// on a finding the version shows or retires. Each has a row under `Our previous threads`
+/// and an entry in the version's changes.
+pub(super) fn recorded_outcome(finding: &SnapshotFinding) -> Option<&FindingOutcome> {
+    let outcome = finding
+        .record
+        .outcome
+        .as_ref()
+        .filter(|_| finding.outcome_is_new)?;
+    state(finding).map(|_| outcome)
+}
+
+/// An outcome's checked revision: its own `checkedSha`, otherwise the version's exact
+/// reviewed SHA, otherwise unknown.
+pub(super) fn checked_revision<'a>(
+    outcome: &'a FindingOutcome,
+    reviewed: &'a RevisionEvidence,
+) -> Option<&'a GitSha> {
+    outcome.checked_sha.as_ref().or(reviewed.exact())
+}
+
+/// The effective blocking value at publish: the user's disposition when it sets one,
+/// otherwise the lead's.
+fn effective_blocking(finding: &SnapshotFinding) -> bool {
+    finding
+        .disposition
+        .as_ref()
+        .and_then(|disposition| disposition.blocking)
+        .unwrap_or(finding.record.fields.blocking)
+}
+
+/// Where `severity` stands from P0 to P3: its place in the counts line and in the findings'
+/// order.
+const fn severity_rank(severity: Severity) -> usize {
+    match severity {
+        Severity::P0 => 0,
+        Severity::P1 => 1,
+        Severity::P2 => 2,
+        Severity::P3 => 3,
     }
 }
 

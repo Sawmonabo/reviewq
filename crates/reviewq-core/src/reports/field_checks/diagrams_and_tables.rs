@@ -9,6 +9,31 @@ use crate::markdown::{diagram_source, is_mermaid, js_space, reads_as_mermaid_fen
 /// The headings of the table of affected operations, as compared (`Table::headings`).
 const OPERATION_HEADINGS: [&str; 3] = ["affected operation", "what changes", "source"];
 
+/// One top-level table: its header cells as compared, and whether it has a body row.
+#[derive(Default)]
+pub(super) struct Table {
+    /// Each header cell's text as the page shows it (`ShownText`), without the white space
+    /// JavaScript's `trim()` removes, and lowercased, as `reportTable` compares it.
+    pub(super) headings: Vec<String>,
+    body: bool,
+}
+
+impl Table {
+    /// Whether the page draws this table as Before and After cards: one header row of exactly
+    /// the headings `Before` and `After`, ignoring case and surrounding space, over at least one
+    /// body row of two cells. Mirrors `reportTable` and `twoColumnBody` in
+    /// `web/src/features/review/report/report-structure.ts`; change both together. A Markdown
+    /// table has one header row and no merged cells, and the page gives every body row as many
+    /// cells as the header, so a body row is all the rest needs.
+    fn is_before_after(&self) -> bool {
+        self.headings == ["before", "after"] && self.body
+    }
+
+    fn is_operations(&self) -> bool {
+        self.headings == OPERATION_HEADINGS
+    }
+}
+
 /// `Ok` when `text` holds a Mermaid diagram the page draws: a fenced code block at any depth,
 /// at the top level or inside a list item or a quote, whose info string `is_mermaid` accepts,
 /// whose content is not blank and which `undrawable` passes. The page puts every Mermaid block in
@@ -60,31 +85,6 @@ pub(super) fn diagram(text: &str) -> Result<(), FieldProblem> {
         (None, None) => (1, ProblemKind::NoDiagram),
     };
     Err(FieldProblem { line, kind })
-}
-
-/// One top-level table: its header cells as compared, and whether it has a body row.
-#[derive(Default)]
-pub(super) struct Table {
-    /// Each header cell's text as the page shows it (`ShownText`), without the white space
-    /// JavaScript's `trim()` removes, and lowercased, as `reportTable` compares it.
-    pub(super) headings: Vec<String>,
-    body: bool,
-}
-
-impl Table {
-    /// Whether the page draws this table as Before and After cards: one header row of exactly
-    /// the headings `Before` and `After`, ignoring case and surrounding space, over at least one
-    /// body row of two cells. Mirrors `reportTable` and `twoColumnBody` in
-    /// `web/src/features/review/report/report-structure.ts`; change both together. A Markdown
-    /// table has one header row and no merged cells, and the page gives every body row as many
-    /// cells as the header, so a body row is all the rest needs.
-    fn is_before_after(&self) -> bool {
-        self.headings == ["before", "after"] && self.body
-    }
-
-    fn is_operations(&self) -> bool {
-        self.headings == OPERATION_HEADINGS
-    }
 }
 
 /// `Ok` when the top-level tables of `text` hold a Before and After table, then a table of the

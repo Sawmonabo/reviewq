@@ -19,10 +19,6 @@ const COPY = randomHex(8);
 // Counters that only rise within a generation: ReviewQ refuses a report whose sequence does not.
 const COUNTERS = ["sequence", "childSequence", "submitted"];
 
-function randomHex(bytes) {
-  return Array.from(crypto.getRandomValues(new Uint8Array(bytes)), byte => byte.toString(16).padStart(2, "0")).join("");
-}
-
 // The session's companion as a reload left it, or a new generation with a new proof. The copy
 // that opens it last takes over the periodic reports and the offers; see `newest`.
 export async function openPresence($, id) {
@@ -188,4 +184,8 @@ export async function claimDelivery($, state, offer) {
   } catch {
     return true;
   }
+}
+
+function randomHex(bytes) {
+  return Array.from(crypto.getRandomValues(new Uint8Array(bytes)), byte => byte.toString(16).padStart(2, "0")).join("");
 }

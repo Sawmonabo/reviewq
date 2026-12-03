@@ -58,24 +58,6 @@ pub mod tools;
 pub(crate) const SCHEMA: Schema =
     Schema::new("transcripts", &[include_str!("transcripts/tables.sql")]);
 
-/// What a transcript read reads from beside the agent's live transcript: the agent's file and
-/// the shared change watchers. Core holds one.
-pub(crate) struct State {
-    files: Arc<FileTranscripts>,
-    watchers: Watchers,
-}
-
-impl State {
-    /// The file reads, each format found in the installed providers when it is read, with large
-    /// records kept in `directory`.
-    pub(crate) fn new(core: WeakCore, directory: Option<PathBuf>) -> Self {
-        Self {
-            files: Arc::new(FileTranscripts::registered(core, directory)),
-            watchers: Watchers::default(),
-        }
-    }
-}
-
 /// What transcripts does for a caller.
 pub struct Transcripts<'a> {
     pub(crate) core: &'a Core,
@@ -160,6 +142,24 @@ impl<'a> Transcripts<'a> {
             .iter()
             .map(|agent| &agent.provider)
             .find(|agent| agent.present() && agent.live_transcript().is_some()))
+    }
+}
+
+/// What a transcript read reads from beside the agent's live transcript: the agent's file and
+/// the shared change watchers. Core holds one.
+pub(crate) struct State {
+    files: Arc<FileTranscripts>,
+    watchers: Watchers,
+}
+
+impl State {
+    /// The file reads, each format found in the installed providers when it is read, with large
+    /// records kept in `directory`.
+    pub(crate) fn new(core: WeakCore, directory: Option<PathBuf>) -> Self {
+        Self {
+            files: Arc::new(FileTranscripts::registered(core, directory)),
+            watchers: Watchers::default(),
+        }
     }
 }
 

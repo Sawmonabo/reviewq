@@ -21,6 +21,9 @@ mod buffer;
 mod limits;
 mod stream;
 
+#[cfg(test)]
+mod tests;
+
 const DEADLINE: Duration = Duration::from_secs(30);
 const MAX_RETRIES: u8 = 2;
 const MAX_ORIGINS: usize = 64;
@@ -47,13 +50,6 @@ pub struct HttpClient {
     loopback: Client,
     permits: Arc<Semaphore>,
     cooldowns: Mutex<HashMap<String, Cooldown>>,
-}
-
-/// When an origin may next be called, and whether the service itself asked for the wait.
-#[derive(Clone, Copy)]
-struct Cooldown {
-    until: Instant,
-    asked: bool,
 }
 
 impl HttpClient {
@@ -301,6 +297,13 @@ impl HttpClient {
     }
 }
 
+/// When an origin may next be called, and whether the service itself asked for the wait.
+#[derive(Clone, Copy)]
+struct Cooldown {
+    until: Instant,
+    asked: bool,
+}
+
 /// A provider's answer, holding one of the shared permits until it is dropped.
 pub struct Response {
     inner: reqwest::Response,
@@ -408,6 +411,3 @@ fn backoff(retry: u8, limited: bool) -> Duration {
         (100 << retry) + u64::from(nanos % 103)
     })
 }
-
-#[cfg(test)]
-mod tests;

@@ -474,6 +474,14 @@ pub(super) fn discovery_changed(db: &Database, next: &WorkspaceScope) -> Result<
     Ok(discovery(&previous) != discovery(next))
 }
 
+pub(super) fn path_text(value: &AbsolutePath) -> Result<String, Error> {
+    value
+        .as_path()
+        .to_str()
+        .map(str::to_owned)
+        .ok_or(Error::Internal)
+}
+
 fn subset(current: &WorkspaceScope, draft: &WorkspaceDraft) -> Option<ReducedWorkspace> {
     let mut reviewers = draft.additional_reviewers.clone();
     let mut existing_reviewers = current.additional_reviewers.clone();
@@ -632,14 +640,6 @@ fn skill_draft(value: dto::Skill) -> Result<Skill, Error> {
         name: value.name,
         path: path(value.path)?,
     })
-}
-
-pub(super) fn path_text(value: &AbsolutePath) -> Result<String, Error> {
-    value
-        .as_path()
-        .to_str()
-        .map(str::to_owned)
-        .ok_or(Error::Internal)
 }
 
 fn context(db: &Database) -> Result<WorkspaceContext, Error> {

@@ -4,6 +4,9 @@ use reviewq_protocol::ids::provider::MergeRequestIid;
 
 use crate::Error;
 
+#[cfg(test)]
+mod tests;
+
 /// Where the next read of a merge request list starts, when the Git host lists it oldest update
 /// first from a time and newest ID first within one moment. Each read asks for the rows from
 /// just before the newest update the last read held, not for the next page number: a merge
@@ -126,6 +129,3 @@ impl UpdateSeek {
         })
     }
 }
-
-#[cfg(test)]
-mod tests;

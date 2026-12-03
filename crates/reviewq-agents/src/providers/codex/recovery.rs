@@ -237,22 +237,6 @@ pub(super) struct Usage {
     rate_limits: Limit,
     rate_limits_by_limit_id: Option<BTreeMap<String, Limit>>,
 }
-#[derive(Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Limit {
-    limit_id: Option<String>,
-    normal_model_slug: Option<String>,
-    spend_control_reached: Option<bool>,
-    primary: Option<Window>,
-    secondary: Option<Window>,
-}
-#[derive(Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Window {
-    used_percent: i32,
-    resets_at: Option<i64>,
-    window_duration_mins: Option<i64>,
-}
 
 impl Usage {
     pub(super) fn account_hash(&self) -> Option<ReportHash> {
@@ -352,6 +336,23 @@ impl Usage {
             boundaries.as_slice(),
         ]))
     }
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Limit {
+    limit_id: Option<String>,
+    normal_model_slug: Option<String>,
+    spend_control_reached: Option<bool>,
+    primary: Option<Window>,
+    secondary: Option<Window>,
+}
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Window {
+    used_percent: i32,
+    resets_at: Option<i64>,
+    window_duration_mins: Option<i64>,
 }
 
 pub(super) fn classify(error: &CodexErrorInfo) -> Option<RecoveryKind> {

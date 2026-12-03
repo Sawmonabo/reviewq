@@ -32,42 +32,6 @@ pub(super) struct Disk {
     ready: Mutex<Vec<Saved>>,
 }
 
-struct Saved {
-    key: Key,
-    bytes: usize,
-    published: SystemTime,
-}
-
-struct Key {
-    source: ReportHash,
-    font: ReportHash,
-    svg: ReportHash,
-}
-
-impl Key {
-    fn filename(&self) -> String {
-        format!(
-            "{PREFIX}{DRAWING_RECIPE}_{}_{}_{}.svg",
-            self.source, self.font, self.svg
-        )
-    }
-
-    fn parse(filename: &str) -> Option<Self> {
-        let parts = filename
-            .strip_prefix(PREFIX)?
-            .strip_prefix(DRAWING_RECIPE)?
-            .strip_prefix('_')?
-            .strip_suffix(".svg")?;
-        let (source, suffix) = parts.split_once('_')?;
-        let (font, svg) = suffix.split_once('_')?;
-        Some(Self {
-            source: source.parse().ok()?,
-            font: font.parse().ok()?,
-            svg: svg.parse().ok()?,
-        })
-    }
-}
-
 impl Disk {
     pub(super) fn open(data_dir: &Path, create: bool) -> Option<Self> {
         let path = data_dir.join(DIRECTORY);
@@ -191,12 +155,60 @@ impl Disk {
     }
 }
 
+struct Saved {
+    key: Key,
+    bytes: usize,
+    published: SystemTime,
+}
+
 impl Saved {
     fn expired(&self) -> bool {
         self.published
             .elapsed()
             .map_or(true, |elapsed| elapsed >= RETAIN)
     }
+}
+
+struct Key {
+    source: ReportHash,
+    font: ReportHash,
+    svg: ReportHash,
+}
+
+impl Key {
+    fn filename(&self) -> String {
+        format!(
+            "{PREFIX}{DRAWING_RECIPE}_{}_{}_{}.svg",
+            self.source, self.font, self.svg
+        )
+    }
+
+    fn parse(filename: &str) -> Option<Self> {
+        let parts = filename
+            .strip_prefix(PREFIX)?
+            .strip_prefix(DRAWING_RECIPE)?
+            .strip_prefix('_')?
+            .strip_suffix(".svg")?;
+        let (source, suffix) = parts.split_once('_')?;
+        let (font, svg) = suffix.split_once('_')?;
+        Some(Self {
+            source: source.parse().ok()?,
+            font: font.parse().ok()?,
+            svg: svg.parse().ok()?,
+        })
+    }
+}
+
+pub(super) fn private_directory(path: PathBuf, create: bool) -> Option<PathBuf> {
+    if create {
+        match DirBuilder::new().mode(0o700).create(&path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
+            Err(_) => return None,
+        }
+    }
+    let info = fs::symlink_metadata(&path).ok()?;
+    (info.is_dir() && private(&info)).then_some(path)
 }
 
 fn trim(root: &Path, ready: &mut Vec<Saved>, reserve: usize, bytes: usize) -> Result<(), Error> {
@@ -242,18 +254,6 @@ fn read(path: &Path) -> Option<(String, SystemTime)> {
     let (bytes, metadata) = read_regular(path, &STORED).ok()?;
     let svg = String::from_utf8(bytes).ok()?;
     Some((svg, metadata.modified().ok()?))
-}
-
-pub(super) fn private_directory(path: PathBuf, create: bool) -> Option<PathBuf> {
-    if create {
-        match DirBuilder::new().mode(0o700).create(&path) {
-            Ok(()) => {}
-            Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
-            Err(_) => return None,
-        }
-    }
-    let info = fs::symlink_metadata(&path).ok()?;
-    (info.is_dir() && private(&info)).then_some(path)
 }
 
 fn private(info: &Metadata) -> bool {

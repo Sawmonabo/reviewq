@@ -395,65 +395,6 @@ pub fn lost_observation(error: Error) -> Error {
     }
 }
 
-async fn recover_visible_discussion(
-    source: &SelectedSource,
-    scope: &Scope,
-    id: String,
-) -> Result<Option<Discussion>, Error> {
-    let result = source
-        .state()?
-        .read_discussion_target(
-            source.value.identity.clone(),
-            scope.provider()?,
-            NoteAddress::Published(id),
-        )
-        .await;
-    match result {
-        Ok(DiscussionTarget::Published(thread)) => Ok(Some(thread)),
-        Err(Error::NotFound | Error::PayloadTooLarge) => Ok(None),
-        Err(error) => Err(error),
-        Ok(DiscussionTarget::Draft(_)) => Err(Error::Internal),
-    }
-}
-
-async fn read_discussion_page(
-    source: &SelectedSource,
-    scope: &Scope,
-    page: u32,
-    limit: u16,
-    adaptive: bool,
-) -> Result<(DiscussionPage, u16), Error> {
-    let state = source.state()?;
-    let identity = &source.value.identity;
-    let request = |page, limit| -> Result<DiscussionPageRequest, Error> {
-        Ok(DiscussionPageRequest {
-            scope: scope.provider()?,
-            page,
-            limit,
-            allow_partial: false,
-        })
-    };
-    match state
-        .discussion_page(identity.clone(), request(page, limit)?)
-        .await
-    {
-        Err(Error::PayloadTooLarge) if adaptive && limit == DISCUSSION_LIMIT => {
-            // Both limits divide the same upstream offset, including after a cursor.
-            let factor = u32::from(DISCUSSION_LIMIT / DISCUSSION_SMALL_LIMIT);
-            let page = page
-                .checked_sub(1)
-                .and_then(|offset| offset.checked_mul(factor))
-                .and_then(|offset| offset.checked_add(1))
-                .ok_or(Error::InvalidRequest)?;
-            let response = state
-                .discussion_page(identity.clone(), request(page, DISCUSSION_SMALL_LIMIT)?)
-                .await?;
-            Ok((response, DISCUSSION_SMALL_LIMIT))
-        }
-        result => Ok((result?, limit)),
-    }
-}
-
 pub(super) async fn check_discussions(
     core: &Core,
     actor: &Actor,
@@ -588,6 +529,65 @@ pub(super) fn project_anchor(
                 end: project_line(&range.end),
             }),
     })
+}
+
+async fn recover_visible_discussion(
+    source: &SelectedSource,
+    scope: &Scope,
+    id: String,
+) -> Result<Option<Discussion>, Error> {
+    let result = source
+        .state()?
+        .read_discussion_target(
+            source.value.identity.clone(),
+            scope.provider()?,
+            NoteAddress::Published(id),
+        )
+        .await;
+    match result {
+        Ok(DiscussionTarget::Published(thread)) => Ok(Some(thread)),
+        Err(Error::NotFound | Error::PayloadTooLarge) => Ok(None),
+        Err(error) => Err(error),
+        Ok(DiscussionTarget::Draft(_)) => Err(Error::Internal),
+    }
+}
+
+async fn read_discussion_page(
+    source: &SelectedSource,
+    scope: &Scope,
+    page: u32,
+    limit: u16,
+    adaptive: bool,
+) -> Result<(DiscussionPage, u16), Error> {
+    let state = source.state()?;
+    let identity = &source.value.identity;
+    let request = |page, limit| -> Result<DiscussionPageRequest, Error> {
+        Ok(DiscussionPageRequest {
+            scope: scope.provider()?,
+            page,
+            limit,
+            allow_partial: false,
+        })
+    };
+    match state
+        .discussion_page(identity.clone(), request(page, limit)?)
+        .await
+    {
+        Err(Error::PayloadTooLarge) if adaptive && limit == DISCUSSION_LIMIT => {
+            // Both limits divide the same upstream offset, including after a cursor.
+            let factor = u32::from(DISCUSSION_LIMIT / DISCUSSION_SMALL_LIMIT);
+            let page = page
+                .checked_sub(1)
+                .and_then(|offset| offset.checked_mul(factor))
+                .and_then(|offset| offset.checked_add(1))
+                .ok_or(Error::InvalidRequest)?;
+            let response = state
+                .discussion_page(identity.clone(), request(page, DISCUSSION_SMALL_LIMIT)?)
+                .await?;
+            Ok((response, DISCUSSION_SMALL_LIMIT))
+        }
+        result => Ok((result?, limit)),
+    }
 }
 
 fn project_line(line: &DiscussionLine) -> dto::PatchDiscussionLine {

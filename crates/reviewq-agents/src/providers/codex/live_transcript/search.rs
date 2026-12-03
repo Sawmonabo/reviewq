@@ -115,16 +115,6 @@ impl Codex {
     }
 }
 
-fn at_page(page: Position) -> LiveSearchPoint {
-    LiveSearchPoint {
-        page,
-        entry: None,
-        part: 0,
-        window: None,
-        byte: 0,
-    }
-}
-
 struct Body<'a> {
     part: Option<u16>,
     text: &'a str,
@@ -135,6 +125,158 @@ struct Body<'a> {
 impl Body<'_> {
     fn key(&self) -> u16 {
         self.part.map_or(0, |part| part + 1)
+    }
+}
+
+struct RpcMatches<'a> {
+    point: LiveSearchPoint,
+    reference: LiveContentRef,
+    literal: &'a Literal,
+    available: usize,
+    reverse: bool,
+    markdown: bool,
+    document: Option<DocumentMatch>,
+    ranged: bool,
+    output_bytes: u64,
+    tool: Option<&'a InputId>,
+    hits: VecDeque<SearchHit<LiveContentRef, LiveSearchPoint>>,
+}
+
+impl RpcMatches<'_> {
+    fn collect(&mut self, text: &str) -> bool {
+        if self.document.is_some() {
+            let (matches, partial) = occurrences(
+                text,
+                self.literal,
+                self.point.byte,
+                self.reverse,
+                self.available,
+            );
+            for span in matches {
+                let found = &text[span.start.byte..span.end.byte];
+                self.hits
+                    .push_back(self.witness(text, found, span, span.start.byte as u64, 0));
+            }
+            return partial;
+        }
+        let mut partial = false;
+        let mut byte = 0;
+        let mut utf16 = 0;
+        while byte < text.len() {
+            let mut end = if self.markdown {
+                text.len()
+            } else {
+                text.floor_char_boundary((byte + BODY_BLOCK).min(text.len()))
+            };
+            let mut folded = FoldedText::new(&text[byte..end]);
+            let done = end == text.len();
+            let mut cut = if done {
+                reviewq_core::search::TextPoint {
+                    byte: end - byte,
+                    utf16: text[byte..end].encode_utf16().count(),
+                }
+            } else {
+                folded.settled_prefix(self.literal.folded().len())
+            };
+            if cut.byte == 0 {
+                end = text.floor_char_boundary((byte + 65_536).min(text.len()));
+                folded = FoldedText::new(&text[byte..end]);
+                cut = folded.settled_prefix(self.literal.folded().len());
+                if cut.byte == 0 {
+                    utf16 += text[byte..end].encode_utf16().count();
+                    byte = end;
+                    partial = true;
+                    continue;
+                }
+            }
+            let window = &text[byte..end];
+            for span in folded
+                .occurrences(self.literal)
+                .take_while(|span| span.start.byte < cut.byte)
+            {
+                let anchor = (byte + span.start.byte) as u64;
+                if if self.reverse {
+                    anchor >= self.point.byte
+                } else {
+                    anchor < self.point.byte
+                } {
+                    continue;
+                }
+                let witness = &window[span.start.byte..span.end.byte];
+                if witness.len() > 1024 {
+                    partial = true;
+                    continue;
+                }
+                if self.reverse && self.hits.len() == self.available {
+                    self.hits.pop_front();
+                }
+                self.hits
+                    .push_back(self.witness(window, witness, span, anchor, utf16 as u64));
+                if !self.reverse && self.hits.len() == self.available {
+                    return partial;
+                }
+            }
+            byte += cut.byte;
+            utf16 += cut.utf16;
+            if self.reverse && (byte as u64) >= self.point.byte {
+                break;
+            }
+        }
+        partial
+    }
+
+    fn witness(
+        &self,
+        window: &str,
+        found: &str,
+        span: TextMatch,
+        anchor: u64,
+        utf16: u64,
+    ) -> SearchHit<LiveContentRef, LiveSearchPoint> {
+        let mut point = self.point.clone();
+        point.byte = anchor;
+        let before = &window[..span.start.byte];
+        let from = before.char_indices().rev().nth(31).map_or(0, |(at, _)| at);
+        SearchHit {
+            reference: self.reference.clone(),
+            point,
+            tool_call: self.tool.cloned(),
+            before: before[from..].to_owned(),
+            matched: found.to_owned(),
+            after: window[span.end.byte..].chars().take(32).collect(),
+            output_offset: if self.ranged { anchor } else { 0 },
+            output_bytes: self.output_bytes,
+            start_utf16: if self.ranged {
+                0
+            } else {
+                utf16 + span.start.utf16 as u64
+            },
+            end_utf16: if self.ranged {
+                (span.end.utf16 - span.start.utf16) as u64
+            } else {
+                utf16 + span.end.utf16 as u64
+            },
+            markdown: self.markdown,
+            document: self.document.clone(),
+            ordinal: if self.markdown {
+                before
+                    .char_indices()
+                    .filter(|(i, _)| window[*i..].starts_with(found))
+                    .count() as u64
+            } else {
+                0
+            },
+        }
+    }
+}
+
+fn at_page(page: Position) -> LiveSearchPoint {
+    LiveSearchPoint {
+        page,
+        entry: None,
+        part: 0,
+        window: None,
+        byte: 0,
     }
 }
 
@@ -348,146 +490,4 @@ fn visible_digest(entry: &VisibleItem) -> ReportHash {
         hash.update(text.as_bytes());
     }
     ReportHash::from_sha256(hash.finalize().into())
-}
-
-struct RpcMatches<'a> {
-    point: LiveSearchPoint,
-    reference: LiveContentRef,
-    literal: &'a Literal,
-    available: usize,
-    reverse: bool,
-    markdown: bool,
-    document: Option<DocumentMatch>,
-    ranged: bool,
-    output_bytes: u64,
-    tool: Option<&'a InputId>,
-    hits: VecDeque<SearchHit<LiveContentRef, LiveSearchPoint>>,
-}
-
-impl RpcMatches<'_> {
-    fn collect(&mut self, text: &str) -> bool {
-        if self.document.is_some() {
-            let (matches, partial) = occurrences(
-                text,
-                self.literal,
-                self.point.byte,
-                self.reverse,
-                self.available,
-            );
-            for span in matches {
-                let found = &text[span.start.byte..span.end.byte];
-                self.hits
-                    .push_back(self.witness(text, found, span, span.start.byte as u64, 0));
-            }
-            return partial;
-        }
-        let mut partial = false;
-        let mut byte = 0;
-        let mut utf16 = 0;
-        while byte < text.len() {
-            let mut end = if self.markdown {
-                text.len()
-            } else {
-                text.floor_char_boundary((byte + BODY_BLOCK).min(text.len()))
-            };
-            let mut folded = FoldedText::new(&text[byte..end]);
-            let done = end == text.len();
-            let mut cut = if done {
-                reviewq_core::search::TextPoint {
-                    byte: end - byte,
-                    utf16: text[byte..end].encode_utf16().count(),
-                }
-            } else {
-                folded.settled_prefix(self.literal.folded().len())
-            };
-            if cut.byte == 0 {
-                end = text.floor_char_boundary((byte + 65_536).min(text.len()));
-                folded = FoldedText::new(&text[byte..end]);
-                cut = folded.settled_prefix(self.literal.folded().len());
-                if cut.byte == 0 {
-                    utf16 += text[byte..end].encode_utf16().count();
-                    byte = end;
-                    partial = true;
-                    continue;
-                }
-            }
-            let window = &text[byte..end];
-            for span in folded
-                .occurrences(self.literal)
-                .take_while(|span| span.start.byte < cut.byte)
-            {
-                let anchor = (byte + span.start.byte) as u64;
-                if if self.reverse {
-                    anchor >= self.point.byte
-                } else {
-                    anchor < self.point.byte
-                } {
-                    continue;
-                }
-                let witness = &window[span.start.byte..span.end.byte];
-                if witness.len() > 1024 {
-                    partial = true;
-                    continue;
-                }
-                if self.reverse && self.hits.len() == self.available {
-                    self.hits.pop_front();
-                }
-                self.hits
-                    .push_back(self.witness(window, witness, span, anchor, utf16 as u64));
-                if !self.reverse && self.hits.len() == self.available {
-                    return partial;
-                }
-            }
-            byte += cut.byte;
-            utf16 += cut.utf16;
-            if self.reverse && (byte as u64) >= self.point.byte {
-                break;
-            }
-        }
-        partial
-    }
-
-    fn witness(
-        &self,
-        window: &str,
-        found: &str,
-        span: TextMatch,
-        anchor: u64,
-        utf16: u64,
-    ) -> SearchHit<LiveContentRef, LiveSearchPoint> {
-        let mut point = self.point.clone();
-        point.byte = anchor;
-        let before = &window[..span.start.byte];
-        let from = before.char_indices().rev().nth(31).map_or(0, |(at, _)| at);
-        SearchHit {
-            reference: self.reference.clone(),
-            point,
-            tool_call: self.tool.cloned(),
-            before: before[from..].to_owned(),
-            matched: found.to_owned(),
-            after: window[span.end.byte..].chars().take(32).collect(),
-            output_offset: if self.ranged { anchor } else { 0 },
-            output_bytes: self.output_bytes,
-            start_utf16: if self.ranged {
-                0
-            } else {
-                utf16 + span.start.utf16 as u64
-            },
-            end_utf16: if self.ranged {
-                (span.end.utf16 - span.start.utf16) as u64
-            } else {
-                utf16 + span.end.utf16 as u64
-            },
-            markdown: self.markdown,
-            document: self.document.clone(),
-            ordinal: if self.markdown {
-                before
-                    .char_indices()
-                    .filter(|(i, _)| window[*i..].starts_with(found))
-                    .count() as u64
-            } else {
-                0
-            },
-        }
-    }
 }

@@ -196,6 +196,41 @@ pub(crate) fn command_line() -> Result<clap::Command, Failure> {
     Ok(command)
 }
 
+/// The agent's command `matches` chose, with its arguments' values; `None` for the program's
+/// own.
+pub(crate) fn agent_command(matches: &ArgMatches) -> Option<(&'static AgentCommand, CommandArgs)> {
+    let (name, chosen) = matches.subcommand()?;
+    let (hidden, (name, chosen)) = match name {
+        "internal" => (true, chosen.subcommand()?),
+        _ => (false, (name, chosen)),
+    };
+    let command = AGENT_PROVIDERS
+        .iter()
+        .flat_map(|agent| {
+            if hidden {
+                agent.hidden_commands
+            } else {
+                agent.commands
+            }
+        })
+        .find(|command| command.name == name)?;
+    let args = command
+        .args
+        .iter()
+        .filter_map(|arg| match arg.kind {
+            ArgKind::Flag => chosen.get_flag(arg.name).then(|| (arg.name, "true".into())),
+            ArgKind::Path => chosen
+                .get_raw(arg.name)
+                .and_then(|mut values| values.next())
+                .map(|value| (arg.name, value.to_os_string())),
+            ArgKind::Positional | ArgKind::Value => chosen
+                .get_one::<String>(arg.name)
+                .map(|text| (arg.name, text.into())),
+        })
+        .collect();
+    Some((command, args))
+}
+
 /// An agent's command as clap lists and reads it.
 fn subcommand(command: &AgentCommand) -> clap::Command {
     let built = clap::Command::new(command.name).args(command.args.iter().map(argument));
@@ -230,41 +265,6 @@ fn argument(declared: &CommandArg) -> Arg {
         (_, []) => arg.value_parser(value_parser!(String)),
         (_, choices) => arg.value_parser(PossibleValuesParser::new(choices.iter().copied())),
     }
-}
-
-/// The agent's command `matches` chose, with its arguments' values; `None` for the program's
-/// own.
-pub(crate) fn agent_command(matches: &ArgMatches) -> Option<(&'static AgentCommand, CommandArgs)> {
-    let (name, chosen) = matches.subcommand()?;
-    let (hidden, (name, chosen)) = match name {
-        "internal" => (true, chosen.subcommand()?),
-        _ => (false, (name, chosen)),
-    };
-    let command = AGENT_PROVIDERS
-        .iter()
-        .flat_map(|agent| {
-            if hidden {
-                agent.hidden_commands
-            } else {
-                agent.commands
-            }
-        })
-        .find(|command| command.name == name)?;
-    let args = command
-        .args
-        .iter()
-        .filter_map(|arg| match arg.kind {
-            ArgKind::Flag => chosen.get_flag(arg.name).then(|| (arg.name, "true".into())),
-            ArgKind::Path => chosen
-                .get_raw(arg.name)
-                .and_then(|mut values| values.next())
-                .map(|value| (arg.name, value.to_os_string())),
-            ArgKind::Positional | ArgKind::Value => chosen
-                .get_one::<String>(arg.name)
-                .map(|text| (arg.name, text.into())),
-        })
-        .collect();
-    Some((command, args))
 }
 
 #[cfg(test)]

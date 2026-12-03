@@ -7,59 +7,10 @@ use crate::Error;
 
 const BLOCK_BYTES: usize = 32 * 1024;
 
-pub fn small(file: &File, field: Range<u64>, bytes: u64) -> Result<String, Error> {
-    let length = field.end - field.start;
-    if length > bytes.saturating_mul(6).saturating_add(2) || bytes > 65_536 {
-        return Err(Error::CursorExpired);
-    }
-    let mut raw = vec![0; length as usize];
-    file.read_exact_at(&mut raw, field.start)
-        .map_err(|_| Error::Unavailable)?;
-    let decoded = serde_json::from_slice::<String>(&raw).map_err(|_| Error::CursorExpired)?;
-    if decoded.len() as u64 != bytes {
-        return Err(Error::CursorExpired);
-    }
-    Ok(decoded)
-}
-
-pub fn visit(
-    file: &File,
-    field: Range<u64>,
-    mut consume: impl FnMut(&str) -> Result<(), Error>,
-) -> Result<(), Error> {
-    check_quotes(file, &field)?;
-    let mut start = field.start + 1;
-    let end = field.end - 1;
-    let mut scratch = Vec::new();
-    while start < end {
-        let (next, text) = decode(file, start, end, &mut scratch)?;
-        consume(&text)?;
-        start = next;
-    }
-    Ok(())
-}
-
-fn check_quotes(file: &File, field: &Range<u64>) -> Result<(), Error> {
-    let mut quote = [0];
-    for at in [field.start, field.end - 1] {
-        file.read_exact_at(&mut quote, at)
-            .map_err(|_| Error::Unavailable)?;
-        if quote[0] != b'"' {
-            return Err(Error::CursorExpired);
-        }
-    }
-    Ok(())
-}
-
 pub struct JsonString {
     pub key: u16,
     end: u64,
     points: Vec<Point>,
-}
-
-struct Point {
-    source: u64,
-    decoded: u64,
 }
 
 impl JsonString {
@@ -126,6 +77,55 @@ impl JsonString {
         }
         Ok(())
     }
+}
+
+struct Point {
+    source: u64,
+    decoded: u64,
+}
+
+pub fn small(file: &File, field: Range<u64>, bytes: u64) -> Result<String, Error> {
+    let length = field.end - field.start;
+    if length > bytes.saturating_mul(6).saturating_add(2) || bytes > 65_536 {
+        return Err(Error::CursorExpired);
+    }
+    let mut raw = vec![0; length as usize];
+    file.read_exact_at(&mut raw, field.start)
+        .map_err(|_| Error::Unavailable)?;
+    let decoded = serde_json::from_slice::<String>(&raw).map_err(|_| Error::CursorExpired)?;
+    if decoded.len() as u64 != bytes {
+        return Err(Error::CursorExpired);
+    }
+    Ok(decoded)
+}
+
+pub fn visit(
+    file: &File,
+    field: Range<u64>,
+    mut consume: impl FnMut(&str) -> Result<(), Error>,
+) -> Result<(), Error> {
+    check_quotes(file, &field)?;
+    let mut start = field.start + 1;
+    let end = field.end - 1;
+    let mut scratch = Vec::new();
+    while start < end {
+        let (next, text) = decode(file, start, end, &mut scratch)?;
+        consume(&text)?;
+        start = next;
+    }
+    Ok(())
+}
+
+fn check_quotes(file: &File, field: &Range<u64>) -> Result<(), Error> {
+    let mut quote = [0];
+    for at in [field.start, field.end - 1] {
+        file.read_exact_at(&mut quote, at)
+            .map_err(|_| Error::Unavailable)?;
+        if quote[0] != b'"' {
+            return Err(Error::CursorExpired);
+        }
+    }
+    Ok(())
 }
 
 /// Decode a bounded segment of an already verified JSON string with the JSON library.

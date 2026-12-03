@@ -8,49 +8,6 @@ export function reviewqOrigin(origin) {
   return origin?.kind === "plugin" && origin.name === PLUGIN && origin.asUser === true;
 }
 
-function deliveryKey(state) {
-  return `delivery.${state.id}`;
-}
-
-async function remember($, state, attempt) {
-  if (attempt.outcome?.kind === "started") {
-    await $.store.set(deliveryKey(state), { offer: attempt.offer, outcome: attempt.outcome });
-  }
-}
-
-function canSend(state) {
-  return state.linked && !state.draft && phaseOf(state) === "idle";
-}
-
-async function postOutcome($, state, attempt) {
-  const { offer, outcome } = attempt;
-  if (!outcome || outcome === attempt.posted || await $.session.id() !== state.id) return;
-  let accepted = outcome;
-  let result = await invoke($, "hook", state, { offer, outcome });
-  if (result.error && attempt.authorizationUnknown && !attempt.started
-      && outcome.kind === "deferred" && await $.session.id() === state.id
-      && state.delivery === attempt) {
-    // A lost authorization reply can leave a sealed fence. This Mod has never
-    // called prompt.submit for the offer, so it can safely settle either state.
-    accepted = { kind: "dropped" };
-    result = await invoke($, "hook", state, { offer, outcome: accepted });
-  }
-  if (!result.error && state.delivery === attempt) {
-    attempt.posted = accepted;
-    if (accepted.kind !== "uncertain") {
-      state.delivery = undefined;
-      if (accepted.kind === "started") await $.store.delete(deliveryKey(state));
-    }
-  }
-}
-
-// Leaves the offer for a later heartbeat. Why goes to Claude Code's debug log alone.
-async function defer($, state, attempt, why) {
-  $.ui.log(`reviewq: delivery deferred: ${why}`, { to: "debug" });
-  attempt.outcome = { kind: "deferred" };
-  await postOutcome($, state, attempt);
-}
-
 export async function deliver($, state, offer) {
   if (!state.readRecovery) {
     const saved = await $.store.get(deliveryKey(state));
@@ -162,4 +119,47 @@ export function finishTurn(state, turnId) {
   if (attempt?.started && attempt.turns.has(turnId) && !attempt.observed) {
     attempt.outcome = { kind: "uncertain" };
   }
+}
+
+function deliveryKey(state) {
+  return `delivery.${state.id}`;
+}
+
+async function remember($, state, attempt) {
+  if (attempt.outcome?.kind === "started") {
+    await $.store.set(deliveryKey(state), { offer: attempt.offer, outcome: attempt.outcome });
+  }
+}
+
+function canSend(state) {
+  return state.linked && !state.draft && phaseOf(state) === "idle";
+}
+
+async function postOutcome($, state, attempt) {
+  const { offer, outcome } = attempt;
+  if (!outcome || outcome === attempt.posted || await $.session.id() !== state.id) return;
+  let accepted = outcome;
+  let result = await invoke($, "hook", state, { offer, outcome });
+  if (result.error && attempt.authorizationUnknown && !attempt.started
+      && outcome.kind === "deferred" && await $.session.id() === state.id
+      && state.delivery === attempt) {
+    // A lost authorization reply can leave a sealed fence. This Mod has never
+    // called prompt.submit for the offer, so it can safely settle either state.
+    accepted = { kind: "dropped" };
+    result = await invoke($, "hook", state, { offer, outcome: accepted });
+  }
+  if (!result.error && state.delivery === attempt) {
+    attempt.posted = accepted;
+    if (accepted.kind !== "uncertain") {
+      state.delivery = undefined;
+      if (accepted.kind === "started") await $.store.delete(deliveryKey(state));
+    }
+  }
+}
+
+// Leaves the offer for a later heartbeat. Why goes to Claude Code's debug log alone.
+async function defer($, state, attempt, why) {
+  $.ui.log(`reviewq: delivery deferred: ${why}`, { to: "debug" });
+  attempt.outcome = { kind: "deferred" };
+  await postOutcome($, state, attempt);
 }

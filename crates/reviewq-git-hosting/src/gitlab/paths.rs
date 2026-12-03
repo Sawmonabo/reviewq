@@ -34,6 +34,13 @@ query ReviewQDiffPaths($project: ID!, $iid: String!, $count: Int!, $after: Strin
 "#;
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Paths {
+    old_path: String,
+    new_path: String,
+}
+
+#[derive(Deserialize)]
 struct Reply {
     data: Option<Data>,
     #[serde(default)]
@@ -67,13 +74,6 @@ struct Connection {
     nodes: Vec<Paths>,
     page_info: PageInfo,
     overflow: bool,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Paths {
-    old_path: String,
-    new_path: String,
 }
 
 #[derive(Deserialize)]

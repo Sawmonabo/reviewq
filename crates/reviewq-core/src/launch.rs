@@ -47,28 +47,6 @@ mod tests;
 /// recorded, kept read-only.
 pub(crate) const SCHEMA: Schema = Schema::new("launch", &[include_str!("launch/tables.sql")]);
 
-/// What launching holds between calls: the line of launches and the first "never started"
-/// read of each uncertain launch. Core holds one; each launch asks the agent registry for its
-/// agent and the settings for its connections.
-pub(crate) struct State {
-    /// The launches waiting for, or holding, a slot.
-    queue: queue::LaunchQueue,
-    /// The first "never started" read of each uncertain launch, for the two-read rule.
-    never_started: check::NeverStartedReads,
-}
-
-impl State {
-    /// A line whose slots allow no launch when `launches_allowed` is false refuses one at
-    /// once instead of holding it for a slot that never frees. `stopping` turns true when the
-    /// service begins to stop, before its store closes.
-    pub(crate) fn new(launches_allowed: bool, stopping: watch::Receiver<bool>) -> Self {
-        Self {
-            queue: queue::LaunchQueue::new(launches_allowed, stopping),
-            never_started: check::NeverStartedReads::default(),
-        }
-    }
-}
-
 /// What launching does for a caller.
 pub struct Launch<'a> {
     core: &'a Core,
@@ -352,6 +330,28 @@ impl Launch<'_> {
     /// is operational.
     pub async fn resume_saved(&self) {
         queue::pending::resume_saved(self.core).await;
+    }
+}
+
+/// What launching holds between calls: the line of launches and the first "never started"
+/// read of each uncertain launch. Core holds one; each launch asks the agent registry for its
+/// agent and the settings for its connections.
+pub(crate) struct State {
+    /// The launches waiting for, or holding, a slot.
+    queue: queue::LaunchQueue,
+    /// The first "never started" read of each uncertain launch, for the two-read rule.
+    never_started: check::NeverStartedReads,
+}
+
+impl State {
+    /// A line whose slots allow no launch when `launches_allowed` is false refuses one at
+    /// once instead of holding it for a slot that never frees. `stopping` turns true when the
+    /// service begins to stop, before its store closes.
+    pub(crate) fn new(launches_allowed: bool, stopping: watch::Receiver<bool>) -> Self {
+        Self {
+            queue: queue::LaunchQueue::new(launches_allowed, stopping),
+            never_started: check::NeverStartedReads::default(),
+        }
     }
 }
 

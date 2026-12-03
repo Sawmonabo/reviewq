@@ -122,24 +122,6 @@ pub(crate) async fn stopped_page(State(entry): State<Arc<ApiState>>) -> Response
     ([(header::CONTENT_TYPE, "text/html; charset=utf-8")], page).into_response()
 }
 
-/// The service's own controls, or `Unavailable` when this listener has none.
-fn port(entry: &ApiState) -> Result<&System, Error> {
-    entry.system.as_deref().ok_or(Error::Unavailable)
-}
-
-/// The value of a change the port made, or its refusal as the page's `409`.
-async fn decided<T>(
-    change: BoxFuture<'_, Result<Result<T, SystemRefusal>, Error>>,
-) -> Result<T, ApiError> {
-    change
-        .await?
-        .map_err(|refusal| ApiError::Refused(refusal.to_string()))
-}
-
-fn read<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, Error> {
-    serde_json::from_slice(bytes).map_err(|_| Error::InvalidRequest)
-}
-
 /// `GET /api/v1/providers`: the lists, for the development server. No sign-in: the lists are
 /// in every served page, and the development server reads them from its own process.
 pub(crate) async fn lists(
@@ -161,6 +143,24 @@ pub(crate) fn web_folder(web: &Path, core: &Core) -> MethodRouter {
     let missing = get(document).with_state(page.clone());
     any_service(ServeDir::new(web).not_found_service(missing))
         .layer(middleware::from_fn_with_state(page, document_first))
+}
+
+/// The service's own controls, or `Unavailable` when this listener has none.
+fn port(entry: &ApiState) -> Result<&System, Error> {
+    entry.system.as_deref().ok_or(Error::Unavailable)
+}
+
+/// The value of a change the port made, or its refusal as the page's `409`.
+async fn decided<T>(
+    change: BoxFuture<'_, Result<Result<T, SystemRefusal>, Error>>,
+) -> Result<T, ApiError> {
+    change
+        .await?
+        .map_err(|refusal| ApiError::Refused(refusal.to_string()))
+}
+
+fn read<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, Error> {
+    serde_json::from_slice(bytes).map_err(|_| Error::InvalidRequest)
 }
 
 /// Answers a read of the document itself, so the file service never sends `index.html` as the
