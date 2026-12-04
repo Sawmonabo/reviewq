@@ -166,7 +166,8 @@ pub struct NextRead {
     pub part: Option<String>,
     pub items: Option<String>,
     /// How many items a page of `part` asks for, when a reply too large for the connection
-    /// made it fewer; `Some(0)` once a single item was: `part` is not read past `items`.
+    /// made it fewer; `Some(0)` once a single item was, and the agent's own marks in `part` say
+    /// how the rest of it is read.
     pub page: Option<u16>,
     /// The search reached the start of what it searches.
     pub complete: bool,

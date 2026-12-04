@@ -2,7 +2,8 @@
 //! delivery ID. For a message, one read takes a bounded piece of it, and its place is kept
 //! between reads in the message's `NextRead`. Turns are listed one at a time without their
 //! items, and a turn's items are read a page at a time with the output of tool calls left out,
-//! so no page carries a tool's output, however large. A launch's input can only be in the
+//! so no page carries a tool's output, however large. A single item too large for the
+//! connection is read past from the turn's end. A launch's input can only be in the
 //! conversation's first turn, so its search is one read of that turn, whatever the length.
 
 use reviewq_core::Error;
@@ -20,6 +21,14 @@ const ITEMS_PER_PAGE: u16 = 64;
 /// How many of the first turn's items a launch's search reads: its input is the turn's first
 /// item, and the rest allow for any item Codex records before it.
 const FIRST_ITEMS: u16 = 8;
+/// What the kept place says of a turn after its ID, past a line break, which no turn ID holds.
+/// In `part`: the turn's items are read from its end backward, since one going forward was too
+/// large for the connection.
+const FROM_END: &str = "\nfrom-end";
+/// In `part`: going both ways, the read of the turn's items stopped at an item too large for
+/// the connection, so what lies between those items is not read. In `head`: a turn the walk
+/// covered is such a turn.
+const UNREADABLE: &str = "\nunreadable";
 
 /// Where in Codex's record the search looks.
 #[derive(Clone, Copy)]
@@ -38,6 +47,9 @@ pub(super) enum Found {
     /// All of what the search looks through was read without the item: the known turn's items
     /// after it ended, with whether it was interrupted, or every turn since the write.
     Absent { interrupted: bool },
+    /// The same, except for items too large for the connection and any between them, which
+    /// were not read: nothing proves the item is absent.
+    Unproved { interrupted: bool },
     /// Not all of it is read yet; the search goes on at the place kept.
     Unfinished,
 }
@@ -47,13 +59,15 @@ enum Items {
     Holds(ArrivedInput),
     /// Every item was read, without the one that holds the delivery ID.
     Without,
-    /// Codex refused the turn from its first item: it does not hold it.
+    /// Codex refused the turn, which has ended, from its first item or from its end: it does
+    /// not hold it.
     Gone,
-    /// The read's pages ran out first; the place is kept.
+    /// The read's pages ran out first, or the running turn waits at an item too large for the
+    /// connection or at a refusal; the place is kept.
     Partial,
-    /// A single item at the place was too large for the connection. ReviewQ's input is far
-    /// smaller, so it is not that item, and the turn is not read past it for this message.
-    Stuck,
+    /// Every item was read without the one that holds the delivery ID, except, going both
+    /// ways, an item too large for the connection and any between it and the other.
+    Unreadable,
 }
 
 impl Codex {
@@ -164,7 +178,7 @@ impl Codex {
     /// first, so a read to the end of its items after it ended holds all of them. The place
     /// stays at the last page, which the next read takes again, as the running turn grows. A
     /// turn that is not running and that Codex refuses is one it no longer holds, as after a
-    /// rollback: the item is absent.
+    /// rollback: the item is absent. A turn with items too large to read is not proved.
     async fn search_turn(
         &self,
         thread: &str,
@@ -173,7 +187,7 @@ impl Codex {
         left: &mut usize,
         next: &mut NextRead,
     ) -> Result<Found, Error> {
-        if next.part.as_deref() != Some(turn.as_str()) {
+        if next.part.as_deref().map(turn_of) != Some(turn.as_str()) {
             restart(next);
             next.part = Some(turn.to_string());
         }
@@ -190,23 +204,19 @@ impl Codex {
         };
         Ok(
             match self
-                .turn_items(
-                    thread,
-                    turn,
-                    delivery,
-                    &mut next.items,
-                    &mut next.page,
-                    left,
-                )
+                .turn_items(thread, turn, delivery, Some(runs), next, left)
                 .await?
             {
                 Items::Holds(input) => Found::Item(input),
-                Items::Without | Items::Stuck => match ended {
+                Items::Without => match ended {
                     Some(interrupted) => Found::Absent { interrupted },
                     None => Found::Unfinished,
                 },
-                Items::Gone if !runs => Found::Absent { interrupted: false },
-                Items::Gone | Items::Partial => Found::Unfinished,
+                Items::Unreadable => Found::Unproved {
+                    interrupted: ended.unwrap_or(false),
+                },
+                Items::Gone => Found::Absent { interrupted: false },
+                Items::Partial => Found::Unfinished,
             },
         )
     }
@@ -215,7 +225,9 @@ impl Codex {
     /// one turn runs at a time, so it and every older turn ended before the message was
     /// written. Without a write time the walk goes on to the conversation's start. Once a walk
     /// reached its end, a later read walks only the turns that came since, down to the newest
-    /// it covered; one that runs out of pages first becomes a walk of its own.
+    /// it covered; one that runs out of pages first becomes a walk of its own. A walk that
+    /// covered a turn with items too large to read hands that on to the walks after it, and
+    /// does not prove the item absent.
     async fn search_turns(
         &self,
         thread: &str,
@@ -226,6 +238,9 @@ impl Codex {
     ) -> Result<Found, Error> {
         let since = next.complete;
         let floor = since.then(|| next.head.clone()).flatten();
+        let unreadable = floor
+            .as_deref()
+            .is_some_and(|head| head.ends_with(UNREADABLE));
         let mut walk = next.clone();
         if since {
             restart(&mut walk);
@@ -235,11 +250,14 @@ impl Codex {
                 thread,
                 delivery,
                 written_at_ms,
-                floor.as_deref(),
+                floor.as_deref().map(turn_of),
                 left,
                 &mut walk,
             )
             .await;
+        if unreadable && let Some(head) = &mut walk.head {
+            set_mark(head, UNREADABLE);
+        }
         match &walked {
             Ok(Found::Absent { .. }) => {
                 let head = walk.head.take().or(floor);
@@ -247,16 +265,28 @@ impl Codex {
                 next.head = head;
                 next.complete = true;
             }
-            Ok(Found::Item(_) | Found::Unfinished) => *next = walk,
+            Ok(_) => *next = walk,
             // A walk of the turns since that read none keeps the walk that reached its end.
             Err(_) if !since || walk.head.is_some() => *next = walk,
             Err(_) => {}
         }
-        walked
+        match walked {
+            Ok(Found::Absent { interrupted })
+                if next
+                    .head
+                    .as_deref()
+                    .is_some_and(|head| head.ends_with(UNREADABLE)) =>
+            {
+                Ok(Found::Unproved { interrupted })
+            }
+            walked => walked,
+        }
     }
 
     /// The walk of `search_turns` from `walk`, which it moves on: the turn being read, then each
-    /// older turn, until `floor`, a turn that ended before `written_at_ms`, or the start.
+    /// older turn, until `floor`, a turn that ended before `written_at_ms`, or the start. A
+    /// turn with items too large to read marks the walk's head, which it names before any turn
+    /// it reads.
     async fn walk(
         &self,
         thread: &str,
@@ -268,29 +298,31 @@ impl Codex {
     ) -> Result<Found, Error> {
         loop {
             if let Some(part) = walk.part.clone() {
-                let items = match part.parse::<TurnId>() {
+                let items = match turn_of(&part).parse::<TurnId>() {
                     Ok(turn) => {
-                        self.turn_items(
-                            thread,
-                            &turn,
-                            delivery,
-                            &mut walk.items,
-                            &mut walk.page,
-                            left,
-                        )
-                        .await?
+                        // Only the newest turn runs, and a turn below the walk's head is not it.
+                        let runs = match walk.head.as_deref() {
+                            Some(head) if turn_of(head) != turn.as_str() => Some(false),
+                            _ => None,
+                        };
+                        self.turn_items(thread, &turn, delivery, runs, walk, left)
+                            .await?
                     }
                     Err(_) => Items::Without,
                 };
                 match items {
                     Items::Holds(input) => return Ok(Found::Item(input)),
-                    Items::Without | Items::Gone | Items::Stuck => {
-                        walk.part = None;
-                        walk.items = None;
-                        walk.page = None;
-                    }
                     Items::Partial => return Ok(Found::Unfinished),
+                    Items::Unreadable => {
+                        if let Some(head) = &mut walk.head {
+                            set_mark(head, UNREADABLE);
+                        }
+                    }
+                    Items::Without | Items::Gone => {}
                 }
+                walk.part = None;
+                walk.items = None;
+                walk.page = None;
             }
             // Past the first turn, no place to go on from is the conversation's start.
             if walk.head.is_some() && walk.cursor.is_none() {
@@ -328,34 +360,55 @@ impl Codex {
         }
     }
 
-    /// `turn`'s items, oldest first, from `items`, which it moves on, at most `left` pages of
-    /// `page` items, which a reply too large for the connection halves for the next read, down
-    /// to one item, and then to none: the turn is stuck there.
+    /// `turn`'s items from the place kept in `place`'s `part`, `items` and `page`, which it
+    /// moves on, at most `left` pages. They are read oldest first in pages of `page` items, which
+    /// a reply too large for the connection halves for the next read. When a single item is,
+    /// the read goes on from the turn's end backward, halving the same way, once the turn has
+    /// ended: while it runs, more items may still come after that item, so the read waits there.
+    /// Once a single item going backward is too large as well, the turn is unreadable, for good
+    /// and with no further request: between those two items nothing is read. ReviewQ's input is
+    /// not such an item: its text and quote are at most 48,000 bytes each, at most seven bytes a
+    /// byte once escaped twice, about 0.7 MB, a third of `FRAME_LIMIT`. `runs` says whether the
+    /// turn runs, when the caller knows; else the newest turn's header tells, read when needed.
     /// Each page leaves the output of tool calls out. A refusal of that page is decided by the
     /// same page with the output, so a Codex that refuses to leave it out still reads, and only
-    /// a refusal of the plain page says Codex does not hold the turn. A place Codex refuses
-    /// reads the turn again from its first item at the next read.
+    /// a refusal of the plain page says Codex does not hold the turn: at its first item or its
+    /// end, the turn is gone once it has ended, and read again while it runs. A place Codex
+    /// refuses reads the turn again from where that direction starts at the next read.
     async fn turn_items(
         &self,
         thread: &str,
         turn: &TurnId,
         delivery: &DeliveryId,
-        items: &mut Option<String>,
-        page: &mut Option<u16>,
+        mut runs: Option<bool>,
+        place: &mut NextRead,
         left: &mut usize,
     ) -> Result<Items, Error> {
         loop {
-            let limit = page.unwrap_or(ITEMS_PER_PAGE);
+            let kept = place.part.as_deref().unwrap_or_default();
+            if kept.ends_with(UNREADABLE) {
+                return Ok(Items::Unreadable);
+            }
+            let from_end = kept.ends_with(FROM_END);
+            let limit = place.page.unwrap_or(ITEMS_PER_PAGE);
             if limit == 0 {
-                return Ok(Items::Stuck);
+                if from_end {
+                    mark_part(place, UNREADABLE);
+                    return Ok(Items::Unreadable);
+                }
+                if self.turn_runs(thread, turn, &mut runs).await? {
+                    return Ok(Items::Partial);
+                }
+                mark_part(place, FROM_END);
+                continue;
             }
             if *left == 0 {
                 return Ok(Items::Partial);
             }
             *left -= 1;
             let window = |defer| ItemWindow {
-                forward: true,
-                cursor: items.as_deref(),
+                forward: !from_end,
+                cursor: place.items.as_deref(),
                 anchor: None,
                 limit,
                 defer,
@@ -367,13 +420,19 @@ impl Codex {
             };
             let found = match read {
                 Ok(found) => found,
-                Err(Error::NotFound) if items.is_none() => return Ok(Items::Gone),
+                Err(Error::NotFound) if place.items.is_none() => {
+                    return Ok(if self.turn_runs(thread, turn, &mut runs).await? {
+                        Items::Partial
+                    } else {
+                        Items::Gone
+                    });
+                }
                 Err(Error::NotFound) => {
-                    *items = None;
+                    place.items = None;
                     return Err(Error::NotFound);
                 }
                 Err(Error::PayloadTooLarge) => {
-                    *page = Some(limit / 2);
+                    place.page = Some(limit / 2);
                     return Err(Error::PayloadTooLarge);
                 }
                 Err(error) => return Err(error),
@@ -384,10 +443,30 @@ impl Codex {
                 }
             }
             match found.next_cursor.filter(|_| !found.data.is_empty()) {
-                Some(more) => *items = Some(more),
+                Some(more) => place.items = Some(more),
                 None => return Ok(Items::Without),
             }
         }
+    }
+
+    /// Whether `turn` runs: as `known` says, else from the newest turn's header, which it keeps
+    /// in `known`. Only the newest turn runs.
+    async fn turn_runs(
+        &self,
+        thread: &str,
+        turn: &TurnId,
+        known: &mut Option<bool>,
+    ) -> Result<bool, Error> {
+        if let Some(runs) = *known {
+            return Ok(runs);
+        }
+        let mut newest = self.turns(thread, None, false, 1, false).await?;
+        let runs = newest
+            .data
+            .pop()
+            .is_some_and(|row| row.id == turn.as_str() && row.status == TurnState::InProgress);
+        *known = Some(runs);
+        Ok(runs)
     }
 }
 
@@ -397,6 +476,26 @@ fn restart(next: &mut NextRead) {
         reply: next.reply.take(),
         ..NextRead::default()
     };
+}
+
+/// Marks the turn `place` reads with `mark`, and reads it afresh from where `mark` says.
+fn mark_part(place: &mut NextRead, mark: &str) {
+    if let Some(part) = &mut place.part {
+        set_mark(part, mark);
+    }
+    place.items = None;
+    place.page = None;
+}
+
+/// Puts `mark` after the turn ID `kept` names, in place of any mark it had.
+fn set_mark(kept: &mut String, mark: &str) {
+    kept.truncate(turn_of(kept).len());
+    kept.push_str(mark);
+}
+
+/// The turn ID a kept `part` or `head` names, without its mark.
+fn turn_of(kept: &str) -> &str {
+    kept.split_once('\n').map_or(kept, |(turn, _)| turn)
 }
 
 /// Whether `row` ended before the write at `written_at_ms`. Codex gives the end in whole

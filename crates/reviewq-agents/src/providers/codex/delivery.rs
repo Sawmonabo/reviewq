@@ -407,15 +407,17 @@ impl Codex {
             Ok(found) => found,
             Err(_) => return waiting(turn, reply),
         };
-        let ended = match found {
+        // Absence is proved only when every item was read; else only no proof follows.
+        let (ended, proved) = match found {
             Found::Item(input) => {
                 return Arrival::Arrived {
                     input,
                     cause: ArrivedCause::Item,
                 };
             }
-            Found::Absent { interrupted } => Some(interrupted),
-            Found::Unfinished => None,
+            Found::Absent { interrupted } => (Some(interrupted), true),
+            Found::Unproved { interrupted } => (Some(interrupted), false),
+            Found::Unfinished => (None, true),
         };
         // A refusal while the message is watched was already decided: it ran nothing.
         if !watching && let Some(cause) = reply.as_ref().and_then(retry_cause) {
@@ -426,7 +428,7 @@ impl Codex {
         }
         match (turn, ended) {
             // A steer refused at the end of its turn, which it needed running.
-            (Some(_), Some(_)) if reply.is_some() && !watching => Arrival::Retry {
+            (Some(_), Some(_)) if proved && reply.is_some() && !watching => Arrival::Retry {
                 cause: RetryCause::SteerTurnEnded,
                 reply,
             },
@@ -442,7 +444,7 @@ impl Codex {
                 if matches!(thread.status, ThreadState::Idle | ThreadState::NotLoaded) =>
             {
                 match reply {
-                    Some(_) if !watching => Arrival::Refused {
+                    Some(_) if proved && !watching => Arrival::Refused {
                         cause: RefusedCause::Refused,
                         reply,
                     },
