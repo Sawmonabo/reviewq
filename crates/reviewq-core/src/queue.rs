@@ -1,7 +1,8 @@
 //! The review queue: the merge requests a refresh found or the reviewer tracks, what each
 //! needs, and the pages that list them.
 
-use std::time::Duration;
+use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use reviewq_protocol::ids::ReviewId;
 use reviewq_protocol::ids::numbers::Revision;
@@ -15,8 +16,7 @@ use crate::{Core, Error};
 use list::QueueFilter;
 
 pub use archive::{
-    ArchiveBoard, ArchiveDate, ArchiveItem, ArchiveMembership, ArchiveMetadata, ArchivePage,
-    ArchivePosition, ArchiveScope, ArchiveTarget,
+    ArchiveBoard, ArchiveDate, ArchiveItem, ArchiveMembership, ArchivePage, ArchivePosition,
 };
 pub use history::{HistoryPage, HistoryStart, ProjectHistoryStore};
 pub use item::{CompactTicket, Context, FocusedLaunch, QueueItem, ReviewSignals, project_review};
@@ -27,12 +27,10 @@ pub use list::{
 pub use management::{FindingMatch, ManagementFilter, ManagementReviews, ManagementRuns};
 pub use overview::{DiscussionCounts, ReviewOverview, RunPosition, RunSummary};
 pub use refresh::{
-    MAX_PUBLICATION_REVIEWS, MatchedReview, RefreshAdmission, RefreshAttempt, RefreshReceipt,
-    ScopedIssue, ScopedMatch, SourceFailure, SourceObservation, SourceSync, queue_sync,
-    refresh_queue,
+    MatchedReview, RefreshAdmission, RefreshAttempt, RefreshReceipt, SourceFailure, SourceSync,
+    queue_sync, refresh_queue,
 };
 pub use runs::{RunCard, RunCards, RunCardsPosition, StageCounts};
-pub use sprints::LoadedSprint;
 pub use tickets::{TicketQuery, TicketReply};
 pub use tracking::{TicketAuthority, TrackReview, TrackedReviewReceipt};
 
@@ -40,8 +38,8 @@ pub(crate) use discussions::{
     DiscussionInvalidation, discussion_epoch, invalidate_discussions, record_discussions,
 };
 pub(crate) use reviews::{
-    allowed, check_observation, configured, identity, next_cursor, save_observations, save_review,
-    source,
+    allowed, check_observation, configured, identity, next_cursor, save_observation_chunk,
+    save_observations, save_review, source,
 };
 pub(crate) use signals::{count_discussions, observe_signals, observe_source};
 pub(crate) use stage::sql_functions;
@@ -63,6 +61,7 @@ mod runs;
 mod signals;
 mod sprints;
 mod stage;
+mod staging;
 mod tickets;
 mod tracking;
 
@@ -73,13 +72,12 @@ pub(crate) const SCHEMA: Schema = Schema::new(
     &[
         include_str!("queue/tables.sql"),
         include_str!("queue/arrival_rule.sql"),
+        include_str!("queue/staging.sql"),
     ],
 );
 
 /// Maximum rows in one compact queue, overview, or run-detail read.
 pub const MAX_QUEUE_PAGE: u16 = 100;
-/// How long a read waits for the archive's cache or a sprint load before answering busy.
-const LOCK_WAIT: Duration = Duration::from_secs(30);
 
 /// What the queue does for a caller: the routes' bodies, over the running core.
 pub struct Queue<'a> {
@@ -159,12 +157,12 @@ impl Core {
     }
 }
 
-/// The memory the queue keeps between calls: the archive's membership cache and the lock that
-/// lets one sprint load run at a time.
+/// The memory the queue keeps between calls: the archive's membership cache and one lock for
+/// each sprint being loaded, so a second load of the same sprint waits for the first.
 #[derive(Default)]
 pub(crate) struct State {
     archive: archive::ArchiveCache,
-    sprint_load: tokio::sync::Mutex<()>,
+    sprint_loads: std::sync::Mutex<BTreeMap<SprintPair, Arc<tokio::sync::Mutex<()>>>>,
 }
 
 /// The queue's revision: every change to what a queue page shows moves it.

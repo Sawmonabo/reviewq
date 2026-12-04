@@ -6,7 +6,8 @@ use std::borrow::Cow;
 
 use reviewq_core::Error;
 use reviewq_core::providers::agents::identity::LeadTarget;
-use reviewq_protocol::ids::{ReviewId, RunId, SessionKey};
+use reviewq_protocol::api::queue::UnfinishedLookup;
+use reviewq_protocol::ids::{PageCursor, ReviewId, RunId, SessionKey};
 use reviewq_protocol::reply::{self, Success};
 use serde::{Deserialize, Serialize};
 
@@ -52,6 +53,21 @@ impl Linked {
     }
 }
 
+/// What a link route answered: the link, or a lookup of its target that has not finished, with
+/// the cursor the same request goes on from.
+pub(crate) enum LinkReply {
+    Linked(Linked),
+    Unfinished(PageCursor),
+}
+
+/// A successful link reply's data, as the link route writes either kind.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum LinkData {
+    Unfinished(UnfinishedLookup),
+    Linked(Linked),
+}
+
 /// Refuses a link or registration request of a protocol version other than 1.
 pub(crate) fn protocol(version: u16) -> Result<(), Error> {
     if version != 1 {
@@ -61,7 +77,7 @@ pub(crate) fn protocol(version: u16) -> Result<(), Error> {
 }
 
 /// The link a link route answered with `status` and `body`, or the sentence for its refusal.
-pub(crate) fn link_result(status: u16, body: &[u8]) -> Result<Linked, Failure> {
+pub(crate) fn link_result(status: u16, body: &[u8]) -> Result<LinkReply, Failure> {
     if !(200..300).contains(&status) {
         let message = match status {
             401 => "ReviewQ did not accept the credential for this link.",
@@ -85,7 +101,12 @@ pub(crate) fn link_result(status: u16, body: &[u8]) -> Result<Linked, Failure> {
         };
         return Err(message.into());
     }
-    Ok(serde_json::from_slice::<Success<Linked>>(body)?.data)
+    Ok(
+        match serde_json::from_slice::<Success<LinkData>>(body)?.data {
+            LinkData::Linked(linked) => LinkReply::Linked(linked),
+            LinkData::Unfinished(unfinished) => LinkReply::Unfinished(unfinished.cursor),
+        },
+    )
 }
 
 /// What a link command prints for `linked` in the agent named `name`: the review's address on

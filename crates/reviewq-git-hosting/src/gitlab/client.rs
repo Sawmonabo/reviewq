@@ -8,11 +8,13 @@ use std::sync::Arc;
 
 use reviewq_core::Error;
 use reviewq_core::changes::discussions::observations::DiscussionCache;
+use reviewq_core::error::ProblemKind;
 use reviewq_core::providers::connections::Identity;
 use reviewq_core::providers::git_hosting::GitHostingOrigin;
 use reviewq_core::providers::git_hosting::reviews::ConfiguredProject;
 use reviewq_core::providers::git_hosting::services::GitHostingServices;
 use reviewq_core::providers::http::{HeaderMap, HeaderName, HeaderValue, HttpClient, Request};
+use reviewq_core::providers::paging::next_link;
 use reviewq_core::providers::{origin, safe_label};
 use reviewq_core::settings::ConnectionLease;
 use reviewq_protocol::ids::provider::{MergeRequestIid, ProjectId, UserId};
@@ -35,7 +37,7 @@ pub(super) struct GitLab {
     pub(super) identity: GitHostingOrigin,
     pub(super) http: Arc<HttpClient>,
     headers: HeaderMap,
-    /// Where a large reply waits on disk while it is decoded.
+    /// Where kept rows too large for memory are spooled.
     pub(super) scratch_dir: PathBuf,
     pub(super) discussions: Arc<DiscussionCache>,
     pub(super) lease: Option<ConnectionLease>,
@@ -157,6 +159,33 @@ impl GitLab {
         serde_json::from_slice(&body).map_err(|_| Error::Unavailable)
     }
 
+    /// `url`'s list page, read through the streamed decoder with no byte cap, with its
+    /// headers: `T` keeps only the fields ReviewQ uses.
+    pub(super) async fn get_page<T: DeserializeOwned + Send + 'static>(
+        &self,
+        url: Url,
+    ) -> Result<(HeaderMap, T), Error> {
+        if url.origin() != self.origin.origin() {
+            return Err(Error::Forbidden);
+        }
+        self.http
+            .decoded(self.request(url), |body| {
+                serde_json::from_reader(body).map_err(|_| Error::Unavailable)
+            })
+            .await
+    }
+
+    /// `url` with the query of the `Link` header's next page, or `None` when the header names
+    /// none. Only the query is taken: the origin and path stay ReviewQ's own, because `get`
+    /// refuses another origin.
+    pub(super) fn linked(&self, url: &Url, headers: &HeaderMap) -> Option<Url> {
+        let link = next_link(headers)?;
+        let query = self.origin.join(link).ok()?.query()?.to_owned();
+        let mut next = url.clone();
+        next.set_query(Some(&query));
+        Some(next)
+    }
+
     /// A GET of `url` with the token and the settings lease. GitLab's answers carry the retry
     /// and rate-limit headers the shared client reads.
     /// [GitLab](https://docs.gitlab.com/administration/settings/user_and_ip_rate_limits/)
@@ -193,20 +222,24 @@ pub(super) struct User {
     pub(super) public_email: Option<String>,
 }
 
-/// The page after `page` from GitLab's `x-next-page` header, or `None` on the last page.
-pub(super) fn next_page(headers: &HeaderMap, page: u32) -> Result<Option<u32>, Error> {
-    let Some(value) = headers.get("x-next-page").filter(|value| !value.is_empty()) else {
-        return Ok(None);
-    };
-    let next: u32 = value
-        .to_str()
-        .ok()
-        .and_then(|raw| raw.parse().ok())
-        .ok_or(Error::Unavailable)?;
-    if page.checked_add(1) != Some(next) {
-        return Err(Error::Unavailable);
-    }
-    Ok(Some(next))
+/// The page after `page` when GitLab says there is one: a non-empty `x-next-page` header or
+/// a `Link` naming a next page. `None` only when it sends neither, where the list ends.
+pub(super) fn next_page(headers: &HeaderMap, page: u32) -> Option<u32> {
+    let more = headers
+        .get("x-next-page")
+        .is_some_and(|value| !value.is_empty())
+        || next_link(headers).is_some();
+    more.then(|| page.saturating_add(1))
+}
+
+/// Whether `error` is GitLab refusing a request itself, as it refuses an offset past its
+/// limit: any client error other than 401, 403 and 429.
+pub(super) fn refused(error: &Error) -> bool {
+    matches!(error, Error::NotFound)
+        || matches!(
+            error.kind(),
+            Some(ProblemKind::Rejected | ProblemKind::WrongAddress)
+        )
 }
 
 /// Whether GitLab's numeric ID is one ReviewQ keeps: 1 to `i64::MAX`.

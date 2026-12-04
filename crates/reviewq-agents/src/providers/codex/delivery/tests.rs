@@ -425,7 +425,6 @@ fn answer(request: &Value, home: &std::path::Path, seen: &Seen) -> Option<Result
 async fn open(home: &std::path::Path, codex: Codex) -> Core {
     let core = Core::open(Options {
         database: AbsolutePath::from_canonical(home.join("reviewq.sqlite3")).unwrap(),
-        cursor_key: [0; 32],
         sends_allowed: true,
         validation: false,
         stopping: tokio::sync::watch::channel(false).1,

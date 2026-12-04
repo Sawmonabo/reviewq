@@ -16,11 +16,11 @@ use reviewq_core::providers::agents::routes::{
     HeaderMap, Method, Route, RouteAccess, RouteHandler, RouteRequest, reply,
 };
 use reviewq_core::providers::agents::services::{AgentStore, SessionCallbacks, ToolDispatch};
-use reviewq_core::sessions::{HookContext, link_proven};
+use reviewq_core::sessions::{HookContext, ProvenLink, link_proven};
 use reviewq_core::transcripts::TranscriptSession;
 use reviewq_core::{Core, Error, Result, WeakCore};
 use reviewq_protocol::api::queue::ReviewSelection;
-use reviewq_protocol::ids::lowercase_hex;
+use reviewq_protocol::ids::{PageCursor, lowercase_hex};
 use reviewq_protocol::tools::managing::MAX_MANAGEMENT_REQUEST_BYTES;
 use reviewq_protocol::tools::{TOOLS, Tool};
 use reviewq_utils::fs::AbsolutePath;
@@ -120,7 +120,8 @@ impl ClaudeRoutes<'_> {
     /// Links the session the body names to its target, after Claude Code proves it. While the
     /// session's module is live or unknown, only its own module may link it. A target that
     /// names several reviews fails with `Error::Ambiguous`, which the error reply writes as
-    /// `409` with the candidates.
+    /// `409` with the candidates. A target ticket whose lookup has not finished answers the
+    /// cursor the same body goes on from.
     async fn link(&self, request: RouteRequest) -> Result<Box<RawValue>> {
         let command: ClaudeCommand = request.decode()?;
         protocol(command.protocol_version)?;
@@ -131,9 +132,14 @@ impl ClaudeRoutes<'_> {
         self.proof
             .require_to_link(&request.headers, &proof.binding)
             .await?;
-        let linked = link_proven(&self.core, source.as_ref(), proof, target).await?;
-        let rules = self.core.reports().rules()?;
-        reply(&Linked::new(&linked.value, rules.standing_rule(), None))
+        let cursor = command.cursor.clone();
+        match link_proven(&self.core, source.as_ref(), proof, target, cursor).await? {
+            ProvenLink::Linked(linked) => {
+                let rules = self.core.reports().rules()?;
+                reply(&Linked::new(&linked.value, rules.standing_rule(), None))
+            }
+            ProvenLink::Unfinished(unfinished) => reply(&unfinished),
+        }
     }
 
     /// The registered lead of the session the body names, or whether a launch may still become
@@ -238,6 +244,7 @@ struct ClaudeCommand {
     cwd: PathBuf,
     transcript: Option<PathBuf>,
     target: Option<String>,
+    cursor: Option<PageCursor>,
 }
 
 impl ClaudeCommand {

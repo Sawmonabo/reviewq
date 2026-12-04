@@ -27,6 +27,7 @@ pub mod git_hosting;
 pub mod http;
 pub mod ids;
 pub mod issue_trackers;
+pub mod paging;
 #[cfg(test)]
 pub(crate) mod stand_ins;
 
@@ -246,6 +247,41 @@ pub fn safe_label(value: &str, max: usize) -> Result<String, Error> {
         return Err(Error::Unavailable);
     }
     Ok(value.to_owned())
+}
+
+/// A list row's label as shown: each control character a space, cut to at most `max` bytes by
+/// [`kept_text`], and the row's `id` when nothing but spaces is left. One odd label never
+/// fails the page that holds it.
+pub fn shown_label(value: &str, max: usize, id: &str) -> String {
+    let text = value
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect::<String>();
+    let text = kept_text(text, max);
+    if text.trim().is_empty() {
+        id.to_owned()
+    } else {
+        text
+    }
+}
+
+/// `text` cut to at most `limit` bytes at a character boundary. When the cut splits a word,
+/// the digits it ends in go too, so `ABC-123` cut after `ABC-12` names no ticket rather than
+/// the wrong one.
+pub fn kept_text(mut text: String, limit: usize) -> String {
+    if text.len() > limit {
+        let end = text.floor_char_boundary(limit);
+        let split = text[end..]
+            .chars()
+            .next()
+            .is_some_and(char::is_alphanumeric);
+        text.truncate(end);
+        if split {
+            let whole = text.trim_end_matches(|c: char| c.is_ascii_digit()).len();
+            text.truncate(whole);
+        }
+    }
+    text
 }
 
 fn agent_info(agent: &RegisteredAgent) -> Result<lists::AgentProviderInfo> {

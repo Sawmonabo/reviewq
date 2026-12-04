@@ -2,26 +2,27 @@
 //! request or ticket the current source can find.
 
 use std::cmp::Reverse;
-use std::slice;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::collections::HashSet;
+use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use futures_util::stream::{self, StreamExt};
-use reviewq_protocol::api::queue::MergeRequestState;
-use reviewq_protocol::ids::{ReviewId, SessionKey, TicketKey};
-use tokio::time::timeout;
+use reviewq_protocol::api::queue::{LookupState, MergeRequestState, UnfinishedLookup};
+use reviewq_protocol::ids::numbers::Revision;
+use reviewq_protocol::ids::{PageCursor, ReviewId, SessionKey, TicketKey};
+use serde::{Deserialize, Serialize};
+use tokio::time::{Instant, timeout_at};
 
+use self::open_pass::{Kept, OpenPlace, Step, advance, trim};
 use crate::actor::Actor;
 use crate::error::ProblemKind;
-use crate::providers::ProviderTexts;
 use crate::providers::git_hosting::provider::{HistoryCandidate, ReviewListing, ReviewTarget};
 use crate::providers::git_hosting::reviews::{ConfiguredProject, ReviewSource};
-use crate::queue::history::{
-    HISTORY_PAGES, HistorySource, ProjectHistoryStore, catch_up, open_matches,
-};
+use crate::queue::history::{Changes, HISTORY_PAGES, HistorySource, ProjectHistoryStore, catch_up};
 use crate::settings::git_hosting;
 use crate::{Core, Error};
 
+mod open_pass;
 #[cfg(test)]
 mod tests;
 
@@ -30,10 +31,9 @@ mod tests;
 /// is ambiguous long before the last one is read.
 const MAX_CANDIDATES: usize = 20;
 
-/// How long one lookup reads before it answers that it is not done. It is shorter than the
-/// 30 seconds a model's `get_review` call gets, so ReviewQ answers in its own words. History
-/// saved with more still to read lets asking again go on from there, and the answer says so
-/// only when this lookup saved some.
+/// How long one lookup call reads before it answers that it is not done, with a cursor the same
+/// request goes on from. It is shorter than the 30 seconds a model's `get_review` call gets, so
+/// ReviewQ answers in its own words.
 const LOOKUP_TIME: Duration = Duration::from_secs(20);
 
 /// As many reads as a lookup runs at once, of projects or of candidates: as many as Git host
@@ -41,19 +41,76 @@ const LOOKUP_TIME: Duration = Duration::from_secs(20);
 /// its answer, and more would only wait for them.
 const AT_ONCE: usize = 4;
 
+/// What a ticket lookup's cursor is sealed for.
+const LOOKUP_SCOPE: &[u8] = b"reviewq-ticket-lookup-v1";
+
 pub enum ResolvedReview {
     Review(ReviewId, Option<SessionKey>),
     Alternatives(Vec<String>),
+    Unfinished(UnfinishedLookup),
 }
 
 pub enum ReviewResolution {
     Found(ReviewSource),
     Ambiguous(Vec<String>),
+    Unfinished(UnfinishedLookup),
 }
 
-/// The review `target` names, with the session when `target` is a registered session key, or
-/// the merge request addresses to choose from when it names several.
-pub async fn resolve(core: &Core, actor: &Actor, target: &str) -> Result<ResolvedReview, Error> {
+/// Where a ticket lookup goes on from: the ticket, the settings revision its projects were read
+/// under, and how far it got.
+#[derive(Deserialize, Serialize)]
+struct LookupCursor {
+    key: TicketKey,
+    settings: Revision,
+    phase: Phase,
+}
+
+#[derive(Deserialize, Serialize)]
+enum Phase {
+    /// The open pass: the first project not started, the passes in progress, and the matches of
+    /// the projects it is done with.
+    Open {
+        next: usize,
+        running: Vec<OpenPlace>,
+        found: Vec<Kept>,
+    },
+    /// The closed pass, whose progress the stored history holds.
+    Closed,
+}
+
+impl Phase {
+    /// Where a lookup starts.
+    fn start() -> Self {
+        Self::Open {
+            next: 0,
+            running: Vec::new(),
+            found: Vec::new(),
+        }
+    }
+}
+
+/// What one call of a ticket lookup came to.
+enum Lookup {
+    Answered(ReviewResolution),
+    Unfinished(Phase),
+}
+
+/// What one call of a lookup's passes found.
+enum Reached {
+    Found(Vec<ReviewSource>),
+    Unfinished(Phase),
+}
+
+/// The review `target` names, with the session when `target` is a registered session key, the
+/// merge request addresses to choose from when it names several, or the cursor to ask again
+/// with when its lookup has not finished. `cursor` is the one an earlier call of the same
+/// request answered.
+pub async fn resolve(
+    core: &Core,
+    actor: &Actor,
+    target: &str,
+    cursor: Option<PageCursor>,
+) -> Result<ResolvedReview, Error> {
     if let Ok(id) = target.parse::<ReviewId>() {
         match core
             .sessions()
@@ -82,13 +139,21 @@ pub async fn resolve(core: &Core, actor: &Actor, target: &str) -> Result<Resolve
     if active.revision != workspace.revision {
         return Err(Error::StaleRevision);
     }
-    let resolved =
-        resolve_review(core, source.as_ref(), workspace.projects, target.to_owned()).await?;
+    let resolved = resolve_review(
+        core,
+        source.as_ref(),
+        workspace.projects,
+        workspace.revision,
+        target.to_owned(),
+        cursor,
+    )
+    .await?;
     if core.settings().connections().await?.revision != active.revision {
         return Err(Error::StaleRevision);
     }
     match resolved {
         ReviewResolution::Ambiguous(urls) => Ok(ResolvedReview::Alternatives(urls)),
+        ReviewResolution::Unfinished(unfinished) => Ok(ResolvedReview::Unfinished(unfinished)),
         ReviewResolution::Found(found) => core
             .queue()
             .review_by_mr(actor.clone(), found.identity)
@@ -100,30 +165,75 @@ pub async fn resolve(core: &Core, actor: &Actor, target: &str) -> Result<Resolve
 /// Finds the review `target` names. For a URL or project/IID: the stored review whose path
 /// was current at the last successful refresh, when there is one, otherwise what `source`
 /// reads in `projects`. For a ticket: its one open merge request, or its one closed or merged
-/// one when none is open.
+/// one when none is open, or a cursor to ask again with when the lookup has not finished in
+/// [`LOOKUP_TIME`]. `projects` are the ones of the `settings` revision, and `cursor` is the one
+/// an earlier call for the same ticket answered: `CursorExpired` for one of another ticket or
+/// revision.
 pub async fn resolve_review(
     core: &Core,
     source: &dyn ReviewListing,
     projects: Vec<ConfiguredProject>,
+    settings: Revision,
     target: String,
+    cursor: Option<PageCursor>,
 ) -> Result<ReviewResolution, Error> {
-    match source.named(&target)? {
-        ReviewTarget::Ticket(key) => {
-            let host = git_hosting(core)?.descriptor();
-            let source = HistorySource {
-                listing: source,
-                texts: host.texts,
-                short_name: host.short_name,
-            };
-            let web_url = |review: &ReviewSource| review.web_url(core);
-            resolve_ticket(core, source, projects, key, &web_url).await
-        }
+    let key = match source.named(&target)? {
+        ReviewTarget::Ticket(key) => key,
+        ReviewTarget::MergeRequest(_) if cursor.is_some() => return Err(Error::CursorExpired),
         ReviewTarget::MergeRequest(address) => {
             let review = match core.queue().known_review(address.clone()).await? {
                 Some(review) => review,
                 None => source.resolve(projects, address).await?,
             };
-            Ok(ReviewResolution::Found(review))
+            return Ok(ReviewResolution::Found(review));
+        }
+    };
+    let phase = match cursor {
+        None => Phase::start(),
+        Some(cursor) => {
+            let lookup: LookupCursor = core.decode_cursor(LOOKUP_SCOPE, cursor.as_str())?;
+            if lookup.key != key || lookup.settings != settings {
+                return Err(Error::CursorExpired);
+            }
+            lookup.phase
+        }
+    };
+    let host = git_hosting(core)?.descriptor();
+    let source = HistorySource {
+        listing: source,
+        texts: host.texts,
+        short_name: host.short_name,
+    };
+    let web_url = |review: &ReviewSource| review.web_url(core);
+    let deadline = Instant::now() + LOOKUP_TIME;
+    match resolve_ticket(
+        core,
+        source,
+        projects,
+        key.clone(),
+        phase,
+        deadline,
+        &web_url,
+    )
+    .await?
+    {
+        Lookup::Answered(resolution) => Ok(resolution),
+        Lookup::Unfinished(phase) => {
+            let position = LookupCursor {
+                key,
+                settings,
+                phase,
+            };
+            let cursor = core.encode_cursor(LOOKUP_SCOPE, &position)?;
+            Ok(ReviewResolution::Unfinished(UnfinishedLookup {
+                state: LookupState::Unfinished,
+                message: host
+                    .texts
+                    .problem(ProblemKind::Unfinished, None)
+                    .message
+                    .into_owned(),
+                cursor: PageCursor::new(&cursor).map_err(|_| Error::Internal)?,
+            }))
         }
     }
 }
@@ -147,33 +257,28 @@ pub fn session(
 }
 
 /// The ticket's one open merge request in `projects`, or its one closed or merged one when
-/// none is open. Several matches come back as their URLs, which `web_url` builds, most
-/// recently updated first. `source` holds the Git hosting provider's sentences.
+/// none is open, read from `phase` until `deadline`. Several matches come back as their URLs,
+/// which `web_url` builds, most recently updated first. `source` holds the Git hosting
+/// provider's sentences.
 async fn resolve_ticket(
     store: &(impl ProjectHistoryStore + ?Sized),
     source: HistorySource<'_>,
     projects: Vec<ConfiguredProject>,
     key: TicketKey,
+    phase: Phase,
+    deadline: Instant,
     web_url: &(dyn Fn(&ReviewSource) -> Result<String, Error> + Sync),
-) -> Result<ReviewResolution, Error> {
-    let texts = source.texts;
-    let saved = AtomicBool::new(false);
-    let lookup = find(store, source, projects, &key, &saved);
-    let mut found = match timeout(LOOKUP_TIME, lookup).await {
-        Ok(found) => found.map_err(|error| retryable(texts, error))?,
-        Err(_) if saved.load(Ordering::Relaxed) => {
-            return Err(Error::Provider(
-                texts.problem(ProblemKind::Unfinished, None),
-            ));
-        }
-        Err(_) => return Err(Error::Provider(texts.problem(ProblemKind::TooSlow, None))),
+) -> Result<Lookup, Error> {
+    let mut found = match find(store, source, &projects, &key, phase, deadline).await? {
+        Reached::Found(found) => found,
+        Reached::Unfinished(phase) => return Ok(Lookup::Unfinished(phase)),
     };
     // IIDs order the merge requests of one project only, so the answer orders by last update.
     found.sort_by_key(|review| Reverse(review.updated_at_ms));
     if found.len() == 1 {
         return found
             .pop()
-            .map(ReviewResolution::Found)
+            .map(|review| Lookup::Answered(ReviewResolution::Found(review)))
             .ok_or(Error::NotFound);
     }
     if found.is_empty() {
@@ -184,42 +289,177 @@ async fn resolve_ticket(
         .take(MAX_CANDIDATES)
         .map(web_url)
         .collect::<Result<_, _>>()
-        .map(ReviewResolution::Ambiguous)
+        .map(|urls| Lookup::Answered(ReviewResolution::Ambiguous(urls)))
 }
 
-/// The open merge requests that name `key`, or else the closed and merged ones. The open pass
-/// needs no stored history, so an open match answers at once. The Git host's own search reads
-/// titles and descriptions only, so the closed ones come from the history the queue refresh
-/// stores, brought up to date first: a merge request that names the ticket in its source branch
-/// alone is found too. Projects and candidates are read [`AT_ONCE`] at a time and answer in
-/// their order. `saved` is set once a project's history is saved with more still to read.
+/// The open merge requests that name `key`, or else the closed and merged ones, read from
+/// `phase` until `deadline`. The open pass needs no stored history, so an open match answers at
+/// once. The Git host's own search reads titles and descriptions only, so the closed ones come
+/// from the history the queue refresh stores, brought up to date first: a merge request that
+/// names the ticket in its source branch alone is found too. What the closed pass reads of the
+/// history is saved as it reads, so a call cut short there goes on from it.
 async fn find(
     store: &(impl ProjectHistoryStore + ?Sized),
     source: HistorySource<'_>,
-    projects: Vec<ConfiguredProject>,
+    projects: &[ConfiguredProject],
     key: &TicketKey,
-    saved: &AtomicBool,
-) -> Result<Vec<ReviewSource>, Error> {
+    phase: Phase,
+    deadline: Instant,
+) -> Result<Reached, Error> {
+    if let Phase::Open {
+        next,
+        running,
+        found,
+    } = phase
+    {
+        match open_matches(source, projects, key, next, running, found, deadline).await? {
+            Reached::Found(open) if open.is_empty() => {}
+            reached => return Ok(reached),
+        }
+    }
+    match timeout_at(deadline, closed_matches(store, source, projects, key)).await {
+        Ok(Ok(found)) => Ok(Reached::Found(found)),
+        // The stored history moved or was cleared while this read it, or holds more than one
+        // call reads: what was read is saved, and asking again goes on.
+        Ok(Err(error))
+            if matches!(error, Error::Conflict)
+                || error.kind() == Some(ProblemKind::Unfinished) =>
+        {
+            Ok(Reached::Unfinished(Phase::Closed))
+        }
+        Ok(Err(error)) => Err(error),
+        Err(_) => Ok(Reached::Unfinished(Phase::Closed)),
+    }
+}
+
+/// The open pass from the first project not started, `next`, with the passes in progress,
+/// `running`, and the matches of the projects done, `found`. Projects are read [`AT_ONCE`] at a
+/// time. A match an earlier call read is read again, as it is now.
+async fn open_matches(
+    source: HistorySource<'_>,
+    projects: &[ConfiguredProject],
+    key: &TicketKey,
+    next: usize,
+    running: Vec<OpenPlace>,
+    mut found: Vec<Kept>,
+    deadline: Instant,
+) -> Result<Reached, Error> {
+    if next > projects.len()
+        || running.iter().any(|place| place.project >= next)
+        || found
+            .iter()
+            .any(|(project, _, _)| *project >= projects.len())
+    {
+        return Err(Error::CursorExpired);
+    }
     // Built first and only then polled a few at a time: for a stream that builds them in a
     // closure, the compiler cannot prove the lookup's future may move between threads, as
     // the server needs. One not yet started holds only its arguments.
-    let passes: Vec<_> = projects
-        .iter()
-        .map(|project| open_matches(source, project, vec![key.clone()]))
+    let passes: Vec<_> = running
+        .into_iter()
+        .chain((next..projects.len()).map(OpenPlace::new))
+        .map(|place| {
+            let project = &projects[place.project];
+            advance(source, project, key, place, deadline)
+        })
         .collect();
     // Taken one at a time, so the first failure answers at once and drops the reads not
     // started yet.
     let mut passes = stream::iter(passes).buffered(AT_ONCE);
+    let mut stopped = Vec::new();
+    let mut reached = None::<usize>;
+    while let Some(step) = passes.next().await {
+        match step? {
+            Step::Done(project, matches) => {
+                reached = reached.max(Some(project + 1));
+                found.extend(
+                    matches
+                        .into_iter()
+                        .map(|(iid, matched)| (project, iid, matched)),
+                );
+                trim(&mut [], &mut found);
+            }
+            Step::Stopped(place) => {
+                if !place.untouched() {
+                    reached = reached.max(Some(place.project + 1));
+                }
+                stopped.push(*place);
+            }
+        }
+    }
+    if let Some(first) = stopped.first().map(|place| place.project) {
+        // A pass that sent nothing goes into the cursor only below one that did.
+        let next = reached.unwrap_or(first).max(first);
+        let mut running: Vec<_> = stopped
+            .into_iter()
+            .filter(|place| place.project < next)
+            .collect();
+        trim(&mut running, &mut found);
+        return Ok(Reached::Unfinished(Phase::Open {
+            next,
+            running,
+            found,
+        }));
+    }
+    let read = timeout_at(deadline, current(source, projects, key, &found)).await;
+    match read {
+        Ok(open) => open.map(Reached::Found),
+        Err(_) => Ok(Reached::Unfinished(Phase::Open {
+            next: projects.len(),
+            running: Vec::new(),
+            found,
+        })),
+    }
+}
+
+/// The open merge requests of `found`: as read, or read again as they are now when an earlier
+/// call read them.
+async fn current(
+    HistorySource { listing, .. }: HistorySource<'_>,
+    projects: &[ConfiguredProject],
+    key: &TicketKey,
+    found: &[Kept],
+) -> Result<Vec<ReviewSource>, Error> {
     let mut open = Vec::new();
-    while let Some(pass) = passes.next().await {
-        open.extend(pass?.into_iter().map(|found| found.review));
+    for (index, project) in projects.iter().enumerate() {
+        let mut earlier = Vec::new();
+        for (_, iid, matched) in found.iter().filter(|(of, _, _)| *of == index) {
+            match &matched.review {
+                Some(review) => open.push(review.clone()),
+                None => earlier.push(HistoryCandidate {
+                    iid: iid.clone(),
+                    keys: vec![key.clone()],
+                    updated_at_ms: matched.updated,
+                }),
+            }
+        }
+        if earlier.is_empty() {
+            continue;
+        }
+        let verified = listing
+            .verify_history_candidates(project.clone(), earlier)
+            .await?;
+        open.extend(
+            verified
+                .into_iter()
+                .map(|matched| matched.review)
+                .filter(|review| review.state == MergeRequestState::Open),
+        );
     }
-    if !open.is_empty() {
-        return Ok(open);
-    }
+    Ok(open)
+}
+
+/// The closed and merged merge requests that name `key`, after the stored history of each
+/// project is brought up to date. Projects and candidates are read [`AT_ONCE`] at a time.
+async fn closed_matches(
+    store: &(impl ProjectHistoryStore + ?Sized),
+    source: HistorySource<'_>,
+    projects: &[ConfiguredProject],
+    key: &TicketKey,
+) -> Result<Vec<ReviewSource>, Error> {
     let passes: Vec<_> = projects
         .iter()
-        .map(|project| stored_matches(store, source, project, key, saved))
+        .map(|project| stored_matches(store, source, project, key))
         .collect();
     let mut passes = stream::iter(passes).buffered(AT_ONCE).enumerate();
     let mut found = Vec::new();
@@ -268,19 +508,20 @@ async fn stored_matches(
     source: HistorySource<'_>,
     project: &ConfiguredProject,
     key: &TicketKey,
-    saved: &AtomicBool,
 ) -> Result<(Vec<ReviewSource>, Vec<HistoryCandidate>), Error> {
     let texts = source.texts;
-    let caught = catch_up(
+    let mut changes = Changes::new(HashSet::from([key.clone()]));
+    catch_up(
         store,
         source,
         project,
         None,
-        slice::from_ref(key),
+        &mut changes,
         HISTORY_PAGES,
-        saved,
+        &AtomicBool::new(false),
     )
     .await?;
+    let caught = changes.verify(source.listing, project).await?;
     let candidates = store
         .project_history_candidates(project.clone(), vec![key.clone()])
         .await?
@@ -297,14 +538,4 @@ async fn stored_matches(
         caught.into_iter().map(|found| found.review).collect(),
         candidates,
     ))
-}
-
-/// The Git host's list can move while a lookup reads it, and the stored history can be cleared
-/// while a lookup saves to it. Asking again answers, so the lookup reports that it has not
-/// finished rather than a conflict with the caller.
-fn retryable(texts: &'static ProviderTexts, error: Error) -> Error {
-    match error {
-        Error::Conflict => Error::Provider(texts.problem(ProblemKind::Unfinished, None)),
-        error => error,
-    }
 }

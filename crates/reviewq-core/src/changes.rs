@@ -40,6 +40,7 @@ mod paths;
 mod revision;
 mod search;
 mod source;
+pub mod spool;
 
 const FILE_CURSOR: &[u8] = b"reviewq-changes-files-v1";
 const DISCUSSION_CURSOR: &[u8] = b"reviewq-changes-discussions-v3";

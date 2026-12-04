@@ -67,6 +67,10 @@ pub enum ReviewFilter {
 #[derive(schemars::JsonSchema)]
 pub struct GetReview {
     pub target: String,
+    /// The cursor an answer whose state is unfinished gave: the same input with it goes on
+    /// with the lookup of target. It is not part of the input a submissionId names.
+    #[serde(default, skip_serializing)]
+    pub lookup_cursor: Option<PageCursor>,
     pub session_key: Option<SessionKey>,
     pub offset: Option<u32>,
     pub limit: Option<u16>,
@@ -106,6 +110,10 @@ pub enum ReportRead {
 #[derive(schemars::JsonSchema)]
 pub struct GetFindings {
     pub target: String,
+    /// The cursor an answer whose state is unfinished gave: the same input with it goes on
+    /// with the lookup of target. It is not part of the input a submissionId names.
+    #[serde(default, skip_serializing)]
+    pub lookup_cursor: Option<PageCursor>,
     pub session_key: Option<SessionKey>,
     pub receipt_id: Option<ResourceId>,
     pub state: Option<FindingState>,
@@ -131,6 +139,10 @@ pub enum FindingState {
 #[derive(schemars::JsonSchema)]
 pub struct ReadAgentTranscript {
     pub target: String,
+    /// The cursor an answer whose state is unfinished gave: the same input with it goes on
+    /// with the lookup of target. It is not part of the input a submissionId names.
+    #[serde(default, skip_serializing)]
+    pub lookup_cursor: Option<PageCursor>,
     pub session_key: Option<SessionKey>,
     pub read: TranscriptRead,
 }
@@ -168,6 +180,10 @@ pub enum TranscriptRead {
 #[derive(schemars::JsonSchema)]
 pub struct SendAgentMessage {
     pub target: String,
+    /// The cursor an answer whose state is unfinished gave: the same input with it goes on
+    /// with the lookup of target. It is not part of the input a submissionId names.
+    #[serde(default, skip_serializing)]
+    pub lookup_cursor: Option<PageCursor>,
     pub session_key: Option<SessionKey>,
     pub submission_id: SubmissionId,
     pub text: MessageText,
@@ -179,6 +195,10 @@ pub struct SendAgentMessage {
 #[derive(schemars::JsonSchema)]
 pub struct StartReview {
     pub target: String,
+    /// The cursor an answer whose state is unfinished gave: the same input with it goes on
+    /// with the lookup of target. It is not part of the input a submissionId names.
+    #[serde(default, skip_serializing)]
+    pub lookup_cursor: Option<PageCursor>,
     pub provider: ProviderId,
     pub submission_id: SubmissionId,
     pub expected_sha: Option<GitSha>,
@@ -193,6 +213,10 @@ pub struct StartReview {
 #[derive(schemars::JsonSchema)]
 pub struct SetThreadFollowups {
     pub target: String,
+    /// The cursor an answer whose state is unfinished gave: the same input with it goes on
+    /// with the lookup of target. It is not part of the input a submissionId names.
+    #[serde(default, skip_serializing)]
+    pub lookup_cursor: Option<PageCursor>,
     pub session_key: Option<SessionKey>,
     pub run_id: Option<RunId>,
     pub action: FollowupAction,
@@ -217,6 +241,10 @@ pub enum FollowupAction {
 #[derive(schemars::JsonSchema)]
 pub struct AnswerAgentQuestion {
     pub target: String,
+    /// The cursor an answer whose state is unfinished gave: the same input with it goes on
+    /// with the lookup of target. It is not part of the input a submissionId names.
+    #[serde(default, skip_serializing)]
+    pub lookup_cursor: Option<PageCursor>,
     pub session_key: Option<SessionKey>,
     pub request_id: ResourceId,
     pub submission_id: SubmissionId,

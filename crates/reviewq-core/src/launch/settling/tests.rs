@@ -26,7 +26,6 @@ async fn a_launch_whose_turn_shows_late_stays_starting_then_runs_with_its_pass()
     std::fs::set_permissions(temp.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
     let core = Core::open(crate::Options {
         database: AbsolutePath::from_canonical(temp.path().join("q.sqlite3")).unwrap(),
-        cursor_key: [0; 32],
         sends_allowed: false,
         validation: false,
         stopping: tokio::sync::watch::channel(false).1,

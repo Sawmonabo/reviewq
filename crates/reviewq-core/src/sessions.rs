@@ -21,7 +21,7 @@ pub use delivery::{
     FollowupResume, ObservedInput, RecoverableDelivery, ReplyWait, WrittenTo, deliver_one,
 };
 pub use linking::{
-    HookSession, RegisterLead, Registration, SelectedLead, ensure_lead, lead_for_run,
+    HookSession, ProvenLink, RegisterLead, Registration, SelectedLead, ensure_lead, lead_for_run,
     lead_of_registered_session, link_proven, run_lead, runs_with_subagent, subagent_recordings,
 };
 pub use messages::{

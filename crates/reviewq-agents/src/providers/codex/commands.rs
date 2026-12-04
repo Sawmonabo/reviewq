@@ -8,12 +8,12 @@ use std::io::Write;
 use reviewq_core::providers::agents::commands::{
     AgentCommand, ArgKind, CommandArg, DaemonClient, DaemonRequest, RequestLimit, TerminalClaim,
 };
-use reviewq_protocol::ids::{AgentSessionId, ResourceId, TurnId};
+use reviewq_protocol::ids::{AgentSessionId, PageCursor, ResourceId, TurnId};
 use reviewq_protocol::tools::calls::{CompactionRequest, StopCheckRequest};
 use serde::Deserialize;
 
 use crate::commands::{Answer, Failure, INPUT_LIMIT, forward, read_input, text};
-use crate::link::{HooksNotice, link_result, link_text};
+use crate::link::{HooksNotice, LinkReply, link_result, link_text};
 use crate::providers::codex::descriptor::DESCRIPTOR;
 use crate::providers::codex::routes::{self, REGISTRATION, REMINDER, STOP_CHECK};
 
@@ -84,19 +84,26 @@ pub(crate) async fn link(daemon: &dyn DaemonClient, target: String) -> Result<()
         .ok()
         .and_then(|id| id.parse().ok())
         .ok_or("Run reviewq link from inside the Codex conversation you want to link.")?;
-    let body = serde_json::to_vec(&serde_json::json!({
-        "protocolVersion": 1, "threadId": thread.as_str(), "target": target
-    }))?;
-    let reply = daemon
-        .post(DaemonRequest {
-            path: routes::LINK.to_owned(),
-            body,
-            proof: None,
-            reply_limit: LINK_REPLY_LIMIT,
-            per_try: RequestLimit::Client,
-        })
-        .await?;
-    let linked = link_result(reply.status, &reply.body)?;
+    let mut cursor = None::<PageCursor>;
+    let linked = loop {
+        let body = serde_json::to_vec(&serde_json::json!({
+            "protocolVersion": 1, "threadId": thread.as_str(), "target": target, "cursor": cursor
+        }))?;
+        let reply = daemon
+            .post(DaemonRequest {
+                path: routes::LINK.to_owned(),
+                body,
+                proof: None,
+                reply_limit: LINK_REPLY_LIMIT,
+                per_try: RequestLimit::Client,
+            })
+            .await?;
+        match link_result(reply.status, &reply.body)? {
+            LinkReply::Linked(linked) => break linked,
+            // The lookup goes on from where the last request stopped.
+            LinkReply::Unfinished(next) => cursor = Some(next),
+        }
+    };
     println!(
         "{}",
         link_text(&daemon.browser_address()?, &linked, DESCRIPTOR.name)?

@@ -425,6 +425,29 @@ pub(crate) async fn request(
     Ok(())
 }
 
+/// Sends `body` to the control route `route` of the ready service of the data directory
+/// `data_dir`, and returns its reply.
+pub(crate) async fn reply(
+    data_dir: &Path,
+    route: ControlRoute,
+    body: &[u8],
+) -> Result<Vec<u8>, Failure> {
+    let endpoint = read_endpoint(data_dir)?;
+    let endpoint = endpoint.control();
+    let client = client()?;
+    let status = call(&client, endpoint, STATUS).await?;
+    verify_ready(endpoint, &status)?;
+    signed(
+        &client,
+        endpoint,
+        route.method,
+        route.path,
+        body,
+        route.reply_limit,
+    )
+    .await
+}
+
 /// One signed request with no body to the control route `route`, as `signed` sends it.
 pub(crate) async fn call(
     client: &Client,

@@ -1,24 +1,54 @@
 //! Authenticated GitLab people search and saved reviewer identity reads.
 
+use std::collections::HashSet;
+
 use futures_util::{StreamExt, TryStreamExt, stream};
 use reviewq_core::Error;
 use reviewq_core::providers::connections::{
     CatalogItem, CatalogPage, CatalogQuery, CatalogReviewer,
 };
-use reviewq_core::providers::safe_label;
+use reviewq_core::providers::paging::Position;
+use reviewq_core::providers::{safe_label, shown_label};
+use serde::{Deserialize, Serialize};
+use url::Url;
 
-use super::client::{GitLab, METADATA_LIMIT, User, next_page, number, valid_id};
+use super::client::{GitLab, METADATA_LIMIT, User, next_page, number, refused, valid_id};
 
 const PAGE_SIZE: usize = 20;
-const MAX_PAGES: u32 = 100;
+
+/// Where the reviewer catalog goes on.
+#[derive(Deserialize, Serialize)]
+enum ReviewerPlace {
+    /// The saved reviewers from `offset`.
+    Saved { offset: usize },
+    /// GitLab's keyset pages in ID order: its next link's query, and the last ID read.
+    Keyset {
+        query: Option<String>,
+        last: Option<u64>,
+    },
+    /// GitLab's offset page `page` in ID order, when it refused keyset pages for the search.
+    Offset { page: u32, last: Option<u64> },
+}
 
 impl GitLab {
+    /// One page of people for the reviewer search: the saved reviewers, one person by
+    /// `#number`, or GitLab's user search. An `@handle` search reads on until the page holds
+    /// 20 matching usernames or the search ends.
     pub(super) async fn reviewer_catalog(&self, query: CatalogQuery) -> Result<CatalogPage, Error> {
-        if !query.states.is_empty() || query.offset >= MAX_PAGES {
+        if !query.states.is_empty() {
             return Err(Error::InvalidRequest);
         }
+        let place = query
+            .position
+            .as_ref()
+            .map(Position::read::<ReviewerPlace>)
+            .transpose()?;
         let Some(term) = query.text.as_deref().map(str::trim) else {
-            let start = query.offset as usize * PAGE_SIZE;
+            let start = match place {
+                None => 0,
+                Some(ReviewerPlace::Saved { offset }) => offset,
+                Some(_) => return Err(Error::CursorExpired),
+            };
             let count = query.saved_reviewer_ids.len();
             let ids = query
                 .saved_reviewer_ids
@@ -32,13 +62,19 @@ impl GitLab {
                 .try_filter_map(|item| async move { Ok(item) })
                 .try_collect::<Vec<_>>()
                 .await?;
-            let next = (start + PAGE_SIZE < count).then_some(query.offset + 1);
+            let next = (start + PAGE_SIZE < count)
+                .then(|| {
+                    Position::new(&ReviewerPlace::Saved {
+                        offset: start + PAGE_SIZE,
+                    })
+                })
+                .transpose()?;
             return Ok(CatalogPage { items, next });
         };
 
         let number = term.strip_prefix('#').unwrap_or(term);
         if !number.is_empty() && number.bytes().all(|ch| ch.is_ascii_digit()) {
-            if query.offset != 0 {
+            if place.is_some() {
                 return Err(Error::InvalidRequest);
             }
             let id = number.parse::<u64>().ok().filter(|id| valid_id(*id));
@@ -69,9 +105,8 @@ impl GitLab {
             });
         }
 
-        let page = query.offset + 1;
-        let mut url = self.url("api/v4/users")?;
-        url.query_pairs_mut()
+        let mut base = self.url("api/v4/users")?;
+        base.query_pairs_mut()
             .append_pair(
                 if public_email {
                     "public_email"
@@ -80,47 +115,120 @@ impl GitLab {
                 },
                 text,
             )
-            .append_pair("page", &page.to_string())
+            .append_pair("order_by", "id")
+            .append_pair("sort", "desc")
             .append_pair("per_page", &PAGE_SIZE.to_string());
-        let (headers, body) = self.get(url, METADATA_LIMIT).await?;
-        let people: Vec<User> = serde_json::from_slice(&body).map_err(|_| Error::Unavailable)?;
-        if !people.iter().all(named) {
-            return Err(Error::Unavailable);
-        }
-        if people.len() > PAGE_SIZE {
-            return Err(Error::PayloadTooLarge);
-        }
-        let next = next_page(&headers, page)?
-            .filter(|_| !people.is_empty() && page < MAX_PAGES)
-            .map(|_| page);
-        let items = if public_email {
-            stream::iter(people.into_iter().map(|user| self.reviewer(user.id)))
-                .buffered(4)
-                .try_filter_map(|item| async move {
-                    Ok(item.filter(|item| {
-                        item.reviewer
-                            .as_ref()
-                            .and_then(|reviewer| reviewer.public_email.as_deref())
-                            .is_some_and(|email| email.eq_ignore_ascii_case(text))
-                    }))
-                })
-                .try_collect::<Vec<_>>()
-                .await?
-        } else {
-            let handle = handle.map(str::to_lowercase);
-            people
-                .into_iter()
-                .filter(|user| {
-                    handle.as_ref().is_none_or(|handle| {
-                        user.username
-                            .as_deref()
-                            .is_some_and(|name| name.to_lowercase().contains(handle))
+        let handle = handle.map(str::to_lowercase);
+        let mut place = place.unwrap_or(ReviewerPlace::Keyset {
+            query: None,
+            last: None,
+        });
+        let mut items = Vec::new();
+        loop {
+            let (people, next) = self.user_page(&base, place).await?;
+            if public_email {
+                let found = stream::iter(people.into_iter().map(|user| self.reviewer(user.id)))
+                    .buffered(4)
+                    .try_filter_map(|item| async move {
+                        Ok(item.filter(|item| {
+                            item.reviewer
+                                .as_ref()
+                                .and_then(|reviewer| reviewer.public_email.as_deref())
+                                .is_some_and(|email| email.eq_ignore_ascii_case(text))
+                        }))
                     })
-                })
-                .map(reviewer_item)
-                .collect::<Result<Vec<_>, _>>()?
+                    .try_collect::<Vec<_>>()
+                    .await?;
+                items.extend(found);
+            } else {
+                items.extend(
+                    people
+                        .into_iter()
+                        .filter(|user| {
+                            handle.as_ref().is_none_or(|handle| {
+                                user.username
+                                    .as_deref()
+                                    .is_some_and(|name| name.to_lowercase().contains(handle))
+                            })
+                        })
+                        .filter_map(reviewer_item),
+                );
+            }
+            match next {
+                Some(next) if handle.is_some() && items.len() < PAGE_SIZE => place = next,
+                next => {
+                    return Ok(CatalogPage {
+                        items,
+                        next: next.as_ref().map(Position::new).transpose()?,
+                    });
+                }
+            }
+        }
+    }
+
+    /// One page of GitLab's user search at `place`, each person below the last ID read once,
+    /// and the place after it. A search GitLab will not page by keyset, or a next link that
+    /// names the same request, goes on by offset pages.
+    async fn user_page(
+        &self,
+        base: &Url,
+        place: ReviewerPlace,
+    ) -> Result<(Vec<User>, Option<ReviewerPlace>), Error> {
+        let (rows, last, next) = match place {
+            ReviewerPlace::Keyset { query, last } => {
+                let mut url = base.clone();
+                match &query {
+                    Some(query) => url.set_query(Some(query)),
+                    None => {
+                        url.query_pairs_mut().append_pair("pagination", "keyset");
+                    }
+                }
+                let (headers, rows) = match self.get_page::<Vec<User>>(url.clone()).await {
+                    Err(error) if query.is_none() && refused(&error) => {
+                        return Box::pin(
+                            self.user_page(base, ReviewerPlace::Offset { page: 1, last }),
+                        )
+                        .await;
+                    }
+                    result => result?,
+                };
+                let next = match self.linked(&url, &headers) {
+                    None => None,
+                    Some(next) if next.query() == url.query() => {
+                        Some(ReviewerPlace::Offset { page: 1, last })
+                    }
+                    Some(next) => Some(ReviewerPlace::Keyset {
+                        query: next.query().map(str::to_owned),
+                        last,
+                    }),
+                };
+                (rows, last, next)
+            }
+            ReviewerPlace::Offset { page, last } => {
+                let mut url = base.clone();
+                url.query_pairs_mut().append_pair("page", &page.to_string());
+                let (headers, rows) = self.get_page::<Vec<User>>(url).await?;
+                let next =
+                    next_page(&headers, page).map(|page| ReviewerPlace::Offset { page, last });
+                (rows, last, next)
+            }
+            ReviewerPlace::Saved { .. } => return Err(Error::CursorExpired),
         };
-        Ok(CatalogPage { items, next })
+        let mut ids = HashSet::with_capacity(rows.len());
+        let rows = rows
+            .into_iter()
+            .filter(|user| last.is_none_or(|last| user.id < last) && ids.insert(user.id))
+            .collect::<Vec<_>>();
+        let lowest = rows.iter().map(|user| user.id).min().or(last);
+        let next = next.map(|next| match next {
+            ReviewerPlace::Keyset { query, .. } => ReviewerPlace::Keyset {
+                query,
+                last: lowest,
+            },
+            ReviewerPlace::Offset { page, .. } => ReviewerPlace::Offset { page, last: lowest },
+            saved @ ReviewerPlace::Saved { .. } => saved,
+        });
+        Ok((rows, next))
     }
 
     async fn reviewer(&self, id: u64) -> Result<Option<CatalogItem>, Error> {
@@ -135,28 +243,27 @@ impl GitLab {
             Err(Error::NotFound) => return Ok(None),
             Err(error) => return Err(error),
         };
-        if !named(&person) {
-            return Err(Error::Unavailable);
-        }
         if person.id != id {
             return Err(Error::Conflict);
         }
-        reviewer_item(person).map(Some)
+        Ok(reviewer_item(person))
     }
 }
 
-/// Whether GitLab sent the person's username and name, which a reviewer is shown with.
-fn named(user: &User) -> bool {
-    user.username.is_some() && user.name.is_some()
-}
-
-fn reviewer_item(user: User) -> Result<CatalogItem, Error> {
+/// A person as a reviewer row; `None` without a username to show, which a reviewer is known
+/// by. A blank or missing name shows the username.
+fn reviewer_item(user: User) -> Option<CatalogItem> {
+    let username = user
+        .username
+        .as_deref()
+        .map(|name| shown_label(name, 256, ""))
+        .filter(|name| !name.is_empty())?;
     if !valid_id(user.id) {
-        return Err(Error::Unavailable);
+        return None;
     }
-    Ok(CatalogItem {
+    Some(CatalogItem {
         id: user.id.to_string(),
-        label: safe_label(user.name.as_deref().ok_or(Error::Unavailable)?, 512)?,
+        label: shown_label(user.name.as_deref().unwrap_or_default(), 512, &username),
         path: None,
         board_id: None,
         state: None,
@@ -164,7 +271,7 @@ fn reviewer_item(user: User) -> Result<CatalogItem, Error> {
         status_ids: Vec::new(),
         estimate_field: None,
         reviewer: Some(CatalogReviewer {
-            username: safe_label(user.username.as_deref().ok_or(Error::Unavailable)?, 256)?,
+            username,
             public_email: user
                 .public_email
                 .and_then(|email| safe_label(&email, 320).ok()),

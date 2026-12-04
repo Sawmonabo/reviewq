@@ -6,11 +6,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use futures_util::future::BoxFuture;
-use reviewq_protocol::api::queue::MergeRequestState;
 use reviewq_protocol::ids::TicketKey;
 use reviewq_protocol::ids::numbers::Revision;
 use reviewq_protocol::ids::provider::MergeRequestIid;
-use reviewq_utils::text::with_full_stop;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::error::ProblemKind;
@@ -20,7 +18,7 @@ use crate::providers::git_hosting::provider::{
 };
 use crate::providers::git_hosting::reviews::ConfiguredProject;
 use crate::providers::git_hosting::update_seek::UpdateSeek;
-use crate::queue::refresh::{MAX_PUBLICATION_REVIEWS, MatchedReview};
+use crate::queue::refresh::MatchedReview;
 use crate::rows::{parse, parsed, text};
 use crate::settings;
 use crate::{Core, Error};
@@ -34,7 +32,7 @@ pub(super) const HISTORY_PAGES: u32 = 2_000;
 
 /// As many pages as a refresh reads of a project's history when none of its tickets needs it,
 /// so keeping the history current never holds the queue back.
-const SPARE_PAGES: u32 = 20;
+pub(super) const SPARE_PAGES: u32 = 20;
 
 /// How long a change the Git host stamped may take to show in its lists: the Git host stamps an
 /// update when it begins to save it, so a list read in that time may not hold it yet.
@@ -43,8 +41,6 @@ const OVERLAP_MS: i64 = 60_000;
 /// The overlap of the open pass's read of what changed when the Git host's answer had no
 /// `Date`, and ReviewQ's own clock, which may be off from the Git host's, stands in for it.
 const LOCAL_OVERLAP_MS: i64 = 10 * 60_000;
-
-const MAX_PAGE_SIZE: usize = 100;
 
 /// Where the stored history of one project stood when a scan of it began.
 #[derive(Clone, Copy, Debug)]
@@ -129,9 +125,6 @@ impl ProjectHistoryStore for Core {
         page: HistoryPage,
     ) -> BoxFuture<'_, Result<(), Error>> {
         Box::pin(async move {
-            if page.rows.len() > MAX_PAGE_SIZE {
-                return Err(Error::PayloadTooLarge);
-            }
             // Most pages re-read only the overlap with what is stored, so a read decides first
             // and the write lock is taken only for a page that changes something.
             let read = project.clone();
@@ -166,9 +159,6 @@ impl ProjectHistoryStore for Core {
         keys: Vec<TicketKey>,
     ) -> BoxFuture<'_, Result<Option<Vec<HistoryCandidate>>, Error>> {
         Box::pin(async move {
-            if keys.len() > 8192 {
-                return Err(Error::PayloadTooLarge);
-            }
             self.store()
                 .read(move |db| {
                     if position(db, &project)?.is_none() {
@@ -190,53 +180,32 @@ pub(super) struct HistorySource<'a> {
     pub(super) short_name: &'static str,
 }
 
-/// What a read of a project's changes found of the watched tickets: the open merge requests
-/// that name one of them, as each was read last.
-struct Changes<'a> {
-    watch: &'a HashSet<TicketKey>,
+/// What a read of a project's changes notes of the open merge requests that name a watched
+/// ticket, each as it was read last.
+pub(super) trait Watch: Send {
+    /// Notes the open rows of `rows` that name a watched ticket, and forgets one noted before
+    /// that no longer does.
+    fn note<'a>(&'a mut self, rows: &'a [ProjectHistoryRow]) -> BoxFuture<'a, Result<(), Error>>;
+}
+
+/// The watched tickets of one lookup, and what a read of a project's changes found of them, in
+/// memory: a lookup watches one ticket.
+pub(super) struct Changes {
+    watch: HashSet<TicketKey>,
     /// Each noted merge request's watched keys and update time, by IID.
     open: BTreeMap<MergeRequestIid, (Vec<TicketKey>, i64)>,
 }
 
-impl<'a> Changes<'a> {
-    fn new(watch: &'a HashSet<TicketKey>) -> Self {
+impl Changes {
+    pub(super) fn new(watch: HashSet<TicketKey>) -> Self {
         Self {
             watch,
             open: BTreeMap::new(),
         }
     }
 
-    /// Reads the page `seek` points at, moves it on, and notes the watched open rows.
-    async fn read(
-        &mut self,
-        source: &dyn ReviewListing,
-        project: &ConfiguredProject,
-        seek: &mut UpdateSeek,
-    ) -> Result<ProjectHistoryPage, Error> {
-        let observed = source
-            .project_history_page(project.clone(), seek.clone())
-            .await?;
-        seek.clone_from(&observed.next);
-        for row in &observed.rows {
-            let named: Vec<_> = row
-                .keys
-                .iter()
-                .filter(|key| !row.closed && self.watch.contains(*key))
-                .cloned()
-                .collect();
-            // A merge request read again later is as that later row says.
-            if named.is_empty() {
-                self.open.remove(&row.iid);
-            } else {
-                self.open
-                    .insert(row.iid.clone(), (named, row.updated_at_ms));
-            }
-        }
-        Ok(observed)
-    }
-
     /// The noted merge requests in their current state that still name a watched ticket.
-    async fn verify(
+    pub(super) async fn verify(
         self,
         source: &dyn ReviewListing,
         project: &ConfiguredProject,
@@ -259,115 +228,62 @@ impl<'a> Changes<'a> {
     }
 }
 
-/// The open merge requests of `project` that name one of `keys`, for a ticket lookup and the
-/// queue refresh alike. It needs no stored history. The Git host lists a merge request it is
-/// merging apart from the open ones, and records the move between the two lists as an update,
-/// so one that moved between the reads of the two lists, and is in neither, is among what
-/// changed since the first read began. Those changes are read once, unsaved, and an open merge
-/// request among them that names a key but was not listed is read again and included. More
-/// changes than [`HISTORY_PAGES`] hold in that time are `PayloadTooLarge`.
-pub(super) async fn open_matches(
-    HistorySource {
-        listing: source,
-        short_name,
-        ..
-    }: HistorySource<'_>,
-    project: &ConfiguredProject,
-    keys: Vec<TicketKey>,
-) -> Result<Vec<MatchedReview>, Error> {
-    let watch: HashSet<_> = keys.iter().cloned().collect();
-    let listing = source.ticket_reviews(project.clone(), keys).await?;
-    let mut open = listing.reviews;
-    let since = match listing.listed_at_ms {
-        Some(listed_at) => listed_at.saturating_sub(OVERLAP_MS),
-        None => local_now_ms(short_name)?.saturating_sub(LOCAL_OVERLAP_MS),
-    };
-    let mut changes = Changes::new(&watch);
-    let mut seek = UpdateSeek::new(Some(since));
-    for _ in 0..HISTORY_PAGES {
-        if !changes.read(source, project, &mut seek).await?.more {
-            for listed in &open {
-                changes.open.remove(listed.review.identity.iid());
+impl Watch for Changes {
+    fn note<'a>(&'a mut self, rows: &'a [ProjectHistoryRow]) -> BoxFuture<'a, Result<(), Error>> {
+        Box::pin(async move {
+            for row in rows {
+                let named: Vec<_> = row
+                    .keys
+                    .iter()
+                    .filter(|key| !row.closed && self.watch.contains(*key))
+                    .cloned()
+                    .collect();
+                // A merge request read again later is as that later row says.
+                if named.is_empty() {
+                    self.open.remove(&row.iid);
+                } else {
+                    self.open
+                        .insert(row.iid.clone(), (named, row.updated_at_ms));
+                }
             }
-            // One closed since is not open now; the saved scan before the closed pass holds it.
-            open.extend(
-                changes
-                    .verify(source, project)
-                    .await?
-                    .into_iter()
-                    .filter(|found| found.review.state == MergeRequestState::Open),
-            );
-            return Ok(open);
-        }
+            Ok(())
+        })
     }
-    // Nothing of this read is kept, so asking again would read as much: past the limit.
-    Err(Error::PayloadTooLarge)
 }
 
-/// The refresh's closed pass for the `keys` its open pass matched none of: the merge requests
-/// of `project` that name one of them, from its stored history brought up to date first by
-/// [`catch_up`]. One found open there is open now too, and is answered as it is. With no key
-/// left the answer needs no history, so the refresh only moves it on by [`SPARE_PAGES`] and
-/// publishes whatever that read does: one that stops short is progress, and any other failure
-/// there is written to the service log.
-pub(super) async fn closed_matches(
-    store: &(impl ProjectHistoryStore + ?Sized),
-    source: HistorySource<'_>,
+/// Where an open pass reads what changed from, given the Git host's clock when it answered the
+/// first read of the open list and of the list being merged: a little before the earlier, or
+/// further before ReviewQ's own clock when the Git host sent neither. `short_name` names the Git
+/// host in the service log.
+pub(super) fn changes_since(
+    opened_at: Option<i64>,
+    locked_at: Option<i64>,
+    short_name: &str,
+) -> Result<i64, Error> {
+    let listed_at_ms = match (opened_at, locked_at) {
+        (Some(opened), Some(locked)) => Some(opened.min(locked)),
+        (opened, locked) => opened.or(locked),
+    };
+    Ok(match listed_at_ms {
+        Some(listed_at) => listed_at.saturating_sub(OVERLAP_MS),
+        None => local_now_ms(short_name)?.saturating_sub(LOCAL_OVERLAP_MS),
+    })
+}
+
+/// Reads the page `seek` points at of what changed in `project`, moves `seek` on, and notes the
+/// watched open rows in `watch`.
+pub(super) async fn read_changes(
+    watch: &mut dyn Watch,
+    source: &dyn ReviewListing,
     project: &ConfiguredProject,
-    keys: Vec<TicketKey>,
-    settings: Revision,
-) -> Result<Vec<MatchedReview>, Error> {
-    if keys.is_empty() {
-        let read = catch_up(
-            store,
-            source,
-            project,
-            Some(settings),
-            &[],
-            SPARE_PAGES,
-            &AtomicBool::new(false),
-        )
-        .await;
-        if let Err(error) = read
-            && error.kind() != Some(ProblemKind::Unfinished)
-        {
-            eprintln!(
-                "The refresh left the history of {} project {} as it stood. {}",
-                source.short_name,
-                project.project_id,
-                with_full_stop(&error.to_string())
-            );
-        }
-        return Ok(Vec::new());
-    }
-    let mut found = catch_up(
-        store,
-        source,
-        project,
-        Some(settings),
-        &keys,
-        HISTORY_PAGES,
-        &AtomicBool::new(false),
-    )
-    .await?;
-    let candidates = store
-        .project_history_candidates(project.clone(), keys)
-        .await?
-        .ok_or(Error::StaleRevision)?
-        .into_iter()
-        .filter(|candidate| {
-            found
-                .iter()
-                .all(|known| *known.review.identity.iid() != candidate.iid)
-        })
-        .collect();
-    found.extend(
-        source
-            .listing
-            .verify_history_candidates(project.clone(), candidates)
-            .await?,
-    );
-    Ok(found)
+    seek: &mut UpdateSeek,
+) -> Result<ProjectHistoryPage, Error> {
+    let observed = source
+        .project_history_page(project.clone(), seek.clone())
+        .await?;
+    seek.clone_from(&observed.next);
+    watch.note(&observed.rows).await?;
+    Ok(observed)
 }
 
 /// Brings the stored history of `project` up to date, oldest change first, and saves each page
@@ -389,11 +305,12 @@ pub(super) async fn closed_matches(
 /// without the overlap, but only a scan that began within the stored history moves the
 /// watermark, so the next scan after one that read to the end reads the overlap again.
 ///
-/// It runs before a closed pass for `keys`, which no merge request the open pass listed names,
-/// and answers the merge requests the scan read open naming one of them, in their current
-/// state. One still open was reopened after the open pass ran, which the closed pass would miss
-/// as the history no longer holds it as closed. One closed since the scan read it is not in the
-/// history yet. It is `Unfinished` once it has read `pages`: what it read is saved, so the next
+/// It runs before a closed pass for the tickets `changes` watches, which no merge request the
+/// open pass listed names, and notes there the merge requests the scan read open naming one of
+/// them, for the caller to read in their current state. One still open was reopened after the
+/// open pass ran, which the closed pass would miss as the history no longer holds it as closed.
+/// One closed since the scan read it is not in the history yet. It is `Unfinished` once it has
+/// read `pages`: what it read is saved, so the next
 /// scan goes on from there. It sets `saved` once it has saved a page with more after it, from
 /// where a scan cut short there goes on.
 pub(super) async fn catch_up(
@@ -405,10 +322,10 @@ pub(super) async fn catch_up(
     }: HistorySource<'_>,
     project: &ConfiguredProject,
     settings: Option<Revision>,
-    keys: &[TicketKey],
+    changes: &mut dyn Watch,
     pages: u32,
     saved: &AtomicBool,
-) -> Result<Vec<MatchedReview>, Error> {
+) -> Result<(), Error> {
     let start = store.project_history_start(project.clone()).await?;
     if settings.is_some_and(|settings| settings != start.settings) {
         return Err(Error::StaleRevision);
@@ -418,14 +335,12 @@ pub(super) async fn catch_up(
             .resume
             .map_or(watermark, |resume| resume.max(watermark))
     });
-    let watch: HashSet<_> = keys.iter().cloned().collect();
-    let mut changes = Changes::new(&watch);
     let mut seek = UpdateSeek::new(from);
     // The newest update of the project and of the first page, once read, which came back
     // before every page read since was asked for; until then a page counts on itself only.
     let mut bound = None::<Option<i64>>;
     for _ in 0..pages {
-        let observed = changes.read(source, project, &mut seek).await?;
+        let observed = read_changes(changes, source, project, &mut seek).await?;
         let own = observed.rows.iter().map(|row| row.updated_at_ms).max();
         // The first page of several is read again once the project's newest update is known,
         // and not saved: saved, where it ends would be stored as where the next scan resumes
@@ -453,7 +368,7 @@ pub(super) async fn catch_up(
         };
         store.save_project_history(project.clone(), page).await?;
         if !observed.more {
-            return changes.verify(source, project).await;
+            return Ok(());
         }
         // Still counting through the moment the scan began at, it has saved nothing a scan
         // after it would start further on from.
@@ -659,19 +574,15 @@ fn candidates(
          FROM json_each(?3) q JOIN project_history_keys m ON m.ticket_key=q.value
          JOIN project_history_rows r USING(origin,project_id,iid)
          WHERE (m.origin,m.project_id)=(?1,?2)
-         GROUP BY length(m.iid),m.iid ORDER BY length(m.iid),m.iid LIMIT ?4",
+         GROUP BY length(m.iid),m.iid ORDER BY length(m.iid),m.iid",
     )?;
     let mut rows = query.query(params![
         project.origin.as_str(),
         project.project_id.as_str(),
         wanted,
-        MAX_PUBLICATION_REVIEWS as i64 + 1
     ])?;
     let mut matching = Vec::new();
     while let Some(row) = rows.next()? {
-        if matching.len() == MAX_PUBLICATION_REVIEWS {
-            return Err(Error::PayloadTooLarge);
-        }
         let keys: Vec<String> = serde_json::from_str(text(row, 1)?).map_err(|_| Error::Internal)?;
         matching.push(HistoryCandidate {
             iid: parsed(row, 0)?,

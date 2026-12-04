@@ -21,7 +21,7 @@ use rusqlite::{Connection, Row};
 pub(crate) use frontier::{capture_frontier, mark_handled};
 
 use crate::actor::Actor;
-use crate::events::Snapshot;
+use crate::events::{Snapshot, snapshot};
 use crate::queue::resolve::{ResolvedReview, resolve};
 use crate::rows::{parse, stored};
 use crate::{Core, Error};
@@ -102,12 +102,14 @@ impl Decisions<'_> {
 
     /// Saves a disposition from the terminal, from the control route's body, for the review its
     /// target names. A repeat of a saved request answers the saved result at once; otherwise the
-    /// target is resolved and both expected revisions come from the review's page read.
+    /// target is resolved and both expected revisions come from the review's page read. A target
+    /// ticket whose lookup has not finished saves nothing yet and answers the cursor the same
+    /// request goes on from.
     pub async fn save_terminal(
         &self,
         actor: Actor,
         request: dto::TerminalDecision,
-    ) -> Result<Snapshot<dto::DecisionResult>, Error> {
+    ) -> Result<Snapshot<dto::TerminalOutcome>, Error> {
         if !bounded_line(&request.target, MAX_TARGET_BYTES) {
             return Err(Error::InvalidRequest);
         }
@@ -116,6 +118,7 @@ impl Decisions<'_> {
             submission_id: submission,
             source_sha,
             disposition,
+            cursor,
         } = request;
         let replay = TerminalDecision {
             target: target.clone(),
@@ -125,13 +128,21 @@ impl Decisions<'_> {
         };
         if let Some(previous) = saving::terminal_replay(self.core, actor.clone(), replay).await? {
             return Ok(Snapshot {
-                value: project_result(previous.value)?,
+                value: dto::TerminalOutcome::Saved(project_result(previous.value)?),
                 cursor: previous.cursor,
             });
         }
-        let review = match resolve(self.core, &actor, &target).await? {
+        let review = match resolve(self.core, &actor, &target, cursor).await? {
             ResolvedReview::Review(id, _) => id,
             ResolvedReview::Alternatives(_) => return Err(Error::Conflict),
+            ResolvedReview::Unfinished(unfinished) => {
+                let outcome = dto::TerminalOutcome::Unfinished(unfinished);
+                return self
+                    .core
+                    .store()
+                    .read(move |db| snapshot(db, outcome))
+                    .await;
+            }
         };
         let page = self
             .core
@@ -152,6 +163,10 @@ impl Decisions<'_> {
             },
         )
         .await
+        .map(|saved| Snapshot {
+            value: dto::TerminalOutcome::Saved(saved.value),
+            cursor: saved.cursor,
+        })
     }
 
     /// Keeps what the review page showed for a later checkpoint save by the same actor on the

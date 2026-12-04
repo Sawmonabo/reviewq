@@ -100,15 +100,15 @@ The MCP server lists fourteen tools: the six [report tools](review-workflow.md#r
 | Tool | Input |
 | --- | --- |
 | `search_reviews` | `query?` (at most 200 characters), `filter?` (`all`, `unstarted`, `working`, `waiting`, `needs_input`, `agent_questions`, `archived`), `offset?`, `limit?` |
-| `get_review` | `target`, `sessionKey?`, `offset?`, `limit?`, `launchSubmissionId?`, `messageSubmissionId?`, `sessionCursor?`, `sessionLimit?`, `questionId?`, `report?` (`summary`, `section` or `versions`) |
-| `get_findings` | `target`, `sessionKey?`, `receiptId?`, `state?`, `kind?`, `cursor?`, `limit?` |
-| `read_agent_transcript` | `target`, `sessionKey?`, `read` (`page`, `content` or `search`) |
-| `send_agent_message` | `target`, `sessionKey?`, `submissionId`, `text`, `finding?` |
-| `start_review` | `target`, `provider`, `submissionId`, `expectedSha?`, `invocation?`, `context?`, `model?`, `effort?` |
-| `answer_agent_question` | `target`, `sessionKey?`, `requestId`, `submissionId`, `answers` |
-| `set_thread_followups` | `target`, `sessionKey?`, `runId?`, `action` (`configure`, `pause`, `resume`, `review_now`), `submissionId`, `expectedGeneration?`, `threads?`, `state?` |
+| `get_review` | `target`, `lookupCursor?`, `sessionKey?`, `offset?`, `limit?`, `launchSubmissionId?`, `messageSubmissionId?`, `sessionCursor?`, `sessionLimit?`, `questionId?`, `report?` (`summary`, `section` or `versions`) |
+| `get_findings` | `target`, `lookupCursor?`, `sessionKey?`, `receiptId?`, `state?`, `kind?`, `cursor?`, `limit?` |
+| `read_agent_transcript` | `target`, `lookupCursor?`, `sessionKey?`, `read` (`page`, `content` or `search`) |
+| `send_agent_message` | `target`, `lookupCursor?`, `sessionKey?`, `submissionId`, `text`, `finding?` |
+| `start_review` | `target`, `lookupCursor?`, `provider`, `submissionId`, `expectedSha?`, `invocation?`, `context?`, `model?`, `effort?` |
+| `answer_agent_question` | `target`, `lookupCursor?`, `sessionKey?`, `requestId`, `submissionId`, `answers` |
+| `set_thread_followups` | `target`, `lookupCursor?`, `sessionKey?`, `runId?`, `action` (`configure`, `pause`, `resume`, `review_now`), `submissionId`, `expectedGeneration?`, `threads?`, `state?` |
 
-A `target` is a configured ticket key, an MR URL or an exact `path!IID`.
+A `target` is a configured ticket key, an MR URL or an exact `path!IID`. A ticket lookup not done in 20 seconds answers `{"state":"unfinished","message","cursor"}`; the same input with that cursor as `lookupCursor` goes on from where it stopped.
 
 ## Browser launch and service readiness
 

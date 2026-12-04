@@ -166,7 +166,7 @@ impl GitLab {
         if rows.len() > usize::from(limit) {
             return Err(Error::Unavailable);
         }
-        Ok((rows, next_page(&headers, page)?))
+        Ok((rows, next_page(&headers, page)))
     }
 
     /// Opens one page of the merge request's file diffs, for its reader to read as a stream.
@@ -178,7 +178,7 @@ impl GitLab {
     ) -> Result<DiffPageResponse, Error> {
         let url = self.page_url(identity, "diffs", page, limit)?;
         let response = self.http.get(self.request(url)).await?;
-        let next = next_page(response.headers(), page)?;
+        let next = next_page(response.headers(), page);
         Ok(DiffPageResponse { response, next })
     }
 

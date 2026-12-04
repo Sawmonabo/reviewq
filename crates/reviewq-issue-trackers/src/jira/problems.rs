@@ -51,7 +51,6 @@ fn sentence(kind: ProblemKind, wait: Option<Duration>) -> Cow<'static, str> {
         ProblemKind::Unusable
         | ProblemKind::NotConnected
         | ProblemKind::Unfinished
-        | ProblemKind::TooSlow
         | ProblemKind::CatchingUp => Error::Unavailable.to_string().into(),
     }
 }

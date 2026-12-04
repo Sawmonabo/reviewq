@@ -16,24 +16,21 @@ use crate::actor::Actor;
 use crate::error::ProblemKind;
 use crate::events::{Snapshot, snapshot};
 use crate::providers::Registries;
-use crate::providers::git_hosting::MrIdentity;
-use crate::providers::git_hosting::provider::ReviewListing;
-use crate::providers::git_hosting::reviews::{ConfiguredProject, ReviewSource};
 use crate::providers::issue_trackers::provider::ScopedSprint;
 use crate::queue::Queue;
-use crate::queue::reviews::row_identity;
+use crate::queue::staging::{self, StagingKind};
 use crate::rows::{parse, parsed};
 use crate::settings::{self, ActiveConnections};
 use crate::{Core, Error};
 
-pub(crate) use collect::scoped_issues;
-pub use collect::{MatchedReview, ScopedIssue, ScopedMatch, SourceObservation};
+pub use collect::MatchedReview;
 
+mod board_reads;
+mod closed_pass;
 mod collect;
+mod open_pass;
 mod publish;
 
-/// Total compact records accepted in one atomic source publication.
-pub const MAX_PUBLICATION_REVIEWS: usize = 4096;
 /// How many attempts the table keeps, besides the newest finished and newest successful one of
 /// the current settings, which the sync state reads.
 const KEPT_ATTEMPTS: i64 = 512;
@@ -103,7 +100,6 @@ impl SourceFailure {
                 | ProblemKind::Rejected
                 | ProblemKind::Unusable
                 | ProblemKind::NotConnected
-                | ProblemKind::TooSlow
                 | ProblemKind::TicketUnverified
                 | ProblemKind::CatchingUp => Self::Unavailable,
             },
@@ -229,13 +225,15 @@ impl Queue<'_> {
             .await
     }
 
-    /// Marks an unfinished attempt after the previous service process has exited.
+    /// Marks an unfinished attempt after the previous service process has exited, and deletes
+    /// what it and every other reader had staged.
     pub async fn recover_refresh(&self, actor: Actor) -> Result<(), Error> {
         self.core
             .store()
             .write(move |tx| {
                 actor.require_operator()?;
-                refresh_restart(tx)
+                refresh_restart(tx)?;
+                staging::clear(tx)
             })
             .await
     }
@@ -281,50 +279,22 @@ impl Queue<'_> {
         self.core.store().read(move |db| receipt(db, id)).await
     }
 
-    /// Publishes a complete scan and its success together, or records a safe failure.
+    /// Publishes a complete scan staged under `owner` and its success together, or records a
+    /// safe failure. Either way what `owner` staged is deleted in the same write.
     async fn finish_refresh(
         &self,
         attempt: RefreshAttempt,
-        result: Result<SourceObservation, SourceFailure>,
+        owner: Option<i64>,
+        result: Result<bool, SourceFailure>,
     ) -> Result<(), Error> {
         self.core
             .store()
-            .write_prepared(
-                move |db| {
-                    publish::prepare(db, result.as_ref().ok())?;
-                    Ok(result)
-                },
-                move |tx, result| {
-                    finish(tx, attempt, result)?;
-                    publish::clear(tx)
-                },
-            )
-            .await
-    }
-
-    async fn retained_reviews(&self, attempt: RefreshAttempt) -> Result<Vec<MrIdentity>, Error> {
-        self.core
-            .store()
-            .read(move |db| {
-                if settings::revision(db)? != attempt.settings_revision {
-                    return Err(Error::StaleRevision);
+            .write(move |tx| {
+                finish(tx, attempt, owner, result)?;
+                match owner {
+                    Some(owner) => staging::close(tx, owner),
+                    None => Ok(()),
                 }
-                let mut query = db.prepare_cached(
-                    "SELECT origin,project_id,iid FROM reviews AS r
-                     WHERE r.origin=(SELECT origin FROM connections WHERE kind='git_hosting')
-                     AND r.state<>'merged'
-                     AND EXISTS (SELECT 1 FROM retained_reviews WHERE review_id=r.review_id)
-                     ORDER BY r.review_id LIMIT ?1",
-                )?;
-                let mut rows = query.query([MAX_PUBLICATION_REVIEWS as i64 + 1])?;
-                let mut retained = Vec::new();
-                while let Some(row) = rows.next()? {
-                    if retained.len() >= MAX_PUBLICATION_REVIEWS {
-                        return Err(Error::PayloadTooLarge);
-                    }
-                    retained.push(row_identity(row, 0)?);
-                }
-                Ok(retained)
             })
             .await
     }
@@ -397,7 +367,10 @@ pub async fn refresh_queue(
     actor: Actor,
     attempt: RefreshAttempt,
 ) -> Result<(), Error> {
+    let owner = staging::open(core, StagingKind::Refresh).await;
+    let owner = owner.as_ref().ok().copied();
     let result = async {
+        let owner = owner.ok_or(Error::Unavailable)?;
         let workspace = core.settings().workspace(actor).await?.value;
         if workspace.revision != context.revision || context.revision != attempt.settings_revision {
             return Err(Error::StaleRevision);
@@ -416,20 +389,25 @@ pub async fn refresh_queue(
                     &context.scope,
                     workspace.projects,
                     attempt,
+                    owner,
                 )
                 .await
             }
-            None => scan(core, reader, workspace.projects)
+            None => collect::scan(core, reader, workspace.projects, owner)
                 .await
-                .map(SourceObservation::validation),
+                .map(|()| false),
         }
     }
     .await;
     let observation = result.map_err(|error| SourceFailure::of(&error));
-    if let Err(error) = core.queue().finish_refresh(attempt, observation).await {
+    if let Err(error) = core
+        .queue()
+        .finish_refresh(attempt, owner, observation)
+        .await
+    {
         let _ = core
             .queue()
-            .finish_refresh(attempt, Err(SourceFailure::Unavailable))
+            .finish_refresh(attempt, owner, Err(SourceFailure::Unavailable))
             .await;
         return Err(error);
     }
@@ -526,7 +504,8 @@ fn start_refresh(
 fn finish(
     tx: &mut WriteTransaction<'_>,
     attempt: RefreshAttempt,
-    result: Result<SourceObservation, SourceFailure>,
+    owner: Option<i64>,
+    result: Result<bool, SourceFailure>,
 ) -> Result<(), Error> {
     let now = unix_millis().ok_or(Error::Internal)?;
     if settings::revision(tx)? != attempt.settings_revision {
@@ -544,12 +523,20 @@ fn finish(
     if !active {
         return Ok(());
     }
-    let (total, error) = match result {
-        Ok(source) => match publish::publish(tx, attempt, source)? {
-            Some(rows) => (Some(rows), None),
-            None => return supersede_refresh(tx, attempt, now),
-        },
-        Err(error) => {
+    let (total, error) = match (result, owner) {
+        // A project's history read to its page budget publishes what the refresh read, and the
+        // attempt still records that it is catching up, so its last success stays.
+        (Ok(true), Some(owner)) => {
+            let (code, provider) = SourceFailure::CatchingUp.stored();
+            let total = publish::publish(tx, attempt, owner)?;
+            (Some(total), Some((code, provider.map(str::to_owned))))
+        }
+        (Ok(false), Some(owner)) => (Some(publish::publish(tx, attempt, owner)?), None),
+        (Ok(_), None) => {
+            let (code, provider) = SourceFailure::Unavailable.stored();
+            (None, Some((code, provider.map(str::to_owned))))
+        }
+        (Err(error), _) => {
             let (code, provider) = error.stored();
             (None, Some((code, provider.map(str::to_owned))))
         }
@@ -640,26 +627,6 @@ fn receipt(db: &Connection, id: EventCursor) -> Result<Snapshot<RefreshReceipt>,
 
 fn cursor(value: i64) -> Result<EventCursor, Error> {
     EventCursor::try_from(value).map_err(|_| Error::Internal)
-}
-
-async fn scan(
-    core: &Core,
-    source: &dyn ReviewListing,
-    projects: Vec<ConfiguredProject>,
-) -> Result<Vec<ReviewSource>, Error> {
-    let texts = settings::git_hosting(core)?.descriptor().texts;
-    let mut reviews = Vec::new();
-    for project in projects {
-        let records = source
-            .reviews(project)
-            .await
-            .map_err(|error| error.refused_by(texts))?;
-        if records.len() > MAX_PUBLICATION_REVIEWS - reviews.len() {
-            return Err(Error::PayloadTooLarge);
-        }
-        reviews.extend(records);
-    }
-    Ok(reviews)
 }
 
 fn project(

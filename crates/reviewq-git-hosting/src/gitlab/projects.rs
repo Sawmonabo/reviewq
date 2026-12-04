@@ -8,13 +8,43 @@ use reviewq_core::Error;
 use reviewq_core::providers::connections::{
     CatalogItem, CatalogKind, CatalogPage, CatalogQuery, ProjectView,
 };
-use reviewq_core::providers::safe_label;
+use reviewq_core::providers::paging::Position;
+use reviewq_core::providers::shown_label;
 use reviewq_protocol::ids::provider::ProjectId;
+use serde::{Deserialize, Serialize};
 use url::Url;
 
-use super::client::{GitLab, METADATA_LIMIT, Project, gitlab_id, next_page};
+use super::client::{GitLab, METADATA_LIMIT, Project, gitlab_id, next_page, refused};
 use super::lookup::valid_path;
 use super::remote::{SSH_SCHEME, SSH_USER};
+
+/// Where the project catalog goes on.
+#[derive(Deserialize, Serialize)]
+enum ProjectPlace {
+    /// GitLab's offset page `page`, after the last project shown.
+    Offset { page: u32, last: Option<Junction> },
+    /// Past GitLab's offset limit: projects numbered below `lowest` that sort after the last
+    /// project the offset pages showed.
+    Below { junction: Junction, lowest: u64 },
+    /// GitLab's keyset pages in ID order, at its next link's query.
+    Keyset { junction: Junction, query: String },
+}
+
+/// A project's place in GitLab's own order, newest created first: a project sorts after
+/// another when this pair is smaller.
+#[derive(Clone, Copy, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+struct Junction {
+    created: i64,
+    id: u64,
+}
+
+/// A project row of a list page: what the catalog shows, and its place.
+#[derive(Deserialize)]
+struct ListedProject {
+    id: u64,
+    path_with_namespace: Option<String>,
+    created_at: Option<String>,
+}
 
 enum ProjectLookup<'a> {
     Id(Option<ProjectId>),
@@ -29,11 +59,14 @@ impl GitLab {
         Ok(self.project(id).await?.path_with_namespace)
     }
 
+    /// One page of the project catalog. Offset pages keep GitLab's own order, newest created
+    /// first, until GitLab refuses an offset; past that, pages bound by the lowest ID read keep
+    /// the same order for the projects numbered below the last one shown.
     pub(super) async fn project_catalog(&self, query: CatalogQuery) -> Result<CatalogPage, Error> {
         let CatalogKind::Projects(view) = query.kind else {
             return Err(Error::InvalidRequest);
         };
-        if query.offset >= 2000 || !query.states.is_empty() {
+        if !query.states.is_empty() {
             return Err(Error::InvalidRequest);
         }
         let text = query
@@ -53,7 +86,7 @@ impl GitLab {
             })
         );
         if let Some(target) = lookup {
-            if query.offset == 0 {
+            if query.position.is_none() {
                 let exact = self.exact_project(target, view).await?;
                 if !search_namespaces || !exact.items.is_empty() {
                     return Ok(exact);
@@ -62,13 +95,11 @@ impl GitLab {
                 return Err(Error::InvalidRequest);
             }
         }
-        let page = query.offset + 1;
-        let mut url = self.url("api/v4/projects")?;
-        apply_view(&mut url, view);
+        let mut base = self.url("api/v4/projects")?;
+        apply_view(&mut base, view);
         {
-            let mut params = url.query_pairs_mut();
+            let mut params = base.query_pairs_mut();
             params
-                .append_pair("page", &page.to_string())
                 .append_pair("per_page", "100")
                 .append_pair("simple", "true");
             if let Some(text) = text {
@@ -78,40 +109,168 @@ impl GitLab {
                 params.append_pair("search_namespaces", "true");
             }
         }
-        let (headers, body) = self.get(url, METADATA_LIMIT).await?;
-        let projects: Vec<Project> =
-            serde_json::from_slice(&body).map_err(|_| Error::Unavailable)?;
-        if projects.len() > 100 {
-            return Err(Error::PayloadTooLarge);
-        }
-        let mut ids = HashSet::with_capacity(projects.len());
-        let items = projects
-            .into_iter()
-            .map(|project| {
-                let id = gitlab_id(project.id)?;
-                if !ids.insert(project.id) {
-                    return Err(Error::Unavailable);
-                }
-                project_item(id, project.path_with_namespace)
-            })
-            .collect::<Result<Vec<_>, Error>>()?;
-        let next = match headers.get("x-next-page") {
-            None => None,
-            Some(value) if value.is_empty() => None,
-            Some(value)
-                if !items.is_empty()
-                    && value
-                        .to_str()
-                        .ok()
-                        .and_then(|value| value.parse::<u32>().ok())
-                        == Some(page + 1)
-                    && page < 2000 =>
-            {
-                Some(page)
+        let place = query
+            .position
+            .as_ref()
+            .map(Position::read::<ProjectPlace>)
+            .transpose()?
+            .unwrap_or(ProjectPlace::Offset {
+                page: 1,
+                last: None,
+            });
+        let (rows, next) = match place {
+            ProjectPlace::Offset { page, last } => self.offset_projects(&base, page, last).await?,
+            ProjectPlace::Below { junction, lowest } => {
+                self.projects_below(&base, junction, lowest).await?
             }
-            _ => return Err(Error::Unavailable),
+            ProjectPlace::Keyset { junction, query } => {
+                self.keyset_projects(&base, junction, Some(query), None)
+                    .await?
+            }
         };
-        Ok(CatalogPage { items, next })
+        let items = rows
+            .into_iter()
+            .filter_map(|row| {
+                let id = gitlab_id(row.id).ok()?;
+                Some(project_item(id, row.path_with_namespace.as_deref()))
+            })
+            .collect();
+        Ok(CatalogPage {
+            items,
+            next: next.as_ref().map(Position::new).transpose()?,
+        })
+    }
+
+    /// Offset pages from `page`, keeping projects that sort after `last`. When a page's first
+    /// project already sorts after it, projects before the place went away: the reader backs
+    /// up, doubling the step, until a page holds one at or before it. A refused offset moves
+    /// to the pages bound by ID.
+    async fn offset_projects(
+        &self,
+        base: &Url,
+        mut page: u32,
+        mut last: Option<Junction>,
+    ) -> Result<(Vec<ListedProject>, Option<ProjectPlace>), Error> {
+        let mut step = 1;
+        let mut backing = last.is_some() && page > 1;
+        loop {
+            let mut url = base.clone();
+            url.query_pairs_mut().append_pair("page", &page.to_string());
+            let (headers, rows) = match self.get_page::<Vec<ListedProject>>(url).await {
+                Err(error) if page > 1 && refused(&error) => {
+                    let Some(junction) = last else {
+                        return Err(error);
+                    };
+                    return self.projects_below(base, junction, junction.id).await;
+                }
+                result => result?,
+            };
+            if backing
+                && page > 1
+                && let (Some(anchor), Some(first)) = (last, rows.first().and_then(junction))
+                && first < anchor
+            {
+                page = page.saturating_sub(step).max(1);
+                step = step.saturating_mul(2);
+                continue;
+            }
+            backing = false;
+            let more = next_page(&headers, page).is_some();
+            let kept = kept_below(rows, last);
+            last = kept.iter().rev().find_map(junction).or(last);
+            page = page.saturating_add(1);
+            if kept.is_empty() && more {
+                continue;
+            }
+            return Ok((kept, more.then_some(ProjectPlace::Offset { page, last })));
+        }
+    }
+
+    /// Page-1 requests in ID order below `lowest`, keeping projects that sort after
+    /// `junction`. When GitLab does not apply `id_before` with the view or search, the reader
+    /// follows keyset links instead.
+    async fn projects_below(
+        &self,
+        base: &Url,
+        junction: Junction,
+        mut lowest: u64,
+    ) -> Result<(Vec<ListedProject>, Option<ProjectPlace>), Error> {
+        loop {
+            let mut url = base.clone();
+            url.query_pairs_mut()
+                .append_pair("order_by", "id")
+                .append_pair("sort", "desc")
+                .append_pair("page", "1")
+                .append_pair("id_before", &lowest.to_string());
+            let (headers, rows) = self.get_page::<Vec<ListedProject>>(url).await?;
+            if rows.iter().any(|row| row.id >= lowest) {
+                return self
+                    .keyset_projects(base, junction, None, Some(lowest))
+                    .await;
+            }
+            let more = next_page(&headers, 1).is_some();
+            lowest = rows.iter().map(|row| row.id).min().unwrap_or(lowest);
+            let kept = kept_below(rows, Some(junction));
+            if kept.is_empty() && more {
+                continue;
+            }
+            return Ok((
+                kept,
+                more.then_some(ProjectPlace::Below { junction, lowest }),
+            ));
+        }
+    }
+
+    /// Keyset pages in ID order, from GitLab's next link's `query` when given, keeping projects
+    /// that sort after `junction`. Without a link, the first request is bound by `bound`, the
+    /// lowest ID kept, so it starts below the last project shown, not at the top of the list. A
+    /// first page that still holds a project at or above the bound means GitLab applies
+    /// `id_before` in neither form, and the request fails rather than reading every page above
+    /// the place.
+    async fn keyset_projects(
+        &self,
+        base: &Url,
+        junction: Junction,
+        mut query: Option<String>,
+        mut bound: Option<u64>,
+    ) -> Result<(Vec<ListedProject>, Option<ProjectPlace>), Error> {
+        loop {
+            let mut url = base.clone();
+            match (&query, bound) {
+                (Some(query), _) => url.set_query(Some(query)),
+                (None, bound) => {
+                    let mut params = url.query_pairs_mut();
+                    params
+                        .append_pair("pagination", "keyset")
+                        .append_pair("order_by", "id")
+                        .append_pair("sort", "desc");
+                    if let Some(lowest) = bound {
+                        params.append_pair("id_before", &lowest.to_string());
+                    }
+                }
+            }
+            let (headers, rows) = self.get_page::<Vec<ListedProject>>(url.clone()).await?;
+            if let Some(lowest) = bound.take()
+                && rows.iter().any(|row| row.id >= lowest)
+            {
+                return Err(Error::Unavailable);
+            }
+            let next = self
+                .linked(&url, &headers)
+                .and_then(|next| next.query().map(str::to_owned))
+                .filter(|next| query.as_ref() != Some(next));
+            let kept = kept_below(rows, Some(junction));
+            let Some(next) = next else {
+                return Ok((kept, None));
+            };
+            query = Some(next);
+            if !kept.is_empty() {
+                return Ok((
+                    kept,
+                    query.map(|query| ProjectPlace::Keyset { junction, query }),
+                ));
+            }
+        }
     }
 
     fn project_lookup<'a>(&self, text: &'a str) -> Result<Option<ProjectLookup<'a>>, Error> {
@@ -184,7 +343,7 @@ impl GitLab {
             return Err(Error::Conflict);
         }
         let id = project.id;
-        let mut item = project_item(gitlab_id(id)?, project.path_with_namespace)?;
+        let mut item = project_item(gitlab_id(id)?, Some(&project.path_with_namespace));
         if view != ProjectView::All && !self.project_in_view(id, view).await? {
             item.outside_view = Some(true);
         }
@@ -212,7 +371,7 @@ impl GitLab {
         let (headers, bytes) = self.get(url, METADATA_LIMIT).await?;
         let projects: Vec<Project> =
             serde_json::from_slice(&bytes).map_err(|_| Error::Unavailable)?;
-        if next_page(&headers, 1)?.is_some() {
+        if next_page(&headers, 1).is_some() {
             return Err(Error::Unavailable);
         }
         match projects.as_slice() {
@@ -269,12 +428,12 @@ fn apply_view(url: &mut Url, view: ProjectView) {
     url.query_pairs_mut().append_pair(parameter, "true");
 }
 
-fn project_item(id: ProjectId, path: String) -> Result<CatalogItem, Error> {
-    let path = safe_label(&path, 512)?;
-    Ok(CatalogItem {
+fn project_item(id: ProjectId, path: Option<&str>) -> CatalogItem {
+    let label = shown_label(path.unwrap_or_default(), 512, id.as_str());
+    CatalogItem {
         id: id.to_string(),
-        label: path.clone(),
-        path: Some(path),
+        path: Some(path.map_or_else(|| label.clone(), str::to_owned)),
+        label,
         board_id: None,
         state: None,
         board_type: None,
@@ -282,5 +441,28 @@ fn project_item(id: ProjectId, path: String) -> Result<CatalogItem, Error> {
         estimate_field: None,
         reviewer: None,
         outside_view: None,
+    }
+}
+
+/// A project's place in GitLab's own order: its creation time, then its ID.
+fn junction(row: &ListedProject) -> Option<Junction> {
+    let created = row
+        .created_at
+        .as_deref()?
+        .parse::<jiff::Timestamp>()
+        .ok()?
+        .as_millisecond();
+    Some(Junction {
+        created,
+        id: row.id,
     })
+}
+
+/// The rows of `rows` that sort after `last`, newest first, each ID once.
+fn kept_below(rows: Vec<ListedProject>, last: Option<Junction>) -> Vec<ListedProject> {
+    let mut ids = HashSet::with_capacity(rows.len());
+    rows.into_iter()
+        .filter(|row| last.is_none_or(|last| junction(row).is_some_and(|place| place < last)))
+        .filter(|row| ids.insert(row.id))
+        .collect()
 }

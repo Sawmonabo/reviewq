@@ -11,7 +11,7 @@ use crate::ids::ProviderId;
 use crate::ids::numbers::EventCursor;
 use crate::ids::numbers::{Revision, SafeCount};
 use crate::ids::provider::{BoardId, MergeRequestIid, ProjectId, SprintId, UserId};
-use crate::ids::{CheckpointId, GitSha, ReviewId, RunId, SessionKey, TicketKey};
+use crate::ids::{CheckpointId, GitSha, PageCursor, ReviewId, RunId, SessionKey, TicketKey};
 use crate::labelled;
 use crate::reply::{ErrorBody, Page, Success};
 use crate::timestamp::Timestamp;
@@ -20,6 +20,13 @@ pub mod archive;
 pub mod runs;
 pub mod sprints;
 pub mod tracking;
+
+labelled!(
+    /// The `state` of an answer whose ticket lookup has not finished.
+    LookupState {
+        Unfinished => "unfinished",
+    }
+);
 
 labelled!(
     ArchiveDate {
@@ -368,3 +375,13 @@ pub enum ReviewSelection {
 }
 
 pub type ReviewSelectionResponse = Success<ReviewSelection>;
+
+/// A ticket lookup that has not finished: the sentence that says so, and the cursor the same
+/// request goes on from when it is sent again with it.
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UnfinishedLookup {
+    pub state: LookupState,
+    pub message: String,
+    pub cursor: PageCursor,
+}

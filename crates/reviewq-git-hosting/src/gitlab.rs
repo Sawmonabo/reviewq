@@ -157,7 +157,7 @@ impl GitHostingProvider for GitLabProvider {
                     text: None,
                     states: Vec::new(),
                     saved_reviewer_ids: Vec::new(),
-                    offset: 0,
+                    position: None,
                 })
                 .await?;
             Ok(VerifiedAccount {

@@ -81,6 +81,10 @@ export function ArchiveView({
     ]),
   );
   for (const row of archive.data?.items ?? []) {
+    for (const sprint of row.sprintNames) {
+      const id = sprintPairKey(sprint.boardId, sprint.sprintId);
+      if (!known.has(id)) known.set(id, sprint.name);
+    }
     for (const pair of row.sprintPairs) {
       const id = sprintPairKey(pair.boardId, pair.sprintId);
       if (!known.has(id)) known.set(id, `Sprint ${pair.sprintId}`);

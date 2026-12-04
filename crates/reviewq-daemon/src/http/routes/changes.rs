@@ -1,8 +1,10 @@
 //! The changes routes: each reads its request, asks core's changes pages and writes the reply.
 
+use std::io::{self, BufWriter, Write};
 use std::sync::Arc;
 
 use axum::Json;
+use axum::body::{Body, Bytes};
 use axum::extract::State;
 use axum::http::{HeaderMap, HeaderValue, header};
 use axum::response::{IntoResponse, Response};
@@ -16,12 +18,32 @@ use reviewq_protocol::api::changes::notes::{
 };
 use reviewq_protocol::api::changes::{self as dto, PatchSearchResponse};
 use reviewq_protocol::ids::PatchETag;
+use tokio::sync::mpsc;
 
 use crate::http::ApiState;
 use crate::http::error::ApiError;
 use crate::http::extract::{ApiPath as Path, ApiQuery as Query, BrowserRead};
 
 pub(crate) mod patch;
+
+/// How much of a streamed reply is sent at a time.
+const STREAM_CHUNK_BYTES: usize = 64 * 1024;
+
+/// The parts of a reply on their way to the connection.
+struct Parts(mpsc::Sender<Result<Bytes, Error>>);
+
+impl Write for Parts {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0
+            .blocking_send(Ok(Bytes::copy_from_slice(bytes)))
+            .map_err(|_| io::Error::other("The connection closed."))?;
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
 
 pub(crate) async fn revision(
     State(entry): State<Arc<ApiState>>,
@@ -155,17 +177,35 @@ pub(crate) async fn note_destination(
     ))
 }
 
+/// The approvals reply, written as its lists are read: the reply is never held whole.
 pub(crate) async fn approvals(
     State(entry): State<Arc<ApiState>>,
     BrowserRead(actor): BrowserRead,
     Path(review): Path<String>,
     Query(query): Query<ApprovalQuery>,
-) -> Result<Json<dto::approvals::ApprovalViewResponse>, ApiError> {
-    Ok(Json(
-        entry
-            .core
-            .changes()
-            .approvals(actor, &review, query)
-            .await?,
-    ))
+) -> Result<Response, ApiError> {
+    let reply = entry
+        .core
+        .changes()
+        .approvals(actor, &review, query)
+        .await?;
+    let (sender, receiver) = mpsc::channel(1);
+    tokio::task::spawn_blocking(move || {
+        let mut writer = BufWriter::with_capacity(STREAM_CHUNK_BYTES, Parts(sender.clone()));
+        if serde_json::to_writer(&mut writer, &reply).is_err() || writer.flush().is_err() {
+            // The reply is cut off, so the browser sees a failed read, not a short list.
+            let _ = sender.blocking_send(Err(Error::Internal));
+        }
+    });
+    let parts = futures_util::stream::unfold(receiver, |mut receiver| async move {
+        receiver.recv().await.map(|part| (part, receiver))
+    });
+    Ok((
+        [(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("application/json"),
+        )],
+        Body::from_stream(parts),
+    )
+        .into_response())
 }

@@ -655,7 +655,6 @@ mod tests {
                     .unwrap();
                 let core = Core::open(crate::Options {
                     database: AbsolutePath::from_canonical(temp.path().join("n.sqlite3")).unwrap(),
-                    cursor_key: [0; 32],
                     sends_allowed: false,
                     validation: false,
                     stopping: tokio::sync::watch::channel(false).1,

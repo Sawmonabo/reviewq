@@ -299,9 +299,6 @@ pub enum ProblemKind {
     /// Work that reads the provider a part at a time ran out of its time or its pages before
     /// it was done. What it read is saved, so the same request goes on from there.
     Unfinished,
-    /// A lookup ran out of time before it saved history that the same request would go on
-    /// from.
-    TooSlow,
     /// A ticket key in a merge request could not be verified.
     TicketUnverified,
     /// A refresh read as many pages of a project's history as one refresh reads. What it
@@ -323,7 +320,6 @@ impl ProblemKind {
             | Self::Rejected
             | Self::Unusable
             | Self::Unfinished
-            | Self::TooSlow
             | Self::CatchingUp => ErrorCode::Unavailable,
         }
     }
@@ -335,7 +331,6 @@ impl ProblemKind {
                 | Self::BotCheck
                 | Self::RateLimited
                 | Self::Unfinished
-                | Self::TooSlow
                 | Self::CatchingUp
         )
     }

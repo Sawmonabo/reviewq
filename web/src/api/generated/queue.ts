@@ -170,6 +170,10 @@ export interface ArchiveItem {
   runIds: RunId[];
   runStage: RunStage | null;
   sourceSha: GitSha;
+  /**
+   * The name the issue tracker gives each of these sprints it named.
+   */
+  sprintNames: ArchiveSprintName[];
   sprintPairs: SprintPair[];
   tickets: CompactTicket[];
   title: string;
@@ -196,6 +200,16 @@ export interface FocusedLaunch {
   observedModel: string | null;
   requestedEffort: string | null;
   requestedModel: string | null;
+  [k: string]: unknown;
+}
+/**
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "ArchiveSprintName".
+ */
+export interface ArchiveSprintName {
+  boardId: BoardId;
+  name: string;
+  sprintId: SprintId;
   [k: string]: unknown;
 }
 /**

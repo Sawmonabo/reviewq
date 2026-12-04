@@ -6,16 +6,18 @@ use std::time::Instant;
 
 use reviewq_core::Error;
 use reviewq_core::providers::git_hosting::MrIdentity;
-use reviewq_core::providers::git_hosting::discussions::discussion_page_at;
+use reviewq_core::providers::git_hosting::discussions::{ApprovalFacts, discussion_page_at};
 use reviewq_core::providers::git_hosting::provider::{
     DiscoveryDiscussion, DiscoveryEvidence, DiscussionNoteTime, ReviewListing, WorkflowDiscussion,
     WorkflowNote, WorkflowSnapshot,
 };
 use reviewq_protocol::api::changes::DiscussionResolution;
 use reviewq_protocol::ids::ReportHash;
+use reviewq_protocol::ids::provider::UserId;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use super::approvals::look;
 use super::client::{GitLab, gitlab_id, valid_id};
 use super::discussions::{
     MAX_DISCUSSION_BYTES, MergeRequestNumbers, UpstreamDiscussion, belongs_to, valid_discussion_id,
@@ -42,8 +44,10 @@ impl GitLab {
             self.read_approval_facts(&identity),
             self.workflow_discussions(&identity)
         );
-        let approved_reviewers =
-            facts?.map(|facts| facts.approvers.into_iter().map(|value| value.id).collect());
+        let approved_reviewers = match facts? {
+            Some(facts) => Some(approver_ids(facts).await?),
+            None => None,
+        };
         let (discussions, discussion_fingerprint) = match discussions {
             Ok((discussions, fingerprint)) => (
                 Some(
@@ -81,13 +85,10 @@ impl GitLab {
         let before = ReviewListing::review(self, identity.clone()).await?;
         let user = self.approval_account().await?;
         let (discussions, discussion_fingerprint) = self.workflow_discussions(&identity).await?;
-        let approved_reviewers = self.read_approval_facts(&identity).await?.map(|facts| {
-            facts
-                .approvers
-                .into_iter()
-                .map(|actor| actor.id)
-                .collect::<Vec<_>>()
-        });
+        let approved_reviewers = match self.read_approval_facts(&identity).await? {
+            Some(facts) => Some(approver_ids(facts).await?),
+            None => None,
+        };
         let after = ReviewListing::review(self, identity.clone()).await?;
         if before != after || after.identity != identity {
             return Err(Error::StaleRevision);
@@ -241,4 +242,16 @@ impl GitLab {
         }
         Ok((discussions, fingerprint.finalize().into()))
     }
+}
+
+/// The IDs of the kept approvers.
+async fn approver_ids(facts: ApprovalFacts) -> Result<Vec<UserId>, Error> {
+    let (_, ids) = look(facts, |approvers| {
+        approvers
+            .rows()
+            .map(|row| row.map(|person| person.id))
+            .collect()
+    })
+    .await?;
+    Ok(ids)
 }

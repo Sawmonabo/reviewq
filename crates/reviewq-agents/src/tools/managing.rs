@@ -11,8 +11,9 @@ use reviewq_core::launch::{Unsaved, WaitCause};
 use reviewq_core::queue::RunSummary;
 use reviewq_core::queue::resolve::{self as targets, ResolvedReview, resolve};
 use reviewq_core::{Core, Error};
+use reviewq_protocol::api::queue::UnfinishedLookup;
 use reviewq_protocol::ids::ProviderId;
-use reviewq_protocol::ids::{ReviewId, RunId, SessionKey};
+use reviewq_protocol::ids::{PageCursor, ReviewId, RunId, SessionKey};
 use reviewq_protocol::timestamp::Timestamp;
 use reviewq_protocol::tools::{Tool, ToolNames};
 use serde::Serialize;
@@ -72,6 +73,15 @@ struct ListedRun<'a> {
 struct Alternatives {
     state: &'static str,
     choices: Vec<String>,
+}
+
+/// The reply to a target that names no one review yet: the reviews to choose from, or a lookup
+/// that has not finished, with the cursor the same call goes on from.
+#[derive(Serialize)]
+#[serde(untagged)]
+enum Unresolved {
+    Alternatives(Alternatives),
+    Unfinished(UnfinishedLookup),
 }
 
 /// The runs a call that names no session chooses among when the review has more than one: the
@@ -139,16 +149,23 @@ fn alternatives(urls: Vec<String>) -> Alternatives {
 }
 
 /// The review `target` names and the session it or `session_key` names. `Err` holds the reply
-/// to a target that names more than one review.
+/// to a target that names more than one review, or whose lookup has not finished. `cursor` is
+/// the one an earlier call's unfinished lookup answered.
 async fn target(
     services: Services<'_>,
     actor: &Actor,
     target: &str,
     session_key: Option<&SessionKey>,
-) -> Result<Result<(ReviewId, Option<SessionKey>), Alternatives>, Error> {
-    let (review, found) = match resolve(services.core, actor, target).await? {
+    cursor: Option<PageCursor>,
+) -> Result<Result<(ReviewId, Option<SessionKey>), Unresolved>, Error> {
+    let (review, found) = match resolve(services.core, actor, target, cursor).await? {
         ResolvedReview::Review(id, session) => (id, session),
-        ResolvedReview::Alternatives(urls) => return Ok(Err(alternatives(urls))),
+        ResolvedReview::Alternatives(urls) => {
+            return Ok(Err(Unresolved::Alternatives(alternatives(urls))));
+        }
+        ResolvedReview::Unfinished(unfinished) => {
+            return Ok(Err(Unresolved::Unfinished(unfinished)));
+        }
     };
     let session = targets::session(found, session_key.map(|key| key.as_str()))?;
     Ok(Ok((review, session)))

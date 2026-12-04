@@ -272,7 +272,6 @@ async fn handed_over(
 async fn open(path: std::path::PathBuf) -> Core {
     let store = Core::open(Options {
         database: AbsolutePath::from_canonical(path).unwrap(),
-        cursor_key: [0; 32],
         sends_allowed: false,
         validation: false,
         stopping: tokio::sync::watch::channel(false).1,

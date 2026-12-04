@@ -18,12 +18,9 @@ use crate::events::{Snapshot, snapshot};
 use crate::providers::agents::capabilities::Metadata;
 use crate::providers::agents::descriptor::AgentDescriptor;
 use crate::providers::agents::identity::{AgentBinding, AgentIdentity, LeadTarget, SessionTarget};
-use crate::providers::agents::provider::SessionProof;
-use crate::providers::git_hosting::provider::ReviewListing;
 use crate::providers::git_hosting::reviews::ReviewSource;
 use crate::queue;
 use crate::queue::RunSummary;
-use crate::queue::resolve::{ReviewResolution, resolve_review};
 use crate::rows::{parse, parsed, path, text};
 use crate::sessions::Sessions;
 use crate::sessions::session_state::{
@@ -31,6 +28,11 @@ use crate::sessions::session_state::{
     record_session_state,
 };
 use crate::{Core, Error};
+
+use proven::register_proven;
+pub use proven::{ProvenLink, link_proven};
+
+mod proven;
 
 /// The provider-verified review and lead to register in one transaction.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -295,27 +297,6 @@ pub(crate) fn lead_terms(
 ) -> Result<(&'static AgentDescriptor, SessionFacts), Error> {
     let agent = core.providers()?.agents().get(provider)?;
     Ok((agent.descriptor(), SessionFacts::of(agent)))
-}
-
-/// Links any agent's session using its independently verified identity, to the review the
-/// app already holds for `target` when it holds exactly one, otherwise to what the source
-/// resolves. A target that names several reviews is `Error::Ambiguous` with their addresses.
-pub async fn link_proven(
-    core: &Core,
-    source: &dyn ReviewListing,
-    proof: SessionProof,
-    target: String,
-) -> Result<Snapshot<LeadTarget>, Error> {
-    let workspace = core
-        .settings()
-        .workspace(Actor::local_operator())
-        .await?
-        .value;
-    let review = match resolve_review(core, source, workspace.projects, target).await? {
-        ReviewResolution::Found(review) => review,
-        ReviewResolution::Ambiguous(urls) => return Err(Error::Ambiguous(urls)),
-    };
-    register_proven(core, proof, review, workspace.revision).await
 }
 
 pub(crate) fn register(
@@ -707,39 +688,6 @@ async fn authorize_registration(
         return Err(Error::NotFound);
     }
     Ok((revision, source))
-}
-
-/// One binding operation for operator selection and host-issued terminal links.
-async fn register_proven(
-    core: &Core,
-    proof: SessionProof,
-    review: ReviewSource,
-    expected_settings: Revision,
-) -> Result<Snapshot<LeadTarget>, Error> {
-    let identity = proof.binding.identity();
-    let (descriptor, facts) = lead_terms(core, identity.provider())?;
-    let session_key = descriptor
-        .session_key(identity.agent_session_id())
-        .map_err(|_| Error::InvalidRequest)?;
-    core.sessions()
-        .register_lead(
-            Actor::agent_session(identity.clone()),
-            RegisterLead {
-                expected_settings,
-                review,
-                provider: identity.provider().clone(),
-                agent_home: identity.agent_home().clone(),
-                agent_session_id: identity.agent_session_id().clone(),
-                session_key,
-                cwd: proof.binding.cwd().clone(),
-                source_path: proof.source,
-                activity: proof.activity,
-                metadata: proof.metadata,
-                metadata_told: descriptor.capabilities.metadata,
-                facts,
-            },
-        )
-        .await
 }
 
 /// The registered lead of `run_id` and whether its agent reports its presence, from one row.

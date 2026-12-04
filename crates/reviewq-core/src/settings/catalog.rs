@@ -67,7 +67,7 @@ impl Settings<'_> {
             text: request.q,
             states: request.states,
             saved_reviewer_ids,
-            offset: 0,
+            position: None,
         };
         if query.states.len() > 3
             || query
@@ -92,7 +92,7 @@ impl Settings<'_> {
         .map_err(|_| Error::Internal)?;
         let core = self.core;
         if let Some(cursor) = &request.cursor {
-            query.offset = core.decode_cursor(&scope, cursor.as_str())?;
+            query.position = Some(core.decode_cursor(&scope, cursor.as_str())?);
         }
         let found = if suggestions {
             let authors = self

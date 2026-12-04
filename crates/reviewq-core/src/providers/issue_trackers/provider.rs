@@ -15,6 +15,7 @@ use crate::Result;
 use crate::providers::connections::{
     CatalogPage, CatalogQuery, Connection, ConnectionAuthority, SavedConnection, VerifiedAccount,
 };
+use crate::providers::paging::Position;
 use crate::queue::ArchiveMembership;
 use crate::settings::ConnectionLease;
 use crate::settings::workspace::{BoardSelectionDraft, WorkspaceDraft};
@@ -85,7 +86,8 @@ pub struct ScopedTicket {
 
 pub struct TicketPage {
     pub items: Vec<ScopedTicket>,
-    pub continuation: Option<String>,
+    /// Where the page after it starts; `None` where the tracker says the list ends.
+    pub continuation: Option<Position>,
 }
 
 /// One saved connection to an issue tracker, open.
@@ -107,7 +109,7 @@ pub trait IssueTrackerConnection: Send + Sync {
         &self,
         key: TicketKey,
         expected_issue: IssueId,
-        offset: u32,
+        position: Option<Position>,
         limit: u16,
         order: CommentOrder,
     ) -> BoxFuture<'_, Result<TicketCommentPage>>;
@@ -115,15 +117,23 @@ pub trait IssueTrackerConnection: Send + Sync {
     fn sprints(
         &self,
         board: BoardId,
-        offset: u32,
+        position: Option<Position>,
         include_closed: bool,
     ) -> BoxFuture<'_, Result<SprintPage>>;
     fn issues(
         &self,
         board: BoardScope,
         sprint: Option<SprintId>,
-        continuation: Option<String>,
+        continuation: Option<Position>,
         limit: u16,
+    ) -> BoxFuture<'_, Result<TicketPage>>;
+    /// One page of the tickets `sprint` of `board` holds in the board's scope, in every status,
+    /// from `continuation`.
+    fn sprint_tickets(
+        &self,
+        board: BoardScope,
+        sprint: SprintId,
+        continuation: Option<Position>,
     ) -> BoxFuture<'_, Result<TicketPage>>;
 
     /// How long the tracker's rate limit still asks ReviewQ to wait, or zero.
@@ -152,7 +162,8 @@ pub struct ScopedSprint {
 
 pub struct SprintPage {
     pub items: Vec<ScopedSprint>,
-    pub next: Option<u32>,
+    /// Where the page after it starts; `None` where the tracker says the list ends.
+    pub next: Option<Position>,
 }
 
 #[derive(Clone)]
@@ -198,7 +209,9 @@ pub struct TicketCommentPage {
     pub fetched_at_ms: i64,
     pub items: Vec<TicketComment>,
     pub total: u32,
-    pub next_offset: Option<u32>,
+    /// Where the next comments start, after the last one this page holds; `None` when no
+    /// comment follows it.
+    pub next: Option<Position>,
 }
 
 #[derive(Clone)]

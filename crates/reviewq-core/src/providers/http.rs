@@ -9,15 +9,14 @@ use reqwest::{Client, StatusCode, Url, header};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::time::{Instant, sleep_until, timeout_at};
 
-pub use buffer::ResponseReader;
 pub use reqwest::header::{AUTHORIZATION, HeaderMap, HeaderName, HeaderValue};
+pub use stream::ResponseReader;
 
 use crate::Error;
 use crate::error::ProblemKind;
 use crate::providers::ProviderTexts;
 use crate::settings::ConnectionLease;
 
-mod buffer;
 mod limits;
 mod stream;
 
@@ -326,10 +325,11 @@ impl Response {
         Ok(())
     }
 
+    /// The next part of a body read whole, which may hold at most 32 MiB in all.
     pub async fn chunk(
         &mut self,
     ) -> Result<Option<impl AsRef<[u8]> + std::ops::Deref<Target = [u8]>>, Error> {
-        let chunk = self.inner.chunk().await.map_err(|_| Error::Unavailable)?;
+        let chunk = self.next_chunk().await?;
         if let Some(chunk) = &chunk {
             if chunk.len() > BODY_LIMIT - self.seen {
                 return Err(Error::PayloadTooLarge);
@@ -337,6 +337,12 @@ impl Response {
             self.seen += chunk.len();
         }
         Ok(chunk)
+    }
+
+    /// The next part of the body, with no cap; a body cut off or past the deadline is
+    /// `Unavailable`.
+    async fn next_chunk(&mut self) -> Result<Option<bytes::Bytes>, Error> {
+        self.inner.chunk().await.map_err(|_| Error::Unavailable)
     }
 
     fn content_length(&self) -> Option<u64> {

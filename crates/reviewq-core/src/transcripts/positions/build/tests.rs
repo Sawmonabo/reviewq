@@ -127,7 +127,6 @@ async fn a_build_extends_the_range_it_starts_at_and_joins_the_one_below() {
     let database = AbsolutePath::from_canonical(temp.path().join("q.sqlite3")).unwrap();
     let core = Core::open(crate::Options {
         database,
-        cursor_key: [0; 32],
         sends_allowed: false,
         validation: false,
         stopping: tokio::sync::watch::channel(false).1,

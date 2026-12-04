@@ -300,11 +300,11 @@ fn body(
                 if matches!(selection.policy, BodyPolicy::Lease) {
                     file = ScratchFile::create(
                         data_dir,
-                        ScratchKey {
+                        Some(ScratchKey {
                             source: selection.source.clone(),
                             revision: selection.revision.clone(),
                             ordinal: *ordinal,
-                        },
+                        }),
                     )
                     .and_then(|mut scratch| scratch.file.write_all(&prefix).ok().map(|_| scratch));
                 }

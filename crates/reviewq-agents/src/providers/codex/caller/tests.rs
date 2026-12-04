@@ -29,7 +29,6 @@ async fn a_codex_call_binds_by_its_thread() {
     let database = AbsolutePath::from_canonical(temp.path().join("reports.sqlite3")).unwrap();
     let core = Core::open(Options {
         database,
-        cursor_key: [0; 32],
         sends_allowed: false,
         validation: false,
         stopping: tokio::sync::watch::channel(false).1,

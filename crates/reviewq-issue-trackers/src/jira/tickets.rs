@@ -1,24 +1,19 @@
 //! A ticket's details and its comments as Markdown, with each comment's link and the length
 //! of the text Jira sent.
 
-use std::borrow::Cow;
-use std::collections::HashSet;
-
 use reviewq_core::Error;
 use reviewq_core::providers::issue_trackers::provider::{
-    CommentOrder, TicketComment, TicketCommentPage, TicketDetail, TicketIdentity, TicketOpening,
+    CommentOrder, TicketDetail, TicketIdentity, TicketOpening,
 };
 use reviewq_core::providers::safe_label;
 use reviewq_protocol::ids::TicketKey;
-use reviewq_protocol::ids::provider::IssueId;
-use serde::Deserialize;
 use serde_json::Value;
 
 use super::boards::{numeric_id, valid_estimate_field};
-use super::client::{Jira, METADATA_LIMIT, jira_id, number};
+use super::client::{Jira, METADATA_LIMIT};
+use super::comments::COMMENTS_PAGE;
 use super::issues::optional_label;
 use super::keys::{split_key, valid_issue_key};
-use super::ticket_link;
 use super::wiki::to_markdown;
 
 pub(super) use cache::Cache;
@@ -30,25 +25,6 @@ const ESTIMATE_INVALID: &str = "jira_estimate_invalid";
 /// The warning for estimate fields that hold different numbers.
 const ESTIMATE_CONFLICT: &str = "jira_estimate_conflict";
 const DESCRIPTION_LIMIT: usize = 256 * 1024;
-const COMMENT_LIMIT: usize = 64 * 1024;
-const COMMENTS_PAGE: u16 = 26;
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Comments {
-    start_at: u32,
-    total: u32,
-    comments: Vec<Comment>,
-}
-
-#[derive(Deserialize)]
-struct Comment {
-    id: Value,
-    author: Option<Value>,
-    body: String,
-    created: String,
-    updated: Option<String>,
-}
 
 impl Jira {
     pub(super) async fn ticket_identity(&self, key: TicketKey) -> Result<TicketIdentity, Error> {
@@ -83,7 +59,7 @@ impl Jira {
                     limit,
                     order,
                     fetch,
-                    |issue| self.authorized_comments(key.clone(), issue, 0, limit, order),
+                    |issue| self.authorized_comments(key.clone(), issue, None, limit, order),
                 )
                 .await;
             lease.check().await?;
@@ -122,18 +98,16 @@ impl Jira {
             _ => return Err(Error::Unavailable),
         };
         let (estimate, warning) = estimate(&fields, &estimate_fields);
-        let comments = self
-            .ticket_comments(&identity.key, id, 0, limit, order)
-            .await?;
+        let comments = self.first_comments(&identity.key, id, limit, order).await?;
         let detail = TicketDetail {
             identity,
-            status: optional_label(&fields["status"], "name")?,
-            priority: optional_label(&fields["priority"], "name")?,
-            assignee: optional_label(&fields["assignee"], "displayName")?,
+            status: optional_label(&fields["status"], "name"),
+            priority: optional_label(&fields["priority"], "name"),
+            assignee: optional_label(&fields["assignee"], "displayName"),
             assignee_id: account_id(&fields["assignee"])?,
-            reporter: optional_label(&fields["reporter"], "displayName")?,
+            reporter: optional_label(&fields["reporter"], "displayName"),
             reporter_id: account_id(&fields["reporter"])?,
-            issue_type: optional_label(&fields["issuetype"], "name")?,
+            issue_type: optional_label(&fields["issuetype"], "name"),
             labels: detail_names(&fields["labels"], None)?,
             components: detail_names(&fields["components"], Some("name"))?,
             description,
@@ -144,28 +118,7 @@ impl Jira {
         Ok(TicketOpening { detail, comments })
     }
 
-    pub(super) async fn authorized_comments(
-        &self,
-        key: TicketKey,
-        expected_issue: IssueId,
-        offset: u32,
-        limit: u16,
-        order: CommentOrder,
-    ) -> Result<TicketCommentPage, Error> {
-        // Jira checks issue access on both reads and applies comment visibility on the second.
-        let result = async {
-            let (issue, _) = self.ticket_fields(&key, "project".into()).await?;
-            if number(expected_issue.as_str()) != Ok(issue) {
-                return Err(Error::CursorExpired);
-            }
-            self.ticket_comments(&key, issue, offset, limit, order)
-                .await
-        }
-        .await;
-        self.invalidate_on_denial(&key, result)
-    }
-
-    fn invalidate_on_denial<T>(
+    pub(super) fn invalidate_on_denial<T>(
         &self,
         key: &TicketKey,
         result: Result<T, Error>,
@@ -192,7 +145,11 @@ impl Jira {
         Ok((TicketIdentity { key, title }, id, fields))
     }
 
-    async fn ticket_fields(&self, key: &TicketKey, fields: String) -> Result<(u64, Value), Error> {
+    pub(super) async fn ticket_fields(
+        &self,
+        key: &TicketKey,
+        fields: String,
+    ) -> Result<(u64, Value), Error> {
         if !valid_issue_key(key.as_str()) {
             return Err(Error::InvalidRequest);
         }
@@ -214,93 +171,6 @@ impl Jira {
         }
         let id = numeric_id(&item["id"]).ok_or(Error::Unavailable)?;
         Ok((id, fields))
-    }
-
-    async fn ticket_comments(
-        &self,
-        key: &TicketKey,
-        issue: u64,
-        offset: u32,
-        limit: u16,
-        order: CommentOrder,
-    ) -> Result<TicketCommentPage, Error> {
-        if !(1..=COMMENTS_PAGE).contains(&limit) {
-            return Err(Error::InvalidRequest);
-        }
-        let ordering = match order {
-            CommentOrder::Newest => "-created",
-            CommentOrder::Oldest => "created",
-        };
-        let page: Comments = self
-            .read(
-                &format!("rest/api/2/issue/{issue}/comment"),
-                &[
-                    ("orderBy", ordering.into()),
-                    ("startAt", offset.to_string()),
-                    ("maxResults", limit.to_string()),
-                ],
-                2 * METADATA_LIMIT,
-            )
-            .await?;
-        let end = offset
-            .checked_add(page.comments.len() as u32)
-            .ok_or(Error::Unavailable)?;
-        if page.start_at != offset
-            || page.comments.len() > usize::from(limit)
-            || end > page.total
-            || (end < page.total && page.comments.is_empty())
-        {
-            return Err(Error::CursorExpired);
-        }
-        let url = ticket_link(&self.site, key);
-        let mut comments = Vec::with_capacity(page.comments.len());
-        let mut ids = HashSet::with_capacity(page.comments.len());
-        for item in page.comments {
-            let id = numeric_id(&item.id).ok_or(Error::Unavailable)?;
-            let created_at_ms = time(&item.created)?;
-            if !ids.insert(id)
-                || comments
-                    .last()
-                    .is_some_and(|previous: &TicketComment| match order {
-                        CommentOrder::Newest => previous.created_at_ms < created_at_ms,
-                        CommentOrder::Oldest => previous.created_at_ms > created_at_ms,
-                    })
-            {
-                return Err(Error::Unavailable);
-            }
-            if item.body.len() > COMMENT_LIMIT {
-                return Err(Error::PayloadTooLarge);
-            }
-            let original_length =
-                u32::try_from(item.body.encode_utf16().count()).map_err(|_| Error::Unavailable)?;
-            let body = match to_markdown(&item.body) {
-                Cow::Borrowed(_) => item.body,
-                Cow::Owned(converted) => converted,
-            };
-            comments.push(TicketComment {
-                id: jira_id(id)?,
-                url: format!("{url}?focusedCommentId={id}#comment-{id}"),
-                author_id: item.author.as_ref().map(account_id).transpose()?.flatten(),
-                author: item
-                    .author
-                    .as_ref()
-                    .map(|author| optional_label(author, "displayName"))
-                    .transpose()?
-                    .flatten(),
-                body,
-                original_length,
-                created_at_ms,
-                updated_at_ms: item.updated.as_deref().map(time).transpose()?,
-            });
-        }
-        Ok(TicketCommentPage {
-            issue: jira_id(issue)?,
-            url: url.into(),
-            fetched_at_ms: jiff::Timestamp::now().as_millisecond(),
-            items: comments,
-            total: page.total,
-            next_offset: (end < page.total).then_some(end),
-        })
     }
 }
 
@@ -327,14 +197,14 @@ pub(super) fn estimate(fields: &Value, columns: &[String]) -> (Option<f64>, Opti
     (estimate, None)
 }
 
-fn time(value: &str) -> Result<i64, Error> {
+pub(super) fn time(value: &str) -> Result<i64, Error> {
     value
         .parse::<jiff::Timestamp>()
         .map(|time| time.as_millisecond())
         .map_err(|_| Error::Unavailable)
 }
 
-fn account_id(person: &Value) -> Result<Option<String>, Error> {
+pub(super) fn account_id(person: &Value) -> Result<Option<String>, Error> {
     person["accountId"]
         .as_str()
         .map(|id| safe_label(id, 512))

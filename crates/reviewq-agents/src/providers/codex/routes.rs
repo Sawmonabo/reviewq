@@ -15,10 +15,10 @@ use reviewq_core::providers::agents::routes::{
     Method, Route, RouteAccess, RouteHandler, RouteRequest, reply,
 };
 use reviewq_core::providers::agents::services::{AgentStore, ReportCallbacks};
-use reviewq_core::sessions::{HookSession, link_proven};
+use reviewq_core::sessions::{HookSession, ProvenLink, link_proven};
 use reviewq_core::{Error, Result, WeakCore};
 use reviewq_protocol::api::queue::ReviewSelection;
-use reviewq_protocol::ids::{AgentSessionId, ResourceId};
+use reviewq_protocol::ids::{AgentSessionId, PageCursor, ResourceId};
 use reviewq_protocol::tools::calls::{CompactionReply, CompactionRequest, StopCheckRequest};
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
@@ -62,7 +62,8 @@ impl CodexRoutes {
         self.codex.upgrade().ok_or(Error::Unavailable)
     }
 
-    /// Links the conversation the body names to its target, after Codex proves it.
+    /// Links the conversation the body names to its target, after Codex proves it. A target
+    /// ticket whose lookup has not finished answers the cursor the same body goes on from.
     async fn link(&self, request: RouteRequest) -> Result<Box<RawValue>> {
         let command: LinkCommand = request.decode()?;
         protocol(command.protocol_version)?;
@@ -77,10 +78,21 @@ impl CodexRoutes {
         if !DESCRIPTOR.owns(proof.binding.identity().provider()) {
             return Err(Error::Forbidden);
         }
-        let linked = link_proven(&core, source.as_ref(), proof, command.target).await?;
-        let notice = self.hooks_notice(&codex, thread).await;
-        let rules = core.reports().rules()?;
-        reply(&Linked::new(&linked.value, rules.standing_rule(), notice))
+        let linked = link_proven(
+            &core,
+            source.as_ref(),
+            proof,
+            command.target,
+            command.cursor,
+        );
+        match linked.await? {
+            ProvenLink::Linked(linked) => {
+                let notice = self.hooks_notice(&codex, thread).await;
+                let rules = core.reports().rules()?;
+                reply(&Linked::new(&linked.value, rules.standing_rule(), notice))
+            }
+            ProvenLink::Unfinished(unfinished) => reply(&unfinished),
+        }
     }
 
     /// The registered lead of the conversation the body names, after Codex proves it.
@@ -216,6 +228,7 @@ struct LinkCommand {
     protocol_version: u16,
     thread_id: String,
     target: String,
+    cursor: Option<PageCursor>,
 }
 
 /// The body of `REGISTRATION`.

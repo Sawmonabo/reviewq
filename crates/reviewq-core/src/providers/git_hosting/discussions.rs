@@ -5,6 +5,9 @@ use std::sync::Arc;
 
 use reviewq_protocol::ids::GitSha;
 use reviewq_protocol::ids::provider::{ApprovalRuleId, NoteId, UserId};
+use serde::{Deserialize, Serialize};
+
+use crate::changes::spool::Spool;
 
 /// One discussion thread with its notes, as the provider sent it.
 #[derive(Debug)]
@@ -114,7 +117,7 @@ pub struct ApprovalView {
     pub observed_at_ms: i64,
     pub personal_approval: Option<bool>,
     pub approvals: Option<ApprovalFacts>,
-    pub rules: Option<Vec<ApprovalRule>>,
+    pub rules: Option<Spool<ApprovalRule>>,
 }
 
 #[derive(Debug)]
@@ -122,10 +125,10 @@ pub struct ApprovalFacts {
     pub approved: Option<bool>,
     pub required: Option<u32>,
     pub left: Option<u32>,
-    pub approvers: Vec<Approver>,
+    pub approvers: Spool<Approver>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Deserialize, Serialize)]
 pub struct Approver {
     pub id: UserId,
     pub username: Option<String>,
@@ -133,7 +136,7 @@ pub struct Approver {
     pub approved_at_ms: Option<i64>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Deserialize, Serialize)]
 pub struct ApprovalRule {
     pub id: ApprovalRuleId,
     pub name: String,

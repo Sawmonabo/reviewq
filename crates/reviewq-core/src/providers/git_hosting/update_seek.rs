@@ -1,6 +1,7 @@
 //! Where the next page of a project's merge requests, oldest update first, starts.
 
 use reviewq_protocol::ids::provider::MergeRequestIid;
+use serde::{Deserialize, Serialize};
 
 use crate::Error;
 
@@ -20,7 +21,7 @@ mod tests;
 /// Each such repeat needs a row to leave the moment, which a row does once as its update time
 /// only grows, or to join it, which only an update the Git host stamped then and is still saving
 /// does, so the repeats end.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct UpdateSeek {
     since: Option<i64>,
     skip: u32,

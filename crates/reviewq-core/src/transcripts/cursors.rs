@@ -1,5 +1,5 @@
 //! The cursors a transcript read hands out. Each is sealed with its own tag through
-//! `Core::encode_cursor` under a key drawn at every start, so only this process opens it.
+//! `Core::encode_cursor` under the key the database keeps, so only this installation opens it.
 
 use std::str::FromStr;
 

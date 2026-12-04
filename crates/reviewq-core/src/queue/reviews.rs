@@ -35,12 +35,37 @@ pub(crate) fn save_observations(
     tx: &mut WriteTransaction<'_>,
     source: &[ReviewSource],
 ) -> Result<Vec<ReviewId>, Error> {
+    // The loop records no event, so the head stays put: every step it reaches works through
+    // the connection alone.
+    let cursor = next_cursor(tx)?;
+    let (results, changed) = observe(tx, source, cursor)?;
+    if changed {
+        super::advance(tx)?;
+    }
+    Ok(results)
+}
+
+/// Saves one chunk of a larger publish as [`save_observations`] saves its reviews, observed at
+/// `cursor`, which the publish reads once for every chunk, and says whether a review changed.
+/// The publish moves the queue's revision on once itself.
+pub(crate) fn save_observation_chunk(
+    tx: &mut WriteTransaction<'_>,
+    source: &[ReviewSource],
+    cursor: i64,
+) -> Result<bool, Error> {
+    observe(tx, source, cursor).map(|(_, changed)| changed)
+}
+
+/// Saves each review of `source` observed at `cursor`, records an event for those that
+/// changed, and answers their IDs and whether one changed.
+fn observe(
+    tx: &mut WriteTransaction<'_>,
+    source: &[ReviewSource],
+    cursor: i64,
+) -> Result<(Vec<ReviewId>, bool), Error> {
     let mut results = Vec::with_capacity(source.len());
     let mut changed = Vec::new();
     let mut inbox = Vec::new();
-    // The loop below records no event, so the head stays put: every step it reaches works
-    // through the connection alone.
-    let cursor = next_cursor(tx)?;
     for item in source {
         let (id, written) = save_review(tx, item, true, cursor)?;
         if written
@@ -59,16 +84,13 @@ pub(crate) fn save_observations(
         }
         results.push(id);
     }
-    if !changed.is_empty() {
-        super::advance(tx)?;
-        for group in changed.chunks(MAX_INVALIDATION_KEYS - 1) {
-            let mut keys = vec![ResourceKey::Queue];
-            keys.extend_from_slice(group);
-            crate::events::record(tx, &keys)?;
-        }
+    for group in changed.chunks(MAX_INVALIDATION_KEYS - 1) {
+        let mut keys = vec![ResourceKey::Queue];
+        keys.extend_from_slice(group);
+        crate::events::record(tx, &keys)?;
     }
     crate::notifications::publish(tx, &inbox)?;
-    Ok(results)
+    Ok((results, !changed.is_empty()))
 }
 
 pub(crate) fn configured(connection: &Connection, identity: &MrIdentity) -> Result<bool, Error> {
@@ -128,7 +150,12 @@ pub(crate) fn source(db: &Connection, review: &ReviewId) -> Result<ReviewSource,
         "SELECT origin,project_id,iid,project_path,title,head_sha,state,updated_at_ms,author_id,author_username,draft
          FROM reviews WHERE review_id=?1")?;
     let mut rows = statement.query([review.as_str()])?;
-    let row = rows.next()?.ok_or(Error::NotFound)?;
+    read_source(rows.next()?.ok_or(Error::NotFound)?)
+}
+
+/// The review a row holds in the columns `origin,project_id,iid,project_path,title,head_sha,
+/// state,updated_at_ms,author_id,author_username,draft`, in that order.
+pub(super) fn read_source(row: &Row<'_>) -> Result<ReviewSource, Error> {
     Ok(ReviewSource {
         identity: row_identity(row, 0)?,
         project_path: row.get(3)?,
@@ -177,10 +204,7 @@ pub(crate) fn save_review(
     refresh: bool,
     cursor: i64,
 ) -> Result<(ReviewId, bool), Error> {
-    if source.project_path.is_empty()
-        || source.project_path.len() > 4096
-        || source.title.len() > 16 * 1024
-    {
+    if source.project_path.is_empty() || source.title.len() > 16 * 1024 {
         return Err(Error::InvalidRequest);
     }
     let id = find_review_id(connection, &source.identity)?;

@@ -6,12 +6,12 @@ use reviewq_utils::fs::scratch_file_in;
 
 use crate::providers::git_hosting::MrIdentity;
 
-// A decoded selected patch is smaller than its bounded 32 MiB JSON response.
-// Reserve the entire possible file before creating it. The counter survives
+// A decoded selected patch is smaller than its bounded 32 MiB JSON response, and a spool stops
+// at that size. Reserve the entire possible file before creating it. The counter survives
 // Git hosting connection replacement and includes detached responses and decoders.
-const MAX_FILE_BYTES: usize = 32 * 1024 * 1024;
+pub(in crate::changes) const MAX_FILE_BYTES: usize = 32 * 1024 * 1024;
 const MAX_TOTAL_BYTES: usize = 128 * 1024 * 1024;
-static RESERVED: Mutex<Vec<ScratchKey>> = Mutex::new(Vec::new());
+static RESERVED: Mutex<Vec<Option<ScratchKey>>> = Mutex::new(Vec::new());
 
 #[derive(PartialEq, Eq)]
 pub(in crate::changes) struct ScratchKey {
@@ -26,7 +26,9 @@ pub(in crate::changes) struct ScratchFile {
 }
 
 impl ScratchFile {
-    pub(in crate::changes) fn create(data_dir: &Path, key: ScratchKey) -> Option<Self> {
+    /// A reserved private file in `data_dir`. A patch body's `key` keeps two readers from making
+    /// the same file; a spool has none.
+    pub(in crate::changes) fn create(data_dir: &Path, key: Option<ScratchKey>) -> Option<Self> {
         let reservation = Reservation::acquire(key)?;
         let file = scratch_file_in(data_dir).ok()??;
         Some(Self {
@@ -36,19 +38,21 @@ impl ScratchFile {
     }
 }
 
-struct Reservation(ScratchKey);
+struct Reservation(Option<ScratchKey>);
 
 impl Reservation {
-    fn acquire(key: ScratchKey) -> Option<Self> {
+    fn acquire(key: Option<ScratchKey>) -> Option<Self> {
         let mut entries = RESERVED.lock().ok()?;
-        if entries.len() >= MAX_TOTAL_BYTES / MAX_FILE_BYTES || entries.contains(&key) {
+        if entries.len() >= MAX_TOTAL_BYTES / MAX_FILE_BYTES
+            || (key.is_some() && entries.contains(&key))
+        {
             return None;
         }
-        entries.push(ScratchKey {
+        entries.push(key.as_ref().map(|key| ScratchKey {
             source: key.source.clone(),
             revision: key.revision.clone(),
             ordinal: key.ordinal,
-        });
+        }));
         Some(Self(key))
     }
 }

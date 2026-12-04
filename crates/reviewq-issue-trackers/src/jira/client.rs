@@ -97,6 +97,33 @@ impl Jira {
         parameters: &[(&str, String)],
         limit: usize,
     ) -> Result<T, Error> {
+        let request = self.request(path, parameters)?;
+        let (_, body) = self.http.bounded(request, limit).await?;
+        serde_json::from_slice(&body).map_err(|_| Error::Unavailable)
+    }
+
+    /// Reads a list page under the API base through the streamed decoder, with no byte cap:
+    /// `T` keeps only the fields ReviewQ uses.
+    pub(super) async fn read_page<T: DeserializeOwned + Send + 'static>(
+        &self,
+        path: &str,
+        parameters: &[(&str, String)],
+    ) -> Result<T, Error> {
+        let request = self.request(path, parameters)?;
+        let (_, page) = self
+            .http
+            .decoded(request, |body| {
+                serde_json::from_reader(body).map_err(|_| Error::Unavailable)
+            })
+            .await?;
+        Ok(page)
+    }
+
+    pub(super) fn request(
+        &self,
+        path: &str,
+        parameters: &[(&str, String)],
+    ) -> Result<Request<'_>, Error> {
         let mut url = self.api.join(path).map_err(|_| Error::Internal)?;
         if url.origin() != self.api.origin() || !url.path().starts_with(self.api.path()) {
             return Err(Error::Forbidden);
@@ -104,15 +131,13 @@ impl Jira {
         if !parameters.is_empty() {
             url.query_pairs_mut().extend_pairs(parameters);
         }
-        let request = Request {
+        Ok(Request {
             texts: &TEXTS,
             url,
             headers: self.headers.clone(),
             lease: self.lease.as_ref(),
             gateway: Some(ATLASSIAN_GATEWAY),
-        };
-        let (_, body) = self.http.bounded(request, limit).await?;
-        serde_json::from_slice(&body).map_err(|_| Error::Unavailable)
+        })
     }
 }
 

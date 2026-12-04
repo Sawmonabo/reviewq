@@ -186,7 +186,6 @@ async fn each_managing_reply_keeps_its_bytes() {
 async fn open(path: std::path::PathBuf) -> Core {
     let core = Core::open(Options {
         database: AbsolutePath::from_canonical(path).unwrap(),
-        cursor_key: [0; 32],
         sends_allowed: true,
         validation: false,
         stopping: tokio::sync::watch::channel(false).1,

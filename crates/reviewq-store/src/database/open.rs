@@ -18,6 +18,8 @@ use crate::schema::{self, Schema};
 
 const APPLICATION_ID: i64 = 0x5256_5132;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(2);
+/// The size, in bytes, the write-ahead log is cut back to after a checkpoint.
+const JOURNAL_SIZE_LIMIT: i64 = 64 * 1024 * 1024;
 const READ_FLAGS: OpenFlags =
     OpenFlags::SQLITE_OPEN_READ_ONLY.union(OpenFlags::SQLITE_OPEN_NOFOLLOW);
 const WRITE_FLAGS: OpenFlags =
@@ -76,6 +78,9 @@ pub(super) fn open_data_dir(
         ));
     }
     writer.pragma_update(None, "synchronous", "FULL")?;
+    // A large write, such as a refresh's publish, grows the log; each checkpoint after it cuts
+    // the file back to this size.
+    writer.pragma_update(None, "journal_size_limit", JOURNAL_SIZE_LIMIT)?;
     schema::run_pending(&mut writer, schemas, data_dir.path())?;
     let reader = Connection::open_with_flags(data_dir.path(), READ_FLAGS)?;
     register(&reader, schemas)?;

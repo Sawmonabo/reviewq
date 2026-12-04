@@ -1,7 +1,7 @@
 use serde::Serialize;
 
 use crate::ids::numbers::SafeCount;
-use crate::ids::provider::BoardId;
+use crate::ids::provider::{BoardId, SprintId};
 use crate::reply::{Page, Success};
 use crate::timestamp::Timestamp;
 
@@ -28,7 +28,18 @@ pub struct ArchiveItem {
     pub latest_matching_review_at: Option<Timestamp>,
     pub date_source: Option<ArchiveDate>,
     pub sprint_pairs: Vec<SprintPair>,
+    /// The name the issue tracker gives each of these sprints it named.
+    pub sprint_names: Vec<ArchiveSprintName>,
     pub membership: ArchiveMembership,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+#[derive(schemars::JsonSchema)]
+pub struct ArchiveSprintName {
+    pub board_id: BoardId,
+    pub sprint_id: SprintId,
+    pub name: String,
 }
 
 #[derive(Serialize)]

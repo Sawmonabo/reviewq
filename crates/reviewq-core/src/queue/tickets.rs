@@ -5,7 +5,7 @@ use reviewq_protocol::api::tickets::{
     TicketComment, TicketComments, TicketCommentsResponse, TicketDetail, TicketDetailResponse,
 };
 use reviewq_protocol::ids::numbers::SafeCount;
-use reviewq_protocol::ids::provider::{CommentId, IssueId};
+use reviewq_protocol::ids::provider::IssueId;
 use reviewq_protocol::ids::{PageCursor, TicketKey};
 use reviewq_protocol::reply::{Page, Success};
 use reviewq_protocol::timestamp::Timestamp;
@@ -16,6 +16,7 @@ use super::tracking::ticket_authority;
 use crate::Error;
 use crate::actor::Actor;
 use crate::providers::issue_trackers::provider;
+use crate::providers::paging::Position;
 
 const COMMENTS: &[u8] = b"reviewq-ticket-comments-v1";
 const TICKET_SCOPE: &[u8] = b"reviewq-ticket-scope-v1";
@@ -56,17 +57,16 @@ enum CommentOrder {
     Oldest,
 }
 
-/// A comment page's cursor: the next offset and the last comment shown, which the next page
-/// reads again to see that the boundary did not move.
+/// A comment page's cursor: the tracker's place after the last comment shown, bound to the
+/// settings, ticket, issue, page size and order it was read with.
 #[derive(Deserialize, Serialize)]
 struct CommentPosition {
     settings: u64,
     limit: u16,
     key: String,
     issue: IssueId,
-    offset: u32,
-    previous: (i64, CommentId),
     order: CommentOrder,
+    place: Position,
 }
 
 /// The issue a ticket key named when its detail was read, signed apart from any sort or page.
@@ -120,7 +120,6 @@ impl Queue<'_> {
                 || position.key != key.as_str()
                 || position.limit != limit
                 || position.order != query.order
-                || position.offset == 0
                 || scope
                     .as_ref()
                     .is_some_and(|scope| scope.issue != position.issue)
@@ -128,16 +127,14 @@ impl Queue<'_> {
             return Err(Error::CursorExpired);
         }
         let tracker = active.tickets.ok_or(Error::Unavailable)?;
-        let (offset, page_limit) = position
-            .as_ref()
-            .map_or((0, limit), |item| (item.offset - 1, limit + 1));
         let order = match query.order {
             CommentOrder::Newest => provider::CommentOrder::Newest,
             CommentOrder::Oldest => provider::CommentOrder::Oldest,
         };
-        let (detail, mut page) = if let Some(scope) = scope {
+        let (detail, page) = if let Some(scope) = scope {
+            let place = position.map(|position| position.place);
             let page = tracker
-                .issue_comments(key.clone(), scope.issue, offset, page_limit, order)
+                .issue_comments(key.clone(), scope.issue, place, limit, order)
                 .await?;
             (None, page)
         } else {
@@ -151,26 +148,9 @@ impl Queue<'_> {
                 .await?;
             (Some(opened.detail), opened.comments)
         };
-        // Read one overlapping comment from the tracker to detect a shifted or exhausted
-        // boundary.
-        if let Some(position) = position {
-            let witness = page
-                .items
-                .first()
-                .map(|comment| (comment.created_at_ms, &comment.id));
-            if position.issue != page.issue
-                || witness != Some((position.previous.0, &position.previous.1))
-                || page.items.len() == 1
-            {
-                tracker.invalidate_issue_details(Some(&key));
-                return Err(Error::CursorExpired);
-            }
-            page.items.remove(0);
-        }
         let next = page
-            .next_offset
-            .map(|offset| {
-                let previous = page.items.last().ok_or(Error::CursorExpired)?;
+            .next
+            .map(|place| {
                 let cursor = core.encode_cursor(
                     COMMENTS,
                     &CommentPosition {
@@ -178,9 +158,8 @@ impl Queue<'_> {
                         limit,
                         key: key.to_string(),
                         issue: page.issue.clone(),
-                        offset,
-                        previous: (previous.created_at_ms, previous.id.clone()),
                         order: query.order,
+                        place,
                     },
                 )?;
                 PageCursor::new(&cursor).map_err(|_| Error::Internal)

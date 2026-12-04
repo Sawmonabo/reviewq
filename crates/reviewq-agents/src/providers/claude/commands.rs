@@ -9,11 +9,11 @@ use std::path::PathBuf;
 use reviewq_core::providers::agents::commands::{
     AgentCommand, ArgKind, CommandArg, DaemonClient, DaemonRequest, RequestLimit, RequestProof,
 };
-use reviewq_protocol::ids::AgentSessionId;
+use reviewq_protocol::ids::{AgentSessionId, PageCursor};
 use serde::Deserialize;
 
 use crate::commands::{Answer, Failure, INPUT_LIMIT, forward, read_input, text};
-use crate::link::{Linked, link_result, link_text};
+use crate::link::{LinkReply, Linked, link_result, link_text};
 use crate::providers::chosen_home;
 use crate::providers::claude::descriptor::DESCRIPTOR;
 use crate::providers::claude::routes::{self, LINK, REGISTRATION, proof_headers};
@@ -164,35 +164,43 @@ pub(crate) async fn register(
 ) -> Result<(), Failure> {
     let session: AgentSessionId = session_id.parse()?;
     let proof = if proof_stdin {
-        Some(request_proof(
-            serde_json::from_slice::<Proof>(&read_input(PROOF_INPUT_LIMIT)?)?.proof,
-        ))
+        Some(serde_json::from_slice::<Proof>(&read_input(PROOF_INPUT_LIMIT)?)?.proof)
     } else {
         None
     };
     let cwd = std::env::current_dir()?.canonicalize()?;
     let home = home()?.canonicalize()?;
     let transcript = transcript.map(in_home).transpose()?;
-    let body = serde_json::to_vec(&serde_json::json!({
-        "protocolVersion": 1,
-        "sessionId": session.as_str(),
-        "cwd": cwd,
-        "agentHome": home,
-        "transcript": transcript,
-        "target": target,
-    }))?;
+    let body = |cursor: Option<&PageCursor>| {
+        serde_json::to_vec(&serde_json::json!({
+            "protocolVersion": 1,
+            "sessionId": session.as_str(),
+            "cwd": cwd,
+            "agentHome": home,
+            "transcript": transcript,
+            "target": target,
+            "cursor": cursor,
+        }))
+    };
     let (linked, pending_launch, message, rule) = if target.is_some() {
-        // A link of a session whose module is live must carry that module's proof.
-        let reply = daemon
-            .post(DaemonRequest {
-                path: LINK.to_owned(),
-                body,
-                proof,
-                reply_limit: LINK_REPLY_LIMIT,
-                per_try: RequestLimit::Client,
-            })
-            .await?;
-        let linked = link_result(reply.status, &reply.body)?;
+        let mut cursor = None;
+        let linked = loop {
+            // A link of a session whose module is live must carry that module's proof.
+            let reply = daemon
+                .post(DaemonRequest {
+                    path: LINK.to_owned(),
+                    body: body(cursor.as_ref())?,
+                    proof: proof.clone().map(request_proof),
+                    reply_limit: LINK_REPLY_LIMIT,
+                    per_try: RequestLimit::Client,
+                })
+                .await?;
+            match link_result(reply.status, &reply.body)? {
+                LinkReply::Linked(linked) => break linked,
+                // The lookup goes on from where the last request stopped.
+                LinkReply::Unfinished(next) => cursor = Some(next),
+            }
+        };
         (
             true,
             false,
@@ -203,7 +211,7 @@ pub(crate) async fn register(
         let reply = daemon
             .post(DaemonRequest {
                 path: REGISTRATION.to_owned(),
-                body,
+                body: body(None)?,
                 proof: None,
                 reply_limit: LINK_REPLY_LIMIT,
                 per_try: RequestLimit::Client,

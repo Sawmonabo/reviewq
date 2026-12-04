@@ -1,18 +1,20 @@
-//! Which sprints of a board each archived ticket belongs to.
+//! Which sprints of a board each archived ticket belongs to, read from the tickets' own
+//! sprint fields, a batch of keys at a time.
 
 use std::collections::{BTreeSet, HashSet};
 
 use reviewq_core::Error;
 use reviewq_core::providers::issue_trackers::provider::BoardScope;
+use reviewq_core::providers::shown_label;
 use reviewq_core::queue::{ArchiveMembership, SprintPair};
 use reviewq_protocol::api::settings::BoardType;
 use reviewq_protocol::ids::TicketKey;
+use reviewq_protocol::ids::provider::SprintId;
 use serde::Deserialize;
 use serde_json::Value;
 
 use super::boards::numeric_id;
-use super::client::{Jira, METADATA_LIMIT, jira_id, number};
-use super::issues::{next_page_agrees, validate_token};
+use super::client::{Jira, jira_id, number};
 use super::jql::scope_clauses;
 use super::keys::{split_key, valid_issue_key};
 
@@ -21,7 +23,6 @@ use super::keys::{split_key, valid_issue_key};
 struct ArchivePage {
     issues: Vec<ArchiveIssue>,
     next_page_token: Option<String>,
-    is_last: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -31,12 +32,14 @@ struct ArchiveIssue {
 }
 
 impl Jira {
+    /// The sprints of `board` each of `keys` belongs to. Only sprints the board started are
+    /// kept, each with its name.
     pub(super) async fn archive_board(
         &self,
         board: BoardScope,
         keys: Vec<TicketKey>,
     ) -> Result<Vec<(TicketKey, ArchiveMembership)>, Error> {
-        if keys.len() > 8192 || keys.iter().any(|key| !valid_issue_key(key.as_str())) {
+        if keys.iter().any(|key| !valid_issue_key(key.as_str())) {
             return Err(Error::InvalidRequest);
         }
         let id = number(board.selection.board_id.as_str())?;
@@ -44,11 +47,6 @@ impl Jira {
         if kind != board.board_type {
             return Err(Error::Unavailable);
         }
-        let known = if board.board_type == BoardType::Scrum {
-            self.archive_sprints(id).await?
-        } else {
-            BTreeSet::new()
-        };
         let mut seen = HashSet::new();
         let mut memberships = Vec::new();
         for batch in keys.chunks(100) {
@@ -61,35 +59,34 @@ impl Jira {
                     .parse::<TicketKey>()
                     .map_err(|_| Error::Unavailable)?;
                 if !seen.insert(key.clone()) {
-                    return Err(Error::Conflict);
+                    continue;
                 }
                 let mut membership = ArchiveMembership::default();
                 if board.board_type == BoardType::Scrum {
                     let current = item.fields.get("sprint");
                     let closed = item.fields.get("closedSprints");
-                    if let Some(sprint) = current.filter(|value| !value.is_null())
-                        && let Some(id) = numeric_id(&sprint["id"]).filter(|id| known.contains(id))
-                    {
+                    let sprints = current
+                        .filter(|value| !value.is_null())
+                        .into_iter()
+                        .chain(closed.and_then(Value::as_array).into_iter().flatten());
+                    for sprint in sprints {
+                        let Some(sprint_id) = numeric_id(&sprint["id"]) else {
+                            continue;
+                        };
+                        if numeric_id(&sprint["originBoardId"]) != Some(id) {
+                            continue;
+                        }
+                        let sprint_id: SprintId = jira_id(sprint_id)?;
+                        if let Some(name) = sprint["name"].as_str() {
+                            membership.names.insert(
+                                sprint_id.clone(),
+                                shown_label(name, 512, sprint_id.as_str()),
+                            );
+                        }
                         membership.pairs.insert(SprintPair {
                             board: board.selection.board_id.clone(),
-                            sprint: jira_id(id)?,
+                            sprint: sprint_id,
                         });
-                    }
-                    if let Some(closed) = closed.filter(|value| !value.is_null()) {
-                        let entries = closed.as_array().ok_or(Error::Unavailable)?;
-                        if entries.len() > 512 {
-                            return Err(Error::PayloadTooLarge);
-                        }
-                        for sprint in entries {
-                            if let Some(id) =
-                                numeric_id(&sprint["id"]).filter(|id| known.contains(id))
-                            {
-                                membership.pairs.insert(SprintPair {
-                                    board: board.selection.board_id.clone(),
-                                    sprint: jira_id(id)?,
-                                });
-                            }
-                        }
                     }
                     membership.complete = current.is_some() && closed.is_some();
                     if !membership.complete && membership.pairs.is_empty() {
@@ -118,32 +115,6 @@ impl Jira {
         Ok(memberships)
     }
 
-    async fn archive_sprints(&self, board: u64) -> Result<BTreeSet<u64>, Error> {
-        let mut known = BTreeSet::new();
-        let mut start = 0;
-        for _ in 0..2000 {
-            let response = self.sprint_page(board, start, true).await?;
-            for sprint in response.items {
-                if number(sprint.board.as_str()) != Ok(board)
-                    || !known.insert(number(sprint.id.as_str())?)
-                {
-                    return Err(Error::Conflict);
-                }
-                if known.len() > 8192 {
-                    return Err(Error::PayloadTooLarge);
-                }
-            }
-            let Some(next) = response.next else {
-                return Ok(known);
-            };
-            if next <= start {
-                return Err(Error::Conflict);
-            }
-            start = next;
-        }
-        Err(Error::PayloadTooLarge)
-    }
-
     async fn archive_issues(
         &self,
         board: &BoardScope,
@@ -165,8 +136,9 @@ impl Jira {
         let route = format!("rest/software/1.0/board/{}/issue", spec.board_id);
         let mut output = Vec::new();
         let mut seen = HashSet::new();
+        let mut tokens = HashSet::new();
         let mut continuation = None;
-        for _ in 0..101 {
+        loop {
             let mut query = vec![
                 ("jql", jql.clone()),
                 ("fields", "project,sprint,closedSprints".into()),
@@ -175,35 +147,25 @@ impl Jira {
             if let Some(next) = continuation.take() {
                 query.push(("nextPageToken", next));
             }
-            let page: ArchivePage = self.read(&route, &query, METADATA_LIMIT).await?;
-            if page.issues.len() + output.len() > keys.len()
-                || !next_page_agrees(
-                    page.is_last,
-                    page.next_page_token.is_some(),
-                    page.issues.is_empty(),
-                )
-            {
-                return Err(Error::Unavailable);
-            }
+            let page: ArchivePage = self.read_page(&route, &query).await?;
             for issue in page.issues {
-                let (project, _) = split_key(&issue.key).ok_or(Error::Unavailable)?;
-                if issue.fields["project"]["key"].as_str() != Some(project)
-                    || !keys.iter().any(|key| key.as_str() == issue.key)
-                    || !seen.insert(issue.key.clone())
+                let in_project = split_key(&issue.key).is_some_and(|(project, _)| {
+                    issue.fields["project"]["key"].as_str() == Some(project)
+                });
+                if in_project
+                    && keys.iter().any(|key| key.as_str() == issue.key)
+                    && seen.insert(issue.key.clone())
                 {
-                    return Err(Error::Conflict);
+                    output.push(issue);
                 }
-                output.push(issue);
             }
             let Some(next) = page.next_page_token else {
                 return Ok(output);
             };
-            validate_token(&next)?;
-            if !seen.insert(format!("page:{next}")) {
-                return Err(Error::Conflict);
+            if !tokens.insert(next.clone()) {
+                return Err(Error::Unavailable);
             }
             continuation = Some(next);
         }
-        Err(Error::PayloadTooLarge)
     }
 }

@@ -119,7 +119,13 @@ pub(super) async fn answer(
     args: AnswerAgentQuestion,
 ) -> Result<Box<RawValue>> {
     let core = services.core;
-    let named = target(services, &actor, &args.target, args.session_key.as_ref());
+    let named = target(
+        services,
+        &actor,
+        &args.target,
+        args.session_key.as_ref(),
+        args.lookup_cursor.clone(),
+    );
     let (review, session) = match named.await? {
         Ok(found) => found,
         Err(choices) => return measured(&choices),
@@ -178,7 +184,15 @@ pub(super) async fn followups(
         return measured(&followup_output(services, found.value)?);
     }
     // The run is read before the session the call names is checked against the target's.
-    let (review, found) = match target(services, &actor, &args.target, None).await? {
+    let (review, found) = match target(
+        services,
+        &actor,
+        &args.target,
+        None,
+        args.lookup_cursor.clone(),
+    )
+    .await?
+    {
         Ok(found) => found,
         Err(choices) => return measured(&choices),
     };
@@ -261,7 +275,13 @@ pub(super) async fn send(
     if !services.core.sends_allowed() {
         return Err(Error::Forbidden);
     }
-    let named = target(services, &actor, &args.target, args.session_key.as_ref());
+    let named = target(
+        services,
+        &actor,
+        &args.target,
+        args.session_key.as_ref(),
+        args.lookup_cursor.clone(),
+    );
     let (review, session) = match named.await? {
         Ok(found) => found,
         Err(choices) => return measured(&choices),
@@ -318,7 +338,13 @@ pub(super) async fn transcript(
     args: ReadAgentTranscript,
 ) -> Result<Box<RawValue>> {
     let core = services.core;
-    let named = target(services, &actor, &args.target, args.session_key.as_ref());
+    let named = target(
+        services,
+        &actor,
+        &args.target,
+        args.session_key.as_ref(),
+        args.lookup_cursor.clone(),
+    );
     let (review, session) = match named.await? {
         Ok(found) => found,
         Err(choices) => return measured(&choices),
@@ -414,7 +440,15 @@ pub(super) async fn start(
         return measured(&launch_output(services, stored.value)?);
     }
     // The target's session is not used: a launch starts a run of its own.
-    let review = match target(services, &actor, &args.target, None).await? {
+    let review = match target(
+        services,
+        &actor,
+        &args.target,
+        None,
+        args.lookup_cursor.clone(),
+    )
+    .await?
+    {
         Ok((review, _)) => review,
         Err(choices) => return measured(&choices),
     };

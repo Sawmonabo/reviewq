@@ -95,8 +95,6 @@ pub async fn run(options: Options) -> Result<(), Error> {
         .map(TcpListener::local_addr)
         .transpose()?
         .unwrap_or(browser);
-    let mut cursor_key = [0_u8; 32];
-    getrandom::fill(&mut cursor_key).map_err(|_| reviewq_core::Error::Internal)?;
     let distribution = if validation {
         None
     } else {
@@ -144,7 +142,6 @@ pub async fn run(options: Options) -> Result<(), Error> {
     let store = Arc::new(
         Core::open(reviewq_core::Options {
             database: AbsolutePath::from_canonical(data_dir.join("reviewq.sqlite3"))?,
-            cursor_key,
             sends_allowed,
             validation,
             stopping: wait.clone(),

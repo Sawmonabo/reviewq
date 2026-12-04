@@ -48,9 +48,6 @@ fn sentence(kind: ProblemKind, wait: Option<Duration>) -> Cow<'static, str> {
         ProblemKind::Unfinished => {
             "ReviewQ has not finished reading GitLab for this request. What it read is saved, so repeat the same request to go on.".into()
         }
-        ProblemKind::TooSlow => {
-            "ReviewQ could not read every configured GitLab project in time, so the same request may take as long again. If it does, name the merge request by its URL or its project path and number instead.".into()
-        }
         ProblemKind::CatchingUp => {
             "Still catching up on project history from GitLab. What was read is saved, and the next refresh goes on from there.".into()
         }

@@ -9,6 +9,7 @@ use reviewq_protocol::ids::provider::{BoardId, UserId};
 use reviewq_protocol::providers::FieldInput;
 
 use crate::Error;
+use crate::providers::paging::Position;
 
 /// One field of a connection a provider declares, in the order the settings page draws it.
 #[derive(Clone, Copy, Debug)]
@@ -145,12 +146,14 @@ pub struct CatalogQuery {
     pub text: Option<String>,
     pub states: Vec<String>,
     pub saved_reviewer_ids: Vec<UserId>,
-    pub offset: u32,
+    /// Where the page starts; `None` for the first.
+    pub position: Option<Position>,
 }
 
 pub struct CatalogPage {
     pub items: Vec<CatalogItem>,
-    pub next: Option<u32>,
+    /// Where the page after it starts; `None` where the provider says the list ends.
+    pub next: Option<Position>,
 }
 
 pub struct CatalogItem {

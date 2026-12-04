@@ -1,11 +1,13 @@
 //! GitLab's merge request lists and their paging, and the merge request row with its kept-text
 //! limits.
 
+use std::collections::HashSet;
+
 use reviewq_core::Error;
 use reviewq_core::providers::git_hosting::MrIdentity;
 use reviewq_core::providers::git_hosting::reviews::{ReviewAuthor, ReviewSource};
 use reviewq_core::providers::git_hosting::update_seek::UpdateSeek;
-use reviewq_core::providers::safe_label;
+use reviewq_core::providers::{kept_text, safe_label};
 use reviewq_protocol::api::queue::MergeRequestState;
 use reviewq_protocol::ids::GitSha;
 use reviewq_protocol::ids::provider::{MergeRequestIid, ProjectId};
@@ -17,12 +19,8 @@ use super::diffs::DiffRefs;
 #[cfg(test)]
 mod tests;
 
-const MERGE_REQUEST_PAGE_BYTES: usize = 8 * 1024 * 1024;
-/// As many merge requests as the refresh without Jira reads of one project.
-const MAX_LISTED_REVIEWS: usize = 4_000;
-/// The page sizes a list is read in, largest first. A page past the body limit, as several
-/// merge requests with descriptions near GitLab's 1 MB limit make, is read again smaller; one
-/// merge request always fits.
+/// The page sizes a list is read in, largest first. A page whose body comes late or broken,
+/// as several merge requests with very large fields can make it, is read again smaller.
 const PAGE_SIZES: [u32; 3] = [100, 20, 1];
 /// GitLab sets no limit on a branch pushed with git, so a merge request's text is kept up to
 /// these many bytes rather than refused, and its ticket keys are read from the kept text
@@ -33,8 +31,6 @@ const BRANCH_BYTES: usize = 1024;
 /// The order GitLab lists merge requests in.
 #[derive(Clone, Copy)]
 pub(super) enum Listing {
-    /// GitLab's own, newest created first.
-    Created,
     /// Oldest update first, from a time inclusive when given, read as [`UpdateSeek`] says.
     UpdatedFrom(Option<i64>),
     /// Newest update first.
@@ -79,6 +75,15 @@ impl MergeRequest {
             .map_err(|_| Error::Unavailable)
     }
 
+    /// The head commit GitLab lists the row at: its `sha`, or else its diff's head.
+    pub(super) fn listed_head(&self) -> Option<GitSha> {
+        self.sha
+            .as_deref()
+            .or(self.diff_refs.as_ref().map(|refs| refs.head_sha.as_str()))?
+            .parse()
+            .ok()
+    }
+
     pub(super) fn head_sha(&self) -> Result<GitSha, Error> {
         self.sha
             .as_deref()
@@ -88,41 +93,23 @@ impl MergeRequest {
     }
 }
 
+/// A branch as GitLab sends it, of which only its commit is kept.
+#[derive(Deserialize)]
+struct BranchHead {
+    commit: BranchCommit,
+}
+
+#[derive(Deserialize)]
+struct BranchCommit {
+    id: String,
+}
+
 #[derive(Deserialize)]
 pub(super) struct References {
     pub(super) full: String,
 }
 
 impl GitLab {
-    /// Reads verified metadata for the configured project before store observation.
-    pub(super) async fn list_reviews(
-        &self,
-        project_id: &ProjectId,
-    ) -> Result<Vec<ReviewSource>, Error> {
-        let project = self.project(project_id).await?;
-        let mut reviews = Vec::new();
-        let mut smaller = None;
-        loop {
-            let skip = u32::try_from(reviews.len()).map_err(|_| Error::PayloadTooLarge)?;
-            let page = self
-                .merge_request_rows(project_id, "all", Listing::Created, skip, smaller)
-                .await?;
-            let read = u32::try_from(page.rows.len()).unwrap_or(u32::MAX);
-            smaller = page
-                .smaller
-                .map(|(size, left)| (size, left.saturating_sub(read)));
-            for row in page.rows {
-                reviews.push(self.review(project_id, &project.path_with_namespace, row)?);
-            }
-            if !page.more {
-                return Ok(reviews);
-            }
-            if reviews.len() >= MAX_LISTED_REVIEWS {
-                return Err(Error::PayloadTooLarge);
-            }
-        }
-    }
-
     /// The page `seek` points at of the merge requests of `project` listed as `state`, oldest
     /// update first, and where the read after it starts, as [`UpdateSeek`] says: in counted
     /// mode it also reads the one row before the page, after the page.
@@ -139,7 +126,7 @@ impl GitLab {
         let at_boundary: Option<MergeRequestIid> = match seek.boundary() {
             Some((offset, _)) => self
                 .merge_request_page(project, offset + 1, 1, state, order)
-                .await?
+                .await??
                 .rows
                 .first()
                 .map(|row| gitlab_id(row.iid))
@@ -166,7 +153,7 @@ impl GitLab {
 
     /// The merge requests of `project` listed as `state` in `order`, after the first `skip`.
     /// It reads the largest of [`PAGE_SIZES`] that `skip` is a whole number of pages of, and a
-    /// smaller one when that page is past the body limit, so every reader of a list, the
+    /// smaller one when that page's body came late or broken, so every reader of a list, the
     /// refresh's included, gets past a page of very large merge requests. `smaller` keeps the
     /// smaller size only until the read has passed the rows the page too large would have held,
     /// and then goes up one size, so one very large merge request slows only the rows around
@@ -201,17 +188,20 @@ impl GitLab {
         while let Some(size) = sizes.next() {
             match self
                 .merge_request_page(project, skip / size + 1, size, state, order)
-                .await
+                .await?
             {
-                Err(Error::PayloadTooLarge) if sizes.peek().is_some() => {
+                Err(_) if sizes.peek().is_some() => {
                     smaller = Some((size, size));
                 }
                 read => return read.map(|page| MergeRequestPage { smaller, ..page }),
             }
         }
-        Err(Error::PayloadTooLarge)
+        Err(Error::Unavailable)
     }
 
+    /// One page of `project`'s merge requests. The outer error is the request's; the inner
+    /// one is its body's, which came late or broken after GitLab answered, and which a smaller
+    /// page may get past.
     pub(super) async fn merge_request_page(
         &self,
         project: &ProjectId,
@@ -219,7 +209,7 @@ impl GitLab {
         size: u32,
         state: &str,
         order: Listing,
-    ) -> Result<MergeRequestPage, Error> {
+    ) -> Result<Result<MergeRequestPage, Error>, Error> {
         let mut url = self.url(&format!("api/v4/projects/{project}/merge_requests"))?;
         url.query_pairs_mut()
             .append_pair("page", &page.to_string())
@@ -243,52 +233,76 @@ impl GitLab {
             }
         }
         let response = self.http.get(self.request(url)).await?;
-        let more = next_page(response.headers(), page)?.is_some();
+        let more = next_page(response.headers(), page).is_some();
         let answered_at_ms = response
             .headers()
             .get("date")
             .and_then(|value| httpdate::parse_http_date(value.to_str().ok()?).ok())
             .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
             .and_then(|since| i64::try_from(since.as_millis()).ok());
-        let body = response
-            .bounded_reader(&self.scratch_dir, METADATA_LIMIT, MERGE_REQUEST_PAGE_BYTES)
-            .await?;
-        let rows: Vec<MergeRequest> =
-            tokio::task::spawn_blocking(move || serde_json::from_reader(body))
-                .await
-                .map_err(|_| Error::Unavailable)?
-                .map_err(|_| Error::Unavailable)?;
+        let rows = match response
+            .decode(|body| {
+                serde_json::from_reader::<_, Vec<MergeRequest>>(body)
+                    .map_err(|_| Error::Unavailable)
+            })
+            .await
+        {
+            Ok(rows) => rows,
+            Err(error) => return Ok(Err(error)),
+        };
         if let Some(lease) = &self.lease {
             lease.check().await?;
         }
         let project = number(project.as_str())?;
-        if rows.len() > size as usize || rows.iter().any(|row| row.project_id != project) {
-            return Err(Error::Unavailable);
-        }
+        let mut seen = HashSet::with_capacity(rows.len());
+        let rows = rows
+            .into_iter()
+            .filter(|row| row.project_id == project && valid_id(row.iid) && seen.insert(row.iid))
+            .collect::<Vec<_>>();
         if more && rows.is_empty() {
             return Err(Error::Unavailable);
         }
-        Ok(MergeRequestPage {
+        Ok(Ok(MergeRequestPage {
             rows,
             more,
             answered_at_ms,
             smaller: None,
-        })
+        }))
     }
 
-    pub(super) fn review(
+    /// The row as a review of `project_id` at `project_path`, or `None` for a row whose state
+    /// ReviewQ does not know, which stays as last stored. A row with no head commit of its own
+    /// takes its diff's head, then its source branch's.
+    pub(super) async fn review(
+        &self,
+        project_id: &ProjectId,
+        project_path: &str,
+        mut row: MergeRequest,
+    ) -> Result<Option<ReviewSource>, Error> {
+        if row.listed_head().is_none() && merge_request_state(&row.state).is_ok() {
+            let head = self.branch_head(project_id, &row.source_branch).await?;
+            row.sha = Some(head.to_string());
+        }
+        self.listed_review(project_id, project_path, row)
+    }
+
+    /// The row as a review of `project_id` at `project_path`, as [`Self::review`] says, for a
+    /// row with a head commit of its own or its diff's.
+    pub(super) fn listed_review(
         &self,
         project_id: &ProjectId,
         project_path: &str,
         row: MergeRequest,
-    ) -> Result<ReviewSource, Error> {
+    ) -> Result<Option<ReviewSource>, Error> {
         if row.project_id != number(project_id.as_str())? {
             return Err(Error::Conflict);
         }
-        let head_sha = row.head_sha()?;
-        let state = merge_request_state(&row.state)?;
+        let Ok(state) = merge_request_state(&row.state) else {
+            return Ok(None);
+        };
+        let head_sha = row.listed_head().ok_or(Error::Unavailable)?;
         let updated_at_ms = row.updated_at_ms()?;
-        Ok(ReviewSource {
+        Ok(Some(ReviewSource {
             identity: MrIdentity::new(
                 self.identity.clone(),
                 project_id.clone(),
@@ -296,20 +310,28 @@ impl GitLab {
             ),
             project_path: project_path.into(),
             title: row.title,
-            author: row
-                .author
-                .map(|author| {
-                    Ok::<_, Error>(ReviewAuthor {
-                        id: gitlab_id(author.id)?,
-                        username: safe_label(&author.username, 256)?,
-                    })
+            author: row.author.and_then(|author| {
+                Some(ReviewAuthor {
+                    id: gitlab_id(author.id).ok()?,
+                    username: safe_label(&author.username, 256).ok()?,
                 })
-                .transpose()?,
+            }),
             draft: row.draft,
             head_sha,
             state,
             updated_at_ms,
-        })
+        }))
+    }
+
+    /// The commit `branch` of `project_id` points at.
+    async fn branch_head(&self, project_id: &ProjectId, branch: &str) -> Result<GitSha, Error> {
+        let mut url = self.url("api/v4/projects/")?;
+        url.path_segments_mut()
+            .map_err(|_| Error::Internal)?
+            .pop_if_empty()
+            .extend([project_id.as_str(), "repository", "branches", branch]);
+        let found: BranchHead = self.get_json(url, METADATA_LIMIT).await?;
+        found.commit.id.parse().map_err(|_| Error::Unavailable)
     }
 }
 
@@ -326,28 +348,9 @@ pub(super) fn merge_request_state(state: &str) -> Result<MergeRequestState, Erro
 }
 
 fn kept_title<'de, D: serde::Deserializer<'de>>(text: D) -> Result<String, D::Error> {
-    String::deserialize(text).map(|text| kept(text, TITLE_BYTES))
+    String::deserialize(text).map(|text| kept_text(text, TITLE_BYTES))
 }
 
 fn kept_branch<'de, D: serde::Deserializer<'de>>(text: D) -> Result<String, D::Error> {
-    String::deserialize(text).map(|text| kept(text, BRANCH_BYTES))
-}
-
-/// `text` cut to at most `limit` bytes at a character boundary. When the cut splits a word,
-/// the digits it ends in go too, so `ABC-123` cut after `ABC-12` names no ticket rather than
-/// the wrong one.
-fn kept(mut text: String, limit: usize) -> String {
-    if text.len() > limit {
-        let end = text.floor_char_boundary(limit);
-        let split = text[end..]
-            .chars()
-            .next()
-            .is_some_and(char::is_alphanumeric);
-        text.truncate(end);
-        if split {
-            let whole = text.trim_end_matches(|c: char| c.is_ascii_digit()).len();
-            text.truncate(whole);
-        }
-    }
-    text
+    String::deserialize(text).map(|text| kept_text(text, BRANCH_BYTES))
 }

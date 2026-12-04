@@ -1,69 +1,43 @@
-//! The scoped collection: the boards' issues and sprints, and the merge requests that name them.
+//! The scoped collection: the boards' issues and sprints, and the merge requests that name them,
+//! staged under the refresh's owner as each page is read.
 
-use std::collections::{HashMap, HashSet};
-
+use futures_util::stream::{self, StreamExt};
+use reviewq_protocol::api::queue::MergeRequestState;
 use reviewq_protocol::api::settings::BoardType;
 use reviewq_protocol::ids::TicketKey;
-use reviewq_protocol::ids::provider::{BoardId, ProjectId, SprintId};
+use rusqlite::{Connection, params};
+use serde_json::Value;
 
-use super::{MAX_PUBLICATION_REVIEWS, RefreshAttempt};
+use super::RefreshAttempt;
+use super::board_reads::stage_board;
+use super::closed_pass::closed_pass;
+use super::open_pass::{open_pass, place, review_json, stage_reviews};
 use crate::providers::git_hosting::MrIdentity;
-use crate::providers::git_hosting::provider::ReviewListing;
+use crate::providers::git_hosting::provider::{Listed, ReviewList, ReviewListing};
 use crate::providers::git_hosting::reviews::{ConfiguredProject, ReviewSource};
-use crate::providers::issue_trackers::provider::{
-    BoardScope, IssueTrackerConnection, ScopedSprint, ScopedTicket,
-};
+use crate::providers::git_hosting::update_seek::UpdateSeek;
+use crate::providers::issue_trackers::provider::IssueTrackerConnection;
 use crate::queue::history::HistorySource;
-use crate::queue::sprints::LoadedSprint;
+use crate::queue::reviews::row_identity;
+use crate::queue::staging::stage_sprint_tickets;
 use crate::settings::workspace::WorkspaceScope;
-use crate::settings::{git_hosting, issue_tracker};
+use crate::settings::{self, git_hosting, issue_tracker};
 use crate::{Core, Error};
 
-const MAX_PAGES: usize = 2_000;
-const MAX_ISSUES: usize = 8_192;
-const MAX_ASSOCIATIONS: usize = 16_384;
-const MAX_SPRINTS: usize = 512;
+/// As many kept reviews as one read hands over to be read again.
+const RETAINED_BATCH: i64 = 500;
+
+/// As many merge requests as are read on their own at a time: as many requests as ReviewQ
+/// sends the Git host at once.
+const AT_ONCE: usize = 4;
 
 pub struct MatchedReview {
     pub review: ReviewSource,
     pub keys: Vec<TicketKey>,
 }
 
-pub struct ScopedIssue {
-    pub board: BoardId,
-    pub ticket: ScopedTicket,
-    pub sprint_ids: Vec<SprintId>,
-}
-
-#[derive(Debug, Eq, Hash, PartialEq)]
-pub struct ScopedMatch {
-    pub board: BoardId,
-    pub key: TicketKey,
-}
-
-#[derive(Default)]
-pub struct SourceObservation {
-    pub reviews: HashMap<MrIdentity, (ReviewSource, HashSet<ScopedMatch>)>,
-    pub owned: Vec<ReviewSource>,
-    pub issues: Vec<ScopedIssue>,
-    pub sprints: Vec<ScopedSprint>,
-    pub loaded_sprints: Vec<LoadedSprint>,
-    pub retired_sprints: Vec<(BoardId, SprintId)>,
-}
-
-impl SourceObservation {
-    pub(super) fn validation(reviews: Vec<ReviewSource>) -> Self {
-        Self {
-            reviews: reviews
-                .into_iter()
-                .map(|review| (review.identity.clone(), (review, HashSet::new())))
-                .collect(),
-            ..Self::default()
-        }
-    }
-}
-
-/// Produces a complete compact scope before publishing any discovered row.
+/// Stages a complete compact scope under `owner` before publishing any discovered row, and
+/// says whether a project's history was read to its page budget before it ended.
 pub(super) async fn collect(
     core: &Core,
     listing: &dyn ReviewListing,
@@ -71,7 +45,8 @@ pub(super) async fn collect(
     scope: &WorkspaceScope,
     projects: Vec<ConfiguredProject>,
     attempt: RefreshAttempt,
-) -> Result<SourceObservation, Error> {
+    owner: i64,
+) -> Result<bool, Error> {
     // A refusal from a refresh's read is named as its provider's for the stored failure.
     let hosting = git_hosting(core)?.descriptor();
     let history = HistorySource {
@@ -82,261 +57,316 @@ pub(super) async fn collect(
     let tracker_texts = issue_tracker(core)?.descriptor().texts;
     let by_git_hosting = |error: Error| error.refused_by(hosting.texts);
     let by_issue_tracker = |error: Error| error.refused_by(tracker_texts);
-    let mut observation = SourceObservation::default();
-    let mut requirements = HashMap::<&ProjectId, HashMap<TicketKey, Vec<&BoardId>>>::new();
-    let mut total_associations = 0;
-    let mut total_memberships = 0;
     for board in scope.boards.iter().filter(|board| board.selection.enabled) {
-        let board_id = &board.selection.board_id;
-        let mut issues = scoped_issues(tracker, board, None)
+        stage_board(core, tracker, owner, scope, &projects, board)
             .await
             .map_err(by_issue_tracker)?;
-        if observation.issues.len() + issues.len() > MAX_ISSUES {
-            return Err(Error::PayloadTooLarge);
-        }
-        for project in scope.projects_for(board) {
-            let keys = requirements.entry(project).or_default();
-            for key in issues.keys() {
-                total_associations += 1;
-                if total_associations > MAX_ASSOCIATIONS {
-                    return Err(Error::PayloadTooLarge);
-                }
-                keys.entry(key.clone()).or_default().push(board_id);
-            }
-        }
-        if board.board_type == BoardType::Scrum {
-            let sprints = active_sprints(tracker, board_id)
-                .await
-                .map_err(by_issue_tracker)?;
-            if observation.sprints.len() + sprints.len() > MAX_SPRINTS {
-                return Err(Error::PayloadTooLarge);
-            }
-            for sprint in sprints {
-                let members = scoped_issues(tracker, board, Some(sprint.id.clone())).await;
-                for key in members.map_err(by_issue_tracker)?.keys() {
-                    let issue = issues.get_mut(key).ok_or(Error::Conflict)?;
-                    total_memberships += 1;
-                    if total_memberships > MAX_ASSOCIATIONS {
-                        return Err(Error::PayloadTooLarge);
-                    }
-                    issue.sprint_ids.push(sprint.id.clone());
-                }
-                observation.sprints.push(sprint);
-            }
-        }
-        observation.issues.extend(issues.into_values());
     }
-    // The boards and keys an open merge request matched, the boards borrowed from the scope.
-    let mut open = HashMap::<&BoardId, HashSet<TicketKey>>::new();
-    let mut matches = 0;
+    let mut linked = Vec::new();
     for project in &projects {
-        if let Some(keys) = requirements.get(&project.project_id) {
-            if keys.is_empty() {
-                continue;
-            }
-            let listed = crate::queue::history::open_matches(
-                history,
-                project,
-                keys.keys().cloned().collect(),
-            )
+        let (origin, id) = place(project);
+        let (board, ticket) = core
+            .store()
+            .read(move |db| project_scope(db, owner, &origin, &id))
+            .await?;
+        if ticket {
+            open_pass(core, history, owner, project)
+                .await
+                .map_err(by_git_hosting)?;
+        }
+        if board {
+            linked.push(project);
+        }
+    }
+    let mut catching_up = false;
+    for project in linked {
+        // Run with no ticket left too: that moves the stored history on a little, so lookups
+        // find it nearer current, and never holds the refresh back.
+        let read = closed_pass(core, history, owner, project, attempt.settings_revision)
             .await
             .map_err(by_git_hosting)?;
-            for found in listed {
-                for key in &found.keys {
-                    for board in keys.get(key).into_iter().flatten() {
-                        open.entry(*board).or_default().insert(key.clone());
-                    }
-                }
-                let exact = matches_for(&found, keys);
-                add_match(&mut observation, found.review, exact, &mut matches)?;
-            }
-        }
+        catching_up |= !read;
     }
+    stage_retained(core, listing, owner, attempt)
+        .await
+        .map_err(by_git_hosting)?;
+    stage_loaded_sprints(core, tracker, owner, scope, attempt).await?;
+    Ok(catching_up)
+}
+
+/// Stages every merge request of `projects` as discovered, as a refresh with no issue tracker
+/// reads them: each list read oldest update first, each merge request once as last listed. One
+/// in a state ReviewQ does not know keeps what was staged of it before.
+pub(super) async fn scan(
+    core: &Core,
+    listing: &dyn ReviewListing,
+    projects: Vec<ConfiguredProject>,
+    owner: i64,
+) -> Result<(), Error> {
+    let texts = git_hosting(core)?.descriptor().texts;
+    let by_git_hosting = |error: Error| error.refused_by(texts);
     for project in projects {
-        if let Some(mut keys) = requirements.remove(&project.project_id) {
-            keys.retain(|key, boards| {
-                boards.retain(|board| !open.get(board).is_some_and(|open| open.contains(key)));
-                !boards.is_empty()
-            });
-            // Run with no key left too: that moves the stored history on a little, so lookups
-            // find it nearer current, and never holds the refresh back.
-            for found in crate::queue::history::closed_matches(
-                core,
-                history,
-                &project,
-                keys.keys().cloned().collect(),
-                attempt.settings_revision,
-            )
+        let path = listing
+            .project_path(project.clone())
             .await
-            .map_err(by_git_hosting)?
-            {
-                let exact = matches_for(&found, &keys);
-                add_match(&mut observation, found.review, exact, &mut matches)?;
+            .map_err(by_git_hosting)?;
+        let mut seek = UpdateSeek::new(None);
+        loop {
+            let page = listing
+                .review_page(project.clone(), path.clone(), ReviewList::All, seek)
+                .await
+                .map_err(by_git_hosting)?;
+            seek = page.next;
+            let mut rows = Vec::new();
+            let mut headless = Vec::new();
+            for row in page.rows {
+                match row.listed {
+                    Listed::Review(review) => rows.push(review_json(&review, &[])),
+                    Listed::HeadMissing(_) => headless.push(MrIdentity::new(
+                        project.origin.clone(),
+                        project.project_id.clone(),
+                        row.iid,
+                    )),
+                    Listed::UnknownState => {}
+                }
+            }
+            let reads: Vec<_> = headless
+                .into_iter()
+                .map(|identity| listing.review(identity))
+                .collect();
+            let mut reads = stream::iter(reads).buffered(AT_ONCE);
+            while let Some(read) = reads.next().await {
+                match read {
+                    Ok(review) => rows.push(review_json(&review, &[])),
+                    Err(Error::NotFound) => {}
+                    Err(error) => return Err(by_git_hosting(error)),
+                }
+            }
+            let rows = Value::Array(rows).to_string();
+            core.store()
+                .write(move |tx| {
+                    tx.prepare_cached(
+                        "INSERT INTO staged_reviews(owner,origin,project_id,iid,project_path,title,
+                           head_sha,state,updated_at_ms,author_id,author_username,draft,discovered)
+                         SELECT ?1,r.value->>'origin',r.value->>'project_id',r.value->>'iid',
+                           r.value->>'path',r.value->>'title',r.value->>'head',r.value->>'state',
+                           r.value->>'updated',r.value->>'author_id',r.value->>'author',
+                           r.value->>'draft',1
+                         FROM json_each(?2) r WHERE true
+                         ON CONFLICT DO UPDATE SET project_path=excluded.project_path,
+                           title=excluded.title,head_sha=excluded.head_sha,state=excluded.state,
+                           updated_at_ms=excluded.updated_at_ms,author_id=excluded.author_id,
+                           author_username=excluded.author_username,draft=excluded.draft",
+                    )?
+                    .execute(params![owner, rows])?;
+                    Ok::<_, Error>(())
+                })
+                .await?;
+            if !page.more {
+                break;
             }
         }
     }
-    if !requirements.is_empty() {
-        return Err(Error::Conflict);
-    }
-    for identity in core.queue().retained_reviews(attempt).await? {
-        if !observation.reviews.contains_key(&identity) {
-            match listing.review(identity).await {
-                Ok(review) => observation.owned.push(review),
-                Err(Error::NotFound) => (),
-                Err(error) => return Err(by_git_hosting(error)),
+    Ok(())
+}
+
+/// Whether `project` is one of a staged board's, and whether such a board staged a ticket.
+fn project_scope(
+    db: &Connection,
+    owner: i64,
+    origin: &str,
+    project: &str,
+) -> Result<(bool, bool), Error> {
+    Ok(db
+        .prepare_cached(
+            "SELECT EXISTS(SELECT 1 FROM staged_board_projects
+                           WHERE (owner,origin,project_id)=(?1,?2,?3)),
+                    EXISTS(SELECT 1 FROM staged_board_projects b JOIN staged_issues i
+                             ON (i.owner,i.board_id)=(b.owner,b.board_id)
+                           WHERE (b.owner,b.origin,b.project_id)=(?1,?2,?3))",
+        )?
+        .query_row(params![owner, origin, project], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })?)
+}
+
+/// Stages each review the reviewer keeps that is not merged and not staged already, read again
+/// a batch at a time, as kept rather than discovered. One the Git host no longer has is left
+/// out.
+async fn stage_retained(
+    core: &Core,
+    listing: &dyn ReviewListing,
+    owner: i64,
+    attempt: RefreshAttempt,
+) -> Result<(), Error> {
+    let mut after = String::new();
+    loop {
+        let from = after.clone();
+        let (last, kept) = core
+            .store()
+            .read(move |db| {
+                if settings::revision(db)? != attempt.settings_revision {
+                    return Err(Error::StaleRevision);
+                }
+                retained(db, owner, &from)
+            })
+            .await?;
+        let Some(last) = last else {
+            return Ok(());
+        };
+        after = last;
+        let reads: Vec<_> = kept
+            .into_iter()
+            .map(|identity| listing.review(identity))
+            .collect();
+        let mut reads = stream::iter(reads).buffered(AT_ONCE);
+        let mut found = Vec::new();
+        while let Some(read) = reads.next().await {
+            match read {
+                Ok(review) => found.push(MatchedReview {
+                    review,
+                    keys: Vec::new(),
+                }),
+                Err(Error::NotFound) => {}
+                Err(error) => return Err(error),
             }
         }
+        stage_reviews(core, owner, found, false, false).await?;
     }
-    let mut loaded_count = 0;
+}
+
+/// Up to a batch of the kept reviews after the review ID `after` that the refresh reads again,
+/// those not staged already, and the last review ID of the batch.
+fn retained(
+    db: &Connection,
+    owner: i64,
+    after: &str,
+) -> Result<(Option<String>, Vec<MrIdentity>), Error> {
+    let mut query = db.prepare_cached(
+        "SELECT r.review_id,r.origin,r.project_id,r.iid FROM reviews AS r
+         WHERE r.review_id>?2
+         AND r.origin=(SELECT origin FROM connections WHERE kind='git_hosting')
+         AND r.state<>?4
+         AND EXISTS (SELECT 1 FROM retained_reviews WHERE review_id=r.review_id)
+         AND NOT EXISTS (SELECT 1 FROM staged_reviews q
+           WHERE (q.owner,q.origin,q.project_id,q.iid)=(?1,r.origin,r.project_id,r.iid))
+         ORDER BY r.review_id LIMIT ?3",
+    )?;
+    let mut rows = query.query(params![
+        owner,
+        after,
+        RETAINED_BATCH,
+        MergeRequestState::Merged.as_str()
+    ])?;
+    let mut last = None;
+    let mut kept = Vec::new();
+    while let Some(row) = rows.next()? {
+        last = Some(row.get::<_, String>(0)?);
+        kept.push(row_identity(row, 1)?);
+    }
+    Ok((last, kept))
+}
+
+/// Stages each loaded sprint's tickets: from the active sprints the boards were read with, or
+/// read again. One whose board is no longer an enabled scrum board, or that the tracker no
+/// longer lists, is staged as retired. One whose read fails otherwise keeps what it holds.
+async fn stage_loaded_sprints(
+    core: &Core,
+    tracker: &dyn IssueTrackerConnection,
+    owner: i64,
+    scope: &WorkspaceScope,
+    attempt: RefreshAttempt,
+) -> Result<(), Error> {
     for sprint in core.queue().loaded_sprint_catalog(attempt).await? {
         let board = scope.boards.iter().find(|board| {
             board.selection.enabled
                 && board.board_type == BoardType::Scrum
                 && board.selection.board_id == sprint.board
         });
+        let row = (
+            sprint.board.to_string(),
+            sprint.id.to_string(),
+            sprint.label.clone(),
+        );
         let Some(board) = board else {
-            observation.retired_sprints.push((sprint.board, sprint.id));
+            core.store()
+                .write(move |tx| loaded(tx, owner, row, true))
+                .await?;
             continue;
         };
-        let tickets = if observation
-            .sprints
-            .iter()
-            .any(|current| current.board == sprint.board && current.id == sprint.id)
-        {
-            observation
-                .issues
-                .iter()
-                .filter(|issue| {
-                    issue.board == sprint.board && issue.sprint_ids.contains(&sprint.id)
-                })
-                .map(|issue| issue.ticket.key.clone())
-                .collect::<std::collections::BTreeSet<_>>()
-        } else {
-            match scoped_issues(tracker, board, Some(sprint.id.clone())).await {
-                Ok(issues) => issues.into_keys().collect(),
-                Err(Error::NotFound) => {
-                    observation.retired_sprints.push((sprint.board, sprint.id));
-                    continue;
+        let active = {
+            let row = row.clone();
+            core.store()
+                .write(move |tx| from_active(tx, owner, row))
+                .await?
+        };
+        if active {
+            continue;
+        }
+        let read = stage_sprint_tickets(core, tracker, owner, board, &sprint.id, false).await;
+        let retired = match read {
+            Ok(()) => false,
+            Err(Error::NotFound) => true,
+            Err(error @ Error::StaleRevision) => return Err(error),
+            Err(_) => {
+                core.store()
+                    .write(move |tx| forget_tickets(tx, owner, &row.0, &row.1))
+                    .await?;
+                continue;
+            }
+        };
+        core.store()
+            .write(move |tx| {
+                if retired {
+                    forget_tickets(tx, owner, &row.0, &row.1)?;
                 }
-                Err(error @ Error::StaleRevision) => return Err(error),
-                Err(_) => continue,
-            }
-        };
-        loaded_count += tickets.len();
-        if loaded_count > MAX_ASSOCIATIONS {
-            return Err(Error::PayloadTooLarge);
-        }
-        observation
-            .loaded_sprints
-            .push(LoadedSprint { sprint, tickets });
-    }
-    Ok(observation)
-}
-
-pub(crate) async fn scoped_issues(
-    tracker: &dyn IssueTrackerConnection,
-    board: &BoardScope,
-    sprint: Option<SprintId>,
-) -> Result<HashMap<TicketKey, ScopedIssue>, Error> {
-    let mut issues = HashMap::new();
-    let mut seen = HashSet::new();
-    let mut next = None;
-    for _ in 0..MAX_PAGES {
-        let page = tracker
-            .issues(board.clone(), sprint.clone(), next, 100)
+                loaded(tx, owner, row, retired)
+            })
             .await?;
-        if issues.len() + page.items.len() > MAX_ISSUES {
-            return Err(Error::PayloadTooLarge);
-        }
-        for ticket in page.items {
-            let key = ticket.key.clone();
-            let previous = issues.insert(
-                key,
-                ScopedIssue {
-                    board: board.selection.board_id.clone(),
-                    ticket,
-                    sprint_ids: Vec::new(),
-                },
-            );
-            if previous.is_some() {
-                return Err(Error::Conflict);
-            }
-        }
-        let Some(token) = page.continuation else {
-            return Ok(issues);
-        };
-        if !seen.insert(token.clone()) {
-            return Err(Error::Conflict);
-        }
-        next = Some(token);
     }
-    Err(Error::PayloadTooLarge)
+    Ok(())
 }
 
-async fn active_sprints(
-    tracker: &dyn IssueTrackerConnection,
-    board: &BoardId,
-) -> Result<Vec<ScopedSprint>, Error> {
-    let mut sprints = Vec::new();
-    let mut seen = HashSet::new();
-    let mut offset = 0;
-    for _ in 0..MAX_PAGES {
-        let page = tracker.sprints(board.clone(), offset, false).await?;
-        if sprints.len() + page.items.len() > MAX_SPRINTS {
-            return Err(Error::PayloadTooLarge);
-        }
-        for sprint in page.items {
-            if sprint.board != *board || !seen.insert(sprint.id.clone()) {
-                return Err(Error::Conflict);
-            }
-            sprints.push(sprint);
-        }
-        let Some(next) = page.next else {
-            return Ok(sprints);
-        };
-        if next <= offset {
-            return Err(Error::Conflict);
-        }
-        offset = next;
-    }
-    Err(Error::PayloadTooLarge)
-}
-
-fn matches_for(
-    review: &MatchedReview,
-    keys: &HashMap<TicketKey, Vec<&BoardId>>,
-) -> HashSet<ScopedMatch> {
-    let mut selections = HashSet::new();
-    for key in &review.keys {
-        if let Some(boards) = keys.get(key) {
-            selections.extend(boards.iter().map(|board| ScopedMatch {
-                board: (*board).clone(),
-                key: key.clone(),
-            }));
-        }
-    }
-    selections
-}
-
-fn add_match(
-    observation: &mut SourceObservation,
-    review: ReviewSource,
-    selections: HashSet<ScopedMatch>,
-    matches: &mut usize,
+/// Stages a loaded sprint, read again or `retired`.
+fn loaded(
+    db: &Connection,
+    owner: i64,
+    (board, sprint, label): (String, String, String),
+    retired: bool,
 ) -> Result<(), Error> {
-    if selections.is_empty() {
-        return Ok(());
+    db.prepare_cached(
+        "INSERT INTO staged_loaded_sprints(owner,board_id,sprint_id,label,retired)
+         VALUES(?1,?2,?3,?4,?5) ON CONFLICT DO NOTHING",
+    )?
+    .execute(params![owner, board, sprint, label, retired])?;
+    Ok(())
+}
+
+/// Stages a loaded sprint that is one of the active sprints the boards were read with, with the
+/// members that read staged, and says whether it was one.
+fn from_active(db: &Connection, owner: i64, row: (String, String, String)) -> Result<bool, Error> {
+    let active: bool = db
+        .prepare_cached(
+            "SELECT EXISTS(SELECT 1 FROM staged_sprints WHERE (owner,board_id,sprint_id)=(?1,?2,?3))",
+        )?
+        .query_row(params![owner, row.0, row.1], |row| row.get(0))?;
+    if !active {
+        return Ok(false);
     }
-    *matches += selections.len();
-    if *matches > MAX_ASSOCIATIONS || observation.reviews.len() >= MAX_PUBLICATION_REVIEWS {
-        return Err(Error::PayloadTooLarge);
-    }
-    if observation
-        .reviews
-        .insert(review.identity.clone(), (review, selections))
-        .is_some()
-    {
-        return Err(Error::Conflict);
-    }
+    db.prepare_cached(
+        "INSERT INTO staged_sprint_tickets(owner,board_id,sprint_id,ticket_key)
+         SELECT owner,board_id,sprint_id,ticket_key FROM staged_issue_sprints
+         WHERE (owner,board_id)=(?1,?2) AND sprint_id=?3 ON CONFLICT DO NOTHING",
+    )?
+    .execute(params![owner, row.0, row.1])?;
+    loaded(db, owner, row, false)?;
+    Ok(true)
+}
+
+fn forget_tickets(db: &Connection, owner: i64, board: &str, sprint: &str) -> Result<(), Error> {
+    db.prepare_cached(
+        "DELETE FROM staged_sprint_tickets WHERE (owner,board_id,sprint_id)=(?1,?2,?3)",
+    )?
+    .execute(params![owner, board, sprint])?;
     Ok(())
 }

@@ -1,8 +1,9 @@
 //! A ticket lookup against a Git host and a stored history held in memory: the two misses the
-//! lookup once made silently.
+//! lookup once made silently, and a lookup cut short that goes on.
 
 use std::collections::BTreeMap;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use futures_util::future::BoxFuture;
 use reviewq_protocol::api::queue::MergeRequestState;
@@ -10,14 +11,15 @@ use reviewq_protocol::ids::numbers::Revision;
 use reviewq_protocol::ids::provider::{MergeRequestIid, ProjectId};
 use reviewq_protocol::ids::{ProviderId, TicketKey};
 
-use super::ReviewResolution;
-use super::resolve_ticket;
+use tokio::time::Instant;
+
+use super::{LOOKUP_TIME, Lookup, Phase, ReviewResolution, resolve_ticket};
 use crate::Error;
 use crate::providers::ProviderTexts;
 use crate::providers::git_hosting::provider::{
-    AuthenticatedReviewHead, DiscoveryEvidence, HistoryCandidate, MergeRequestAddress, OpenListing,
-    ProjectHistoryPage, ProjectHistoryRow, ReviewListing, ReviewTarget, UnverifiedTrack,
-    WorkflowSnapshot,
+    AuthenticatedReviewHead, DiscoveryEvidence, HistoryCandidate, Listed, ListedReview,
+    MergeRequestAddress, ProjectHistoryPage, ProjectHistoryRow, ReviewList, ReviewListing,
+    ReviewPage, ReviewTarget, UnverifiedTrack, WorkflowSnapshot,
 };
 use crate::providers::git_hosting::reviews::{ConfiguredProject, ReviewSource};
 use crate::providers::git_hosting::update_seek::UpdateSeek;
@@ -73,11 +75,16 @@ impl Held {
 
 /// The Git host with `held` merge requests, and an open pass that lists only `listed` of them,
 /// as when one moves between the Git host's lists while they are read. `later` replaces the
-/// merge request of its IID once the open pass has read what changed.
+/// merge request of its IID once the open pass has read what changed. When `cut`, the open
+/// list's first page holds one other merge request, and the first read of its second page
+/// waits past any lookup's deadline.
 struct Host {
     held: Mutex<Vec<Held>>,
     listed: Vec<u64>,
     later: Mutex<Option<Held>>,
+    cut: bool,
+    first_pages: AtomicU32,
+    waited: AtomicBool,
 }
 
 impl Host {
@@ -86,6 +93,9 @@ impl Host {
             held: Mutex::new(held),
             listed,
             later: Mutex::new(later),
+            cut: false,
+            first_pages: AtomicU32::new(0),
+            waited: AtomicBool::new(false),
         }
     }
 
@@ -104,24 +114,64 @@ impl Host {
 }
 
 impl ReviewListing for Host {
-    fn ticket_reviews(
+    fn project_path(&self, _: ConfiguredProject) -> BoxFuture<'_, Result<String, Error>> {
+        Box::pin(async move { Ok("acme/billing".to_owned()) })
+    }
+
+    fn review_page(
         &self,
         _: ConfiguredProject,
-        _: Vec<TicketKey>,
-    ) -> BoxFuture<'_, Result<OpenListing, Error>> {
-        let reviews = self
+        _: String,
+        list: ReviewList,
+        seek: UpdateSeek,
+    ) -> BoxFuture<'_, Result<ReviewPage, Error>> {
+        let cut = self.cut && list == ReviewList::Open;
+        if cut && seek.since().is_none() {
+            self.first_pages.fetch_add(1, Ordering::Relaxed);
+            let other = Held {
+                iid: 2,
+                title: "Unrelated",
+                branch: "chore/deps",
+                state: MergeRequestState::Open,
+                updated_at_ms: STORED - 86_400_000,
+            };
+            let next = seek
+                .next([other.updated_at_ms], Some(iid(other.iid)), None, None)
+                .expect("a row in order");
+            let rows = vec![ListedReview {
+                iid: iid(other.iid),
+                keys: Vec::new(),
+                listed: Listed::Review(other.review()),
+            }];
+            return Box::pin(async move {
+                Ok(ReviewPage {
+                    rows,
+                    more: true,
+                    next,
+                    answered_at_ms: Some(NOW),
+                })
+            });
+        }
+        let wait = cut && !self.waited.swap(true, Ordering::Relaxed);
+        let rows = self
             .held()
             .iter()
-            .filter(|held| self.listed.contains(&held.iid))
-            .map(|held| MatchedReview {
-                review: held.review(),
+            .filter(|held| list == ReviewList::Open && self.listed.contains(&held.iid))
+            .map(|held| ListedReview {
+                iid: iid(held.iid),
                 keys: vec![key()],
+                listed: Listed::Review(held.review()),
             })
             .collect();
         Box::pin(async move {
-            Ok(OpenListing {
-                reviews,
-                listed_at_ms: Some(NOW),
+            if wait {
+                tokio::time::sleep(2 * LOOKUP_TIME).await;
+            }
+            Ok(ReviewPage {
+                rows,
+                more: false,
+                next: seek,
+                answered_at_ms: Some(NOW),
             })
         })
     }
@@ -230,9 +280,6 @@ impl ReviewListing for Host {
         unreachable!()
     }
     fn discovery_evidence(&self, _: MrIdentity) -> BoxFuture<'_, Result<DiscoveryEvidence, Error>> {
-        unreachable!()
-    }
-    fn reviews(&self, _: ConfiguredProject) -> BoxFuture<'_, Result<Vec<ReviewSource>, Error>> {
         unreachable!()
     }
     fn resolve(
@@ -351,10 +398,18 @@ fn web_url(review: &ReviewSource) -> Result<String, Error> {
     ))
 }
 
-fn found(resolution: ReviewResolution) -> u64 {
-    match resolution {
-        ReviewResolution::Found(review) => iid_number(review.identity.iid()),
-        ReviewResolution::Ambiguous(urls) => panic!("ambiguous: {urls:?}"),
+/// A lookup's deadline, from now.
+fn deadline() -> Instant {
+    Instant::now() + LOOKUP_TIME
+}
+
+fn found(lookup: Lookup) -> u64 {
+    match lookup {
+        Lookup::Answered(ReviewResolution::Found(review)) => iid_number(review.identity.iid()),
+        Lookup::Answered(ReviewResolution::Ambiguous(urls)) => panic!("ambiguous: {urls:?}"),
+        Lookup::Answered(ReviewResolution::Unfinished(_)) | Lookup::Unfinished(_) => {
+            panic!("not finished")
+        }
     }
 }
 
@@ -384,10 +439,18 @@ async fn an_open_merge_request_the_lists_moved_is_still_found() {
         None,
     );
     let store = Store::default();
-    let resolved = resolve_ticket(&store, host.source(), vec![project()], key(), &web_url)
-        .await
-        .expect("an answer");
-    let ReviewResolution::Ambiguous(urls) = resolved else {
+    let resolved = resolve_ticket(
+        &store,
+        host.source(),
+        vec![project()],
+        key(),
+        Phase::start(),
+        deadline(),
+        &web_url,
+    )
+    .await
+    .expect("an answer");
+    let Lookup::Answered(ReviewResolution::Ambiguous(urls)) = resolved else {
         panic!("one match where there are two");
     };
     assert_eq!(
@@ -427,9 +490,17 @@ async fn a_merge_request_named_only_in_its_branch_is_found_without_stored_histor
     );
     let store = Store::default();
     for _ in 0..2 {
-        let resolved = resolve_ticket(&store, host.source(), vec![project()], key(), &web_url)
-            .await
-            .expect("an answer");
+        let resolved = resolve_ticket(
+            &store,
+            host.source(),
+            vec![project()],
+            key(),
+            Phase::start(),
+            deadline(),
+            &web_url,
+        )
+        .await
+        .expect("an answer");
         assert_eq!(found(resolved), 5);
     }
     let stored = store.0.lock().expect("the store");
@@ -463,9 +534,71 @@ async fn a_merge_request_reopened_after_the_open_pass_is_found() {
         stored.0 = Some(STORED);
         stored.1.insert(8, STORED - 1_000);
     }
-    let resolved = resolve_ticket(&store, host.source(), vec![project()], key(), &web_url)
-        .await
-        .expect("an answer");
+    let resolved = resolve_ticket(
+        &store,
+        host.source(),
+        vec![project()],
+        key(),
+        Phase::start(),
+        deadline(),
+        &web_url,
+    )
+    .await
+    .expect("an answer");
     assert_eq!(found(resolved), 8);
     assert!(store.0.lock().expect("the store").1.is_empty());
+}
+
+/// The deadline comes while the open list's second page is read. The lookup answers that it
+/// is not done, with where it stopped, and the same lookup from there reads that page, not the
+/// first again, and finds !3 on it.
+#[tokio::test(start_paused = true)]
+async fn a_lookup_cut_short_in_its_open_pass_goes_on_from_where_it_stopped() {
+    let host = Host {
+        cut: true,
+        ..Host::new(
+            vec![Held {
+                iid: 3,
+                title: "RQ-41 Update the fixture",
+                branch: "rq-41-fixture",
+                state: MergeRequestState::Open,
+                updated_at_ms: STORED - 1_000,
+            }],
+            vec![3],
+            None,
+        )
+    };
+    let store = Store::default();
+    let cut = resolve_ticket(
+        &store,
+        host.source(),
+        vec![project()],
+        key(),
+        Phase::start(),
+        deadline(),
+        &web_url,
+    )
+    .await
+    .expect("an answer");
+    let Lookup::Unfinished(phase) = cut else {
+        panic!("an answer before the deadline");
+    };
+    // The cursor carries the phase as its JSON.
+    let phase: Phase = serde_json::to_vec(&phase)
+        .and_then(|json| serde_json::from_slice(&json))
+        .expect("the phase as JSON");
+    let resolved = resolve_ticket(
+        &store,
+        host.source(),
+        vec![project()],
+        key(),
+        phase,
+        deadline(),
+        &web_url,
+    )
+    .await
+    .expect("an answer");
+    assert_eq!(found(resolved), 3);
+    assert_eq!(host.first_pages.load(Ordering::Relaxed), 1);
+    assert_eq!(store.0.lock().expect("the store").0, None);
 }

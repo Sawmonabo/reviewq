@@ -3,9 +3,10 @@
 use reviewq_core::Error;
 use reviewq_core::providers::connections::CatalogPage;
 use reviewq_core::providers::issue_trackers::provider::{ScopedSprint, SprintPage};
+use reviewq_core::providers::paging::{OffsetPlace, Position};
 use reviewq_protocol::api::settings::BoardType;
 
-use super::boards::{BOARDS_PATH, PAGE_LIMIT};
+use super::boards::BOARDS_PATH;
 use super::client::Jira;
 
 /// A sprint's `state` as Jira sends it.
@@ -44,7 +45,7 @@ impl Jira {
         states: &[String],
         searched: bool,
         mut params: Vec<(&str, String)>,
-        offset: u32,
+        place: OffsetPlace,
     ) -> Result<CatalogPage, Error> {
         let (_, kind) = self.board_kind(board).await?;
         if kind != BoardType::Scrum {
@@ -66,10 +67,10 @@ impl Jira {
         }
         self.catalog_page(
             &format!("{BOARDS_PATH}/{board}/sprint"),
-            "values",
             &params,
-            offset,
+            place,
             Some(board),
+            None,
         )
         .await
     }
@@ -78,13 +79,11 @@ impl Jira {
     pub(super) async fn sprint_page(
         &self,
         board: u64,
-        offset: u32,
+        position: Option<Position>,
         include_closed: bool,
     ) -> Result<SprintPage, Error> {
-        let mut parameters = vec![
-            ("startAt", offset.to_string()),
-            ("maxResults", PAGE_LIMIT.to_string()),
-        ];
+        let place = position.map_or(Ok(OffsetPlace::default()), |position| position.read())?;
+        let mut parameters = Vec::new();
         if !include_closed {
             let open = [SprintState::Active, SprintState::Future].map(SprintState::as_str);
             parameters.push(("state", open.join(",")));
@@ -92,10 +91,10 @@ impl Jira {
         let page = self
             .catalog_page(
                 &format!("{BOARDS_PATH}/{board}/sprint"),
-                "values",
                 &parameters,
-                offset,
+                place,
                 Some(board),
+                None,
             )
             .await?;
         let mut items = Vec::with_capacity(page.items.len());
@@ -103,7 +102,7 @@ impl Jira {
             let state = match item.state.as_deref().and_then(SprintState::parse) {
                 Some(state @ (SprintState::Active | SprintState::Future)) => state,
                 Some(SprintState::Closed) if include_closed => SprintState::Closed,
-                _ => return Err(Error::Conflict),
+                _ => continue,
             };
             items.push(ScopedSprint {
                 board: item.board_id.ok_or(Error::Internal)?,

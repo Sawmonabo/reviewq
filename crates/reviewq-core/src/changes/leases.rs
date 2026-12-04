@@ -14,7 +14,7 @@ use reviewq_utils::slot_cache::{Slot, SlotCache, claim};
 use reviewq_utils::wait::{Place, Places, Turn};
 use tokio::sync::{Mutex, OnceCell, Semaphore};
 
-pub(super) use scratch::{ScratchFile, ScratchKey};
+pub(super) use scratch::{MAX_FILE_BYTES, ScratchFile, ScratchKey};
 
 use super::content::{PatchBytes, PatchContent};
 use super::files::{PatchFile, PatchFileSelection, PatchPagePreview, previewable};

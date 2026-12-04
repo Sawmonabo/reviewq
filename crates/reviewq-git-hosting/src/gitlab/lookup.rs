@@ -123,7 +123,10 @@ impl GitLab {
         let candidate_tickets =
             self.candidate_keys(&row.title, &row.source_branch, TRACKED_KEYS)?;
         Ok(UnverifiedTrack {
-            review: self.review(&id, &path, row)?,
+            review: self
+                .review(&id, &path, row)
+                .await?
+                .ok_or(Error::Unavailable)?,
             candidate_tickets,
         })
     }
@@ -172,6 +175,8 @@ impl GitLab {
         let path = address.project_path;
         let (id, row) = self.direct_row(projects, &path, &address.iid).await?;
         self.review(&id, &path, row)
+            .await?
+            .ok_or(Error::Unavailable)
     }
 
     /// Reads the merge request at exactly `path` in one call. `NotFound` unless `path` is the
@@ -262,6 +267,21 @@ impl GitLab {
             .decode_utf8()
             .map_err(|_| Error::InvalidRequest)?;
         Ok((path, written_id(iid)?))
+    }
+}
+
+impl GitLab {
+    /// The current full path of the row's project: its `references.full`, or the project's
+    /// own path when GitLab left that out.
+    pub(super) async fn row_path(
+        &self,
+        id: &ProjectId,
+        row: &MergeRequest,
+    ) -> Result<String, Error> {
+        match project_path(row) {
+            Ok(path) => Ok(path),
+            Err(_) => Ok(self.project(id).await?.path_with_namespace),
+        }
     }
 }
 

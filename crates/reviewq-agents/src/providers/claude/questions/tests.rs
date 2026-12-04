@@ -31,7 +31,6 @@ async fn a_ninth_question_opens_once_the_answers_being_sent_have_ended() {
     fs::set_permissions(&home, fs::Permissions::from_mode(0o700)).unwrap();
     let core = Core::open(Options {
         database: AbsolutePath::from_canonical(folder.join("reviewq.sqlite3")).unwrap(),
-        cursor_key: [0; 32],
         sends_allowed: false,
         validation: false,
         stopping: tokio::sync::watch::channel(false).1,

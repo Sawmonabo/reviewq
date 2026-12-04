@@ -2078,7 +2078,6 @@ dependencies = [
 name = "reviewq-git-hosting"
 version = "0.1.0"
 dependencies = [
- "aho-corasick",
  "futures-util",
  "httpdate",
  "jiff",

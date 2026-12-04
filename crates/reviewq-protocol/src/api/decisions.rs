@@ -2,11 +2,12 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::api::queue::UnfinishedLookup;
 use crate::ids::ResourceId;
 use crate::ids::RunId;
 use crate::ids::SessionKey;
 use crate::ids::numbers::Revision;
-use crate::ids::{CheckpointId, GitSha, ReviewId, SubmissionId};
+use crate::ids::{CheckpointId, GitSha, PageCursor, ReviewId, SubmissionId};
 use crate::labelled;
 use crate::timestamp::Timestamp;
 
@@ -25,6 +26,19 @@ pub struct TerminalDecision {
     pub submission_id: SubmissionId,
     pub source_sha: GitSha,
     pub disposition: Disposition,
+    /// The cursor an earlier call of the same request answered, when its ticket lookup had not
+    /// finished.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<PageCursor>,
+}
+
+/// What a decision from the terminal came to: the decision saved, or a lookup of its target
+/// ticket that has not finished.
+#[derive(Debug, Serialize)]
+#[serde(untagged)]
+pub enum TerminalOutcome {
+    Saved(DecisionResult),
+    Unfinished(UnfinishedLookup),
 }
 
 #[derive(Debug, Deserialize)]

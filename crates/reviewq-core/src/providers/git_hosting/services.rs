@@ -9,7 +9,7 @@ use crate::providers::http::HttpClient;
 #[derive(Clone)]
 pub struct GitHostingServices {
     pub http: Arc<HttpClient>,
-    /// Where a response body too large to keep in memory is spilled.
+    /// Where kept rows too large to keep in memory are spooled.
     pub scratch_dir: PathBuf,
     /// `serve --validation`: `http` on a numeric loopback address is allowed.
     pub validation: bool,

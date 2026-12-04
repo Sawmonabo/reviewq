@@ -210,7 +210,6 @@ mod tests {
         fs::set_permissions(folder.path(), Permissions::from_mode(0o700)).unwrap();
         let core = Core::open(Options {
             database: AbsolutePath::from_canonical(folder.path().join("reviewq.sqlite3")).unwrap(),
-            cursor_key: [0; 32],
             sends_allowed: false,
             validation: false,
             stopping: tokio::sync::watch::channel(false).1,

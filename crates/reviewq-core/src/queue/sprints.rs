@@ -1,19 +1,20 @@
-//! Loading the sprints the reviewer chose: what is not loaded yet, its issues, and one write.
+//! Loading the sprints the reviewer chose: what is not loaded yet, its issues staged page by
+//! page, and one write.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use reviewq_protocol::api::queue as dto;
 use reviewq_protocol::api::settings::BoardType;
 use reviewq_protocol::events::ResourceKey;
-use reviewq_protocol::ids::TicketKey;
 use reviewq_protocol::ids::numbers::Revision;
 use reviewq_protocol::ids::provider::{BoardId, SprintId};
 use reviewq_protocol::reply::Success;
-use reviewq_utils::wait;
 use rusqlite::{Connection, params};
 
+use super::Queue;
 use super::list::SprintPair;
-use super::{LOCK_WAIT, Queue};
+use super::staging::{self, StagingKind, stage_sprint_tickets};
 use crate::Core;
 use crate::Error;
 use crate::actor::Actor;
@@ -25,14 +26,9 @@ use crate::rows::parsed;
 use crate::settings;
 use crate::settings::workspace::WorkspaceScope;
 
-pub struct LoadedSprint {
-    pub sprint: ScopedSprint,
-    pub tickets: BTreeSet<TicketKey>,
-}
-
 impl Queue<'_> {
-    /// Loads the chosen sprints not loaded yet, one load at a time, and answers every loaded
-    /// sprint.
+    /// Loads the chosen sprints not loaded yet and answers every loaded sprint. A sprint
+    /// another request is loading is waited for; other sprints load at the same time.
     pub async fn load_sprints(
         &self,
         actor: Actor,
@@ -57,12 +53,8 @@ impl Queue<'_> {
                 .collect::<Result<Vec<_>, Error>>()?
         };
         let expected = query.expected_revision;
-        let _permit = wait::until(
-            tokio::time::Instant::now() + LOCK_WAIT,
-            self.core.0.queue.sprint_load.lock(),
-        )
-        .await
-        .map_err(|_| Error::Busy)?;
+        // A pair another request is loading is waited for, however long its load takes.
+        let _permits = self.pair_locks(&pairs).await?;
         let active = self.core.settings().connections().await?;
         if active.revision != expected {
             return Err(Error::StaleRevision);
@@ -70,13 +62,26 @@ impl Queue<'_> {
         let missing = unloaded_sprints(self.core, actor.clone(), expected, pairs)
             .await?
             .value;
-        let loaded = if missing.is_empty() {
-            Vec::new()
+        let owner = if missing.is_empty() {
+            None
         } else {
             let source = active.tickets.ok_or(Error::Unavailable)?;
-            collect_sprint_pairs(source.as_ref(), &active.scope, missing).await?
+            let owner = staging::open(self.core, StagingKind::SprintLoad).await?;
+            let staged =
+                stage_sprint_pairs(self.core, source.as_ref(), &active.scope, owner, missing).await;
+            if let Err(error) = staged {
+                let _ = staging::discard(self.core, owner).await;
+                return Err(error);
+            }
+            Some(owner)
         };
-        let saved = publish_sprints(self.core, actor, expected, loaded).await?;
+        let saved = publish_sprints(self.core, actor, expected, owner).await;
+        if saved.is_err()
+            && let Some(owner) = owner
+        {
+            let _ = staging::discard(self.core, owner).await;
+        }
+        let saved = saved?;
         let loaded_pairs = saved.value.into_iter().map(project).collect();
         Ok(Success {
             data: dto::sprints::LoadedSprints {
@@ -85,6 +90,35 @@ impl Queue<'_> {
             },
             cursor: saved.cursor,
         })
+    }
+
+    /// Holds the load lock of each of `pairs`, taken in pair order so two requests never wait
+    /// on each other. Locks no request holds any more are dropped first.
+    async fn pair_locks(
+        &self,
+        pairs: &[SprintPair],
+    ) -> Result<Vec<tokio::sync::OwnedMutexGuard<()>>, Error> {
+        let locks = {
+            let mut held = self
+                .core
+                .0
+                .queue
+                .sprint_loads
+                .lock()
+                .map_err(|_| Error::Internal)?;
+            held.retain(|_, lock| Arc::strong_count(lock) > 1);
+            pairs
+                .iter()
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .map(|pair| held.entry(pair.clone()).or_default().clone())
+                .collect::<Vec<_>>()
+        };
+        let mut guards = Vec::with_capacity(locks.len());
+        for lock in locks {
+            guards.push(lock.lock_owned().await);
+        }
+        Ok(guards)
     }
 }
 
@@ -108,46 +142,47 @@ async fn unloaded_sprints(
         .await
 }
 
+/// Saves the sprints staged under `owner` that are still not loaded, with their tickets, in one
+/// write that deletes what `owner` staged.
 async fn publish_sprints(
     core: &Core,
     actor: Actor,
     settings: Revision,
-    loaded: Vec<LoadedSprint>,
+    owner: Option<i64>,
 ) -> Result<Snapshot<Vec<SprintPair>>, Error> {
     actor.require_operator()?;
     core.store()
         .write(move |tx| {
-            let pairs = loaded
-                .iter()
-                .map(|entry| SprintPair {
-                    board: entry.sprint.board.clone(),
-                    sprint: entry.sprint.id.clone(),
-                })
-                .collect::<Vec<_>>();
-            let missing = unloaded(tx, settings, pairs)?
-                .into_iter()
-                .collect::<BTreeSet<_>>();
-            if !missing.is_empty() {
-                insert(tx, loaded, missing)?;
-                super::advance(tx)?;
-                crate::events::record(tx, &[ResourceKey::Queue])?;
+            if let Some(owner) = owner {
+                let missing = unloaded(tx, settings, staged_pairs(tx, owner)?)?;
+                if !missing.is_empty() {
+                    insert(tx, owner, missing)?;
+                    super::advance(tx)?;
+                    crate::events::record(tx, &[ResourceKey::Queue])?;
+                }
+                staging::close(tx, owner)?;
+            } else if settings::revision(tx)? != settings {
+                return Err(Error::StaleRevision);
             }
             snapshot(tx, loaded_pairs(tx)?)
         })
         .await
 }
 
-async fn collect_sprint_pairs(
+/// Stages under `owner` each of `pairs` the board lists, with its label and its tickets a page
+/// at a time. The board's sprint list is read until every pair is found or the list ends: a
+/// pair the board does not list is `NotFound`.
+async fn stage_sprint_pairs(
+    core: &Core,
     source: &dyn IssueTrackerConnection,
     scope: &WorkspaceScope,
+    owner: i64,
     pairs: Vec<SprintPair>,
-) -> Result<Vec<LoadedSprint>, Error> {
+) -> Result<(), Error> {
     let mut requested = BTreeMap::<BoardId, BTreeSet<SprintId>>::new();
     for pair in pairs {
         requested.entry(pair.board).or_default().insert(pair.sprint);
     }
-    let mut loaded = Vec::new();
-    let mut total = 0;
     for (board, mut ids) in requested {
         let binding = scope
             .boards
@@ -158,9 +193,9 @@ async fn collect_sprint_pairs(
                     && item.board_type == BoardType::Scrum
             })
             .ok_or(Error::NotFound)?;
-        let mut offset = 0;
-        for _ in 0..2000 {
-            let page = source.sprints(board.clone(), offset, true).await?;
+        let mut position = None;
+        while !ids.is_empty() {
+            let page = source.sprints(board.clone(), position, true).await?;
             for sprint in page.items {
                 if sprint.board != board {
                     return Err(Error::Conflict);
@@ -168,69 +203,69 @@ async fn collect_sprint_pairs(
                 if !ids.remove(&sprint.id) {
                     continue;
                 }
-                let keys = super::refresh::scoped_issues(source, binding, Some(sprint.id.clone()))
-                    .await?
-                    .into_keys()
-                    .collect::<BTreeSet<_>>();
-                total += keys.len();
-                if total > 16_384 {
-                    return Err(Error::PayloadTooLarge);
-                }
-                loaded.push(LoadedSprint {
-                    sprint,
-                    tickets: keys,
-                });
+                stage_sprint_tickets(core, source, owner, binding, &sprint.id, false).await?;
+                stage_label(core, owner, &sprint).await?;
             }
             if ids.is_empty() {
                 break;
             }
-            let Some(next) = page.next else {
-                return Err(Error::NotFound);
-            };
-            if next <= offset {
-                return Err(Error::Conflict);
-            }
-            offset = next;
-        }
-        if !ids.is_empty() {
-            return Err(Error::PayloadTooLarge);
-        }
-    }
-    Ok(loaded)
-}
-
-fn insert(
-    db: &Connection,
-    loaded: Vec<LoadedSprint>,
-    missing: BTreeSet<SprintPair>,
-) -> Result<(), Error> {
-    let mut members: usize = db
-        .query_row("SELECT count(*) FROM loaded_sprint_issues", [], |row| {
-            row.get::<_, i64>(0)
-        })?
-        .try_into()
-        .map_err(|_| Error::Internal)?;
-    let mut add = db.prepare_cached("INSERT INTO loaded_sprints VALUES(?1,?2,?3)")?;
-    let mut link = db.prepare_cached("INSERT INTO loaded_sprint_issues VALUES(?1,?2,?3)")?;
-    for entry in loaded {
-        let pair = SprintPair {
-            board: entry.sprint.board,
-            sprint: entry.sprint.id,
-        };
-        if !missing.contains(&pair) {
-            continue;
-        }
-        members = members.saturating_add(entry.tickets.len());
-        if members > 16_384 {
-            return Err(Error::PayloadTooLarge);
-        }
-        let (board, id) = (pair.board.as_str(), pair.sprint.as_str());
-        add.execute(params![board, id, entry.sprint.label])?;
-        for ticket in entry.tickets {
-            link.execute(params![board, id, ticket.as_str()])?;
+            position = Some(page.next.ok_or(Error::NotFound)?);
         }
     }
     Ok(())
+}
+
+async fn stage_label(core: &Core, owner: i64, sprint: &ScopedSprint) -> Result<(), Error> {
+    let row = (
+        sprint.board.to_string(),
+        sprint.id.to_string(),
+        sprint.label.clone(),
+    );
+    core.store()
+        .write(move |tx| {
+            tx.prepare_cached(
+                "INSERT INTO staged_loaded_sprints(owner,board_id,sprint_id,label,retired)
+                 VALUES(?1,?2,?3,?4,0) ON CONFLICT DO NOTHING",
+            )?
+            .execute(params![owner, row.0, row.1, row.2])?;
+            Ok(())
+        })
+        .await
+}
+
+/// Saves each of `missing` from what `owner` staged: the sprint with its label, and its tickets.
+fn insert(db: &Connection, owner: i64, missing: Vec<SprintPair>) -> Result<(), Error> {
+    let mut add = db.prepare_cached(
+        "INSERT INTO loaded_sprints(board_id,sprint_id,label)
+         SELECT board_id,sprint_id,label FROM staged_loaded_sprints
+         WHERE (owner,board_id,sprint_id)=(?1,?2,?3)",
+    )?;
+    let mut link = db.prepare_cached(
+        "INSERT INTO loaded_sprint_issues(board_id,sprint_id,ticket_key)
+         SELECT board_id,sprint_id,ticket_key FROM staged_sprint_tickets
+         WHERE (owner,board_id,sprint_id)=(?1,?2,?3)",
+    )?;
+    for pair in missing {
+        let args = params![owner, pair.board.as_str(), pair.sprint.as_str()];
+        add.execute(args)?;
+        link.execute(args)?;
+    }
+    Ok(())
+}
+
+/// The sprint pairs staged under `owner`.
+fn staged_pairs(db: &Connection, owner: i64) -> Result<Vec<SprintPair>, Error> {
+    let mut statement =
+        db.prepare_cached("SELECT board_id,sprint_id FROM staged_loaded_sprints WHERE owner=?1")?;
+    let mut rows = statement.query([owner])?;
+    let mut pairs = Vec::new();
+    while let Some(row) = rows.next()? {
+        pairs.push(SprintPair {
+            board: parsed(row, 0)?,
+            sprint: parsed(row, 1)?,
+        });
+    }
+    Ok(pairs)
 }
 
 fn unloaded(

@@ -1,14 +1,22 @@
-//! Sealing page cursors: a position signed under this process's cursor key, so no caller can
-//! forge one and none outlives a restart.
+//! Sealing page cursors: a position signed under the cursor key the database keeps, so no
+//! caller can forge one and one handed out before a restart still opens after it.
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use hmac::{Hmac, KeyInit, Mac};
+use reviewq_store::{Schema, Store};
+use rusqlite::OptionalExtension;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use sha2::Sha256;
 
 use crate::{Core, Error};
+
+#[cfg(test)]
+mod tests;
+
+/// The table that keeps the key.
+pub(crate) const SCHEMA: Schema = Schema::new("cursor", &[include_str!("cursor/key.sql")]);
 
 /// The most text a sealed cursor may hold.
 const LONGEST_CURSOR: usize = 8192;
@@ -21,10 +29,32 @@ impl Core {
         seal(&self.0.cursor_key, scope, position)
     }
 
-    /// Opens a cursor sealed for the same `scope` by this process.
+    /// Opens a cursor sealed for the same `scope` under the stored key.
     pub fn decode_cursor<T: DeserializeOwned>(&self, scope: &[u8], text: &str) -> Result<T, Error> {
         open(&self.0.cursor_key, scope, text)
     }
+}
+
+/// The stored key, written from the system's random source at the first start. One write at
+/// start; no page writes it.
+pub(crate) async fn stored_key(store: &Store) -> Result<[u8; 32], reviewq_store::Error> {
+    let mut fresh = [0_u8; 32];
+    getrandom::fill(&mut fresh).map_err(|_| reviewq_store::Error::Internal)?;
+    store
+        .write(move |tx| {
+            tx.execute(
+                "INSERT INTO cursor_key(singleton,key) VALUES(1,?1) ON CONFLICT DO NOTHING",
+                [&fresh[..]],
+            )?;
+            let key: Option<Vec<u8>> = tx
+                .query_row("SELECT key FROM cursor_key WHERE singleton=1", [], |row| {
+                    row.get(0)
+                })
+                .optional()?;
+            key.and_then(|key| <[u8; 32]>::try_from(key).ok())
+                .ok_or(reviewq_store::Error::Internal)
+        })
+        .await
 }
 
 /// Base64url without padding of the position's JSON followed by

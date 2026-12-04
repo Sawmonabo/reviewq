@@ -478,7 +478,6 @@ fn a_saved_line_survives_a_restart() {
             let path = AbsolutePath::from_canonical(temp.path().join("q.sqlite3")).unwrap();
             let store = Core::open(crate::Options {
                 database: path,
-                cursor_key: [0; 32],
                 sends_allowed: false,
                 validation: false,
                 stopping: tokio::sync::watch::channel(false).1,

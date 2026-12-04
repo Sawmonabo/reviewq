@@ -15,7 +15,6 @@ async fn fifty_stops_an_agent_cannot_answer_stay_one_row_each() {
     std::fs::set_permissions(temp.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
     let core = Core::open(crate::Options {
         database: AbsolutePath::from_canonical(temp.path().join("q.sqlite3")).unwrap(),
-        cursor_key: [0; 32],
         sends_allowed: false,
         validation: false,
         stopping: tokio::sync::watch::channel(false).1,

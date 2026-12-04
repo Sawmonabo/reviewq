@@ -35,12 +35,12 @@ async fn serve(answers: Vec<String>) -> (String, Arc<Mutex<Vec<String>>>) {
     (origin, requests)
 }
 
-/// A page of 100 merge requests with descriptions near GitLab's 1 MB limit is past the body
-/// limit, and every later read would ask for the same page: the list is read in pages of 20
-/// instead, until the read has passed the 100 rows that page held, and then in pages of 100
-/// again. Each page of 20 after the first holds the last row of the one before it again.
+/// A page of 100 merge requests whose body breaks off after GitLab answered would break off
+/// again at every later read of the same page: the list is read in pages of 20 instead, until
+/// the read has passed the 100 rows that page held, and then in pages of 100 again. Each page
+/// of 20 after the first holds the last row of the one before it again.
 #[tokio::test]
-async fn a_page_past_the_body_limit_is_read_in_smaller_pages() {
+async fn a_page_whose_body_breaks_off_is_read_in_smaller_pages() {
     let json = "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\nconnection: close\r\n";
     let page = |start: usize, len: usize, more: bool| {
         let rows: Vec<_> = (start..start + len)

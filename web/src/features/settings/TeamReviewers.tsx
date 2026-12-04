@@ -51,12 +51,14 @@ export function TeamReviewers({
       if (!active || !savedConnection || !savedIds.length) return { data: people, cursor: "" };
       let next: string | null = null;
       let cursor: string;
+      const read = new Set<string>();
       do {
         const page = await browseCatalog(
           { ...savedConnection, kind: "reviewers", ...(next ? { cursor: next } : {}) },
           signal,
         );
-        if (next && next === page.data.nextCursor)
+        if (next) read.add(next);
+        if (page.data.nextCursor && read.has(page.data.nextCursor))
           throw new Error(`${gitHosting} repeated a reviewer page.`);
         for (const item of page.data.items) if (item.reviewer) people.set(item.id, item);
         next = page.data.nextCursor;

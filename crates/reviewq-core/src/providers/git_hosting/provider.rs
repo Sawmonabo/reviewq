@@ -116,15 +116,19 @@ pub trait ReviewListing: Send + Sync {
     fn workflow_snapshot(&self, identity: MrIdentity) -> BoxFuture<'_, Result<WorkflowSnapshot>>;
     fn discovery_evidence(&self, identity: MrIdentity) -> BoxFuture<'_, Result<DiscoveryEvidence>>;
 
-    fn reviews(&self, project: ConfiguredProject) -> BoxFuture<'_, Result<Vec<ReviewSource>>>;
-    /// The open merge requests of `project` that name one of `keys`, and the Git host's clock
-    /// when it answered the first read of its lists. One that moves between lists while they
-    /// are read may be in none; the open pass finds it among what changed since.
-    fn ticket_reviews(
+    /// The path the Git host shows `project` at now.
+    fn project_path(&self, project: ConfiguredProject) -> BoxFuture<'_, Result<String>>;
+    /// The page `seek` points at of `project`'s merge requests in `list`, oldest update first,
+    /// each with the tickets it names, and where the read after it starts. `path` is the
+    /// project's path, as [`Self::project_path`] read it. A page too large to read is read
+    /// again in smaller pages, so no merge request blocks the read.
+    fn review_page(
         &self,
         project: ConfiguredProject,
-        keys: Vec<TicketKey>,
-    ) -> BoxFuture<'_, Result<OpenListing>>;
+        path: String,
+        list: ReviewList,
+        seek: UpdateSeek,
+    ) -> BoxFuture<'_, Result<ReviewPage>>;
     /// The page `seek` points at of the merge requests of `project` in every state, oldest
     /// update first, and where the read after it starts. A page too large to read is read
     /// again in smaller pages, so no merge request blocks the read.
@@ -288,11 +292,43 @@ pub struct ProjectHistoryPage {
     pub next: UpdateSeek,
 }
 
-/// What a ticket's open pass read: the open merge requests that name one of its tickets, and
-/// the Git host's clock when it answered the first read of its lists, when it sent one.
-pub struct OpenListing {
-    pub reviews: Vec<MatchedReview>,
-    pub listed_at_ms: Option<i64>,
+/// A merge request list of one project.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ReviewList {
+    /// The open merge requests.
+    Open,
+    /// The ones the Git host is merging, which it lists apart from the open ones.
+    Merging,
+    /// Every merge request, in any state.
+    All,
+}
+
+/// One page of a merge request list, oldest update first.
+pub struct ReviewPage {
+    pub rows: Vec<ListedReview>,
+    pub more: bool,
+    /// Where the read after this one starts.
+    pub next: UpdateSeek,
+    /// The Git host's clock when it answered, when it sent a valid one.
+    pub answered_at_ms: Option<i64>,
+}
+
+/// A merge request as a list holds it.
+pub struct ListedReview {
+    pub iid: MergeRequestIid,
+    /// Every ticket the title or source branch names.
+    pub keys: Vec<TicketKey>,
+    pub listed: Listed,
+}
+
+/// What a list says of one merge request.
+pub enum Listed {
+    Review(ReviewSource),
+    /// A merge request in `MergeRequestState` listed with no head commit: a reader that keeps
+    /// it reads it on its own.
+    HeadMissing(MergeRequestState),
+    /// A merge request in a state ReviewQ does not know, which keeps what was stored.
+    UnknownState,
 }
 
 #[derive(Clone)]

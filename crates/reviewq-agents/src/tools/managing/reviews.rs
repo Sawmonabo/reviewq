@@ -152,7 +152,13 @@ pub(super) async fn findings(
     args: GetFindings,
 ) -> Result<Box<RawValue>> {
     let core = services.core;
-    let named = target(services, &actor, &args.target, args.session_key.as_ref());
+    let named = target(
+        services,
+        &actor,
+        &args.target,
+        args.session_key.as_ref(),
+        args.lookup_cursor.clone(),
+    );
     let (review, session) = match named.await? {
         Ok(found) => found,
         Err(choices) => return measured(&choices),
@@ -257,7 +263,13 @@ pub(super) async fn get(
     args: GetReview,
 ) -> Result<Box<RawValue>> {
     let core = services.core;
-    let named = target(services, &actor, &args.target, args.session_key.as_ref());
+    let named = target(
+        services,
+        &actor,
+        &args.target,
+        args.session_key.as_ref(),
+        args.lookup_cursor.clone(),
+    );
     let (review, session) = match named.await? {
         Ok(found) => found,
         Err(choices) => return measured(&choices),

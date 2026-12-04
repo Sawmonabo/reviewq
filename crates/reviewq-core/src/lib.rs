@@ -59,6 +59,7 @@ impl Core {
             LONG,
         )
         .await?;
+        let cursor_key = cursor::stored_key(&store).await?;
         let reports = reports::State::new(store.cache(DISPLAY_CACHE));
         let directory = store.folder().path().parent().map(Path::to_owned);
         Ok(Self(Arc::new_cyclic(|inner| Inner {
@@ -66,7 +67,7 @@ impl Core {
             providers: OnceLock::new(),
             tool_names: OnceLock::new(),
             validators: OnceLock::new(),
-            cursor_key: options.cursor_key,
+            cursor_key,
             sends_allowed: options.sends_allowed,
             sessions,
             reports,
@@ -177,7 +178,7 @@ struct Inner {
     tool_names: OnceLock<ToolNames>,
     /// The reviewing tools' input validators, compiled once with the provider names.
     validators: OnceLock<Validators>,
-    /// Seals page cursors.
+    /// Seals page cursors; the database keeps it, read once at start.
     cursor_key: [u8; 32],
     /// Whether this service may send to agents and post.
     sends_allowed: bool,
@@ -204,8 +205,6 @@ struct Inner {
 /// What the program passes in: what is not in the database.
 pub struct Options {
     pub database: AbsolutePath,
-    /// Random per process, so a page cursor never outlives a restart.
-    pub cursor_key: [u8; 32],
     /// Whether this service may send to agents and post: not in a validation run, and only
     /// with an agent set up here.
     pub sends_allowed: bool,
@@ -231,8 +230,8 @@ impl WeakCore {
 }
 
 /// Every owner's schema after the store's own, in run order. With `sessions`, the owners
-/// carry their SQL functions; a connection that only inspects a file needs none. `settings`,
-/// `queue`, `sessions`, `launch`, `reports`, `followups`, `actions`, `decisions`,
+/// carry their SQL functions; a connection that only inspects a file needs none. `cursor`,
+/// `settings`, `queue`, `sessions`, `launch`, `reports`, `followups`, `actions`, `decisions`,
 /// `notifications` and `transcripts` run first, then each of `agents` in list order under its
 /// ID: none of them makes an index or trigger on another's tables, and a view or a foreign key
 /// may name a table a later step makes.
@@ -247,6 +246,7 @@ fn schemas(state: Option<&sessions::State>, agents: &'static [AgentRegistration]
         None => (queue, sessions),
     };
     let features = [
+        cursor::SCHEMA,
         settings::SCHEMA,
         queue,
         sessions,
@@ -469,7 +469,6 @@ mod tests {
         let mut schema = runtime.block_on(async {
             let core = Core::open(Options {
                 database: path,
-                cursor_key: [0; 32],
                 sends_allowed: false,
                 validation: false,
                 stopping: tokio::sync::watch::channel(false).1,

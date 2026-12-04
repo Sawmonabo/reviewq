@@ -40,6 +40,8 @@ type Props = {
 type StatusCatalog = {
   readonly entries: ReadonlyMap<string, CatalogItem>;
   readonly next: string | null;
+  // The cursors this load already read, so a page that leads back to one stops the list.
+  readonly read: ReadonlySet<string>;
 };
 
 // The status list shared by every board. A read or a failure keeps the pages already loaded.
@@ -128,11 +130,13 @@ export function TeamBoards({
         controller.signal,
       );
       if (controller.signal.aborted) return;
-      if (cursor && data.nextCursor === cursor)
+      const read = new Set(more ? statuses?.read : undefined);
+      if (cursor) read.add(cursor);
+      if (data.nextCursor && read.has(data.nextCursor))
         throw new Error(`${tracker} repeated a status page.`);
       const entries = new Map(more ? statuses?.entries : undefined);
       for (const item of data.items) entries.set(item.id, item);
-      setStatusState({ kind: "loaded", entries, next: data.nextCursor });
+      setStatusState({ kind: "loaded", entries, next: data.nextCursor, read });
     } catch (error) {
       if (!controller.signal.aborted)
         setStatusState({ kind: "failed", error: describeError(error), previous: statuses });

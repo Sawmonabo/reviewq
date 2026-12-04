@@ -6,18 +6,17 @@ use futures_util::future::BoxFuture;
 use reviewq_core::Error;
 use reviewq_core::providers::git_hosting::MrIdentity;
 use reviewq_core::providers::git_hosting::provider::{
-    AuthenticatedReviewHead, DiscoveryEvidence, HistoryCandidate, MergeRequestAddress, OpenListing,
-    ProjectHistoryPage, ReviewListing, ReviewTarget, UnverifiedTrack, WorkflowSnapshot,
+    AuthenticatedReviewHead, DiscoveryEvidence, HistoryCandidate, MergeRequestAddress,
+    ProjectHistoryPage, ReviewList, ReviewListing, ReviewPage, ReviewTarget, UnverifiedTrack,
+    WorkflowSnapshot,
 };
 use reviewq_core::providers::git_hosting::reviews::{ConfiguredProject, ReviewSource};
 use reviewq_core::providers::git_hosting::update_seek::UpdateSeek;
 use reviewq_core::queue::MatchedReview;
 use reviewq_core::settings::read_checkout;
 use reviewq_core::settings::workspace::CheckoutBinding;
-use reviewq_protocol::ids::TicketKey;
 
 use super::client::GitLab;
-use super::lookup::project_path;
 use super::merge_requests::{Listing, MergeRequest};
 
 impl ReviewListing for GitLab {
@@ -51,8 +50,10 @@ impl ReviewListing for GitLab {
             let mr = self
                 .merge_request(identity.project_id(), identity.iid())
                 .await?;
-            let path = project_path(&mr)?;
+            let path = self.row_path(identity.project_id(), &mr).await?;
             self.review(identity.project_id(), &path, mr)
+                .await?
+                .ok_or(Error::Unavailable)
         })
     }
 
@@ -85,26 +86,25 @@ impl ReviewListing for GitLab {
         Box::pin(self.read_discovery_evidence(identity))
     }
 
-    fn reviews(
-        &self,
-        project: ConfiguredProject,
-    ) -> BoxFuture<'_, Result<Vec<ReviewSource>, Error>> {
+    fn project_path(&self, project: ConfiguredProject) -> BoxFuture<'_, Result<String, Error>> {
         Box::pin(async move {
             if project.origin != self.identity {
-                return Err(Error::NotFound);
+                return Err(Error::InvalidRequest);
             }
-            self.list_reviews(&project.project_id).await
+            Ok(self.project(&project.project_id).await?.path_with_namespace)
         })
     }
 
     /// GitLab lists a merge request it is merging apart from the others, so one that moves
     /// between the two lists while they are read is in neither.
-    fn ticket_reviews(
+    fn review_page(
         &self,
         project: ConfiguredProject,
-        keys: Vec<TicketKey>,
-    ) -> BoxFuture<'_, Result<OpenListing, Error>> {
-        Box::pin(self.match_open_reviews(project, keys))
+        path: String,
+        list: ReviewList,
+        seek: UpdateSeek,
+    ) -> BoxFuture<'_, Result<ReviewPage, Error>> {
+        Box::pin(self.review_page(project, path, list, seek))
     }
 
     fn project_history_page(
@@ -125,7 +125,7 @@ impl ReviewListing for GitLab {
             }
             let page = self
                 .merge_request_page(&project.project_id, 1, 1, "all", Listing::Updated)
-                .await?;
+                .await??;
             page.rows
                 .first()
                 .map(MergeRequest::updated_at_ms)

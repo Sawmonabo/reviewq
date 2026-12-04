@@ -28,8 +28,11 @@ use client::{Jira, Site, canonical_number};
 use keys::{valid_issue_key, valid_project};
 
 mod archive;
+mod board_tickets;
 mod boards;
+mod catalog;
 mod client;
+mod comments;
 mod issues;
 mod jql;
 mod keys;

@@ -29,7 +29,7 @@ pub(crate) async fn review(
     State(entry): State<Arc<ApiState>>,
     _: Verified,
     ApiBytes(bytes): ApiBytes,
-) -> Result<Json<Success<decision_dto::DecisionResult>>, ApiError> {
+) -> Result<Json<Success<decision_dto::TerminalOutcome>>, ApiError> {
     let body: decision_dto::TerminalDecision =
         serde_json::from_slice(&bytes).map_err(|_| Error::InvalidRequest)?;
     let stored = entry
