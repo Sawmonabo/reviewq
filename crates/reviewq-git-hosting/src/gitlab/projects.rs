@@ -14,15 +14,21 @@ use reviewq_protocol::ids::provider::ProjectId;
 use serde::{Deserialize, Serialize};
 use url::Url;
 
-use super::client::{GitLab, METADATA_LIMIT, Project, gitlab_id, next_page, refused};
+use super::client::{GitLab, METADATA_LIMIT, Project, gitlab_id, refused};
 use super::lookup::valid_path;
 use super::remote::{SSH_SCHEME, SSH_USER};
 
 /// Where the project catalog goes on.
 #[derive(Deserialize, Serialize)]
 enum ProjectPlace {
-    /// GitLab's offset page `page`, after the last project shown.
-    Offset { page: u32, last: Option<Junction> },
+    /// GitLab's offset page `page`, after the last project shown, and the list's size GitLab
+    /// sent with the page before, when it sent one.
+    Offset {
+        page: u32,
+        last: Option<Junction>,
+        #[serde(default)]
+        total: Option<u64>,
+    },
     /// Past GitLab's offset limit: projects numbered below `lowest` that sort after the last
     /// project the offset pages showed.
     Below { junction: Junction, lowest: u64 },
@@ -117,9 +123,12 @@ impl GitLab {
             .unwrap_or(ProjectPlace::Offset {
                 page: 1,
                 last: None,
+                total: None,
             });
         let (rows, next) = match place {
-            ProjectPlace::Offset { page, last } => self.offset_projects(&base, page, last).await?,
+            ProjectPlace::Offset { page, last, total } => {
+                self.offset_projects(&base, page, last, total).await?
+            }
             ProjectPlace::Below { junction, lowest } => {
                 self.projects_below(&base, junction, lowest).await?
             }
@@ -141,22 +150,27 @@ impl GitLab {
         })
     }
 
-    /// Offset pages from `page`, keeping projects that sort after `last`. When a page's first
-    /// project already sorts after it, projects before the place went away: the reader backs
-    /// up, doubling the step, until a page holds one at or before it. A refused offset moves
-    /// to the pages bound by ID.
+    /// Offset pages from `page`, keeping projects that sort after `last`, so a project shown
+    /// again because one was created is dropped. A click on a list that did not change costs
+    /// one request. Only when GitLab's `x-total` fell below the `total` it sent with the page
+    /// before did projects go away, perhaps before the place: then, when the page's first
+    /// project already sorts after `last`, the reader backs up, doubling the step, until a page
+    /// holds one at or before it. Past 10,000 projects GitLab sends no `x-total`, and a project
+    /// removed before the place moves one not yet shown onto the page already read. A refused
+    /// offset moves to the pages bound by ID.
     async fn offset_projects(
         &self,
         base: &Url,
         mut page: u32,
         mut last: Option<Junction>,
+        total: Option<u64>,
     ) -> Result<(Vec<ListedProject>, Option<ProjectPlace>), Error> {
         let mut step = 1;
-        let mut backing = last.is_some() && page > 1;
+        let mut backing = None;
         loop {
             let mut url = base.clone();
             url.query_pairs_mut().append_pair("page", &page.to_string());
-            let (headers, rows) = match self.get_page::<Vec<ListedProject>>(url).await {
+            let (headers, rows) = match self.get_page::<Vec<ListedProject>>(url.clone()).await {
                 Err(error) if page > 1 && refused(&error) => {
                     let Some(junction) = last else {
                         return Err(error);
@@ -165,7 +179,12 @@ impl GitLab {
                 }
                 result => result?,
             };
-            if backing
+            let listed = headers
+                .get("x-total")
+                .and_then(|value| value.to_str().ok()?.parse::<u64>().ok());
+            let fell = *backing
+                .get_or_insert_with(|| total.zip(listed).is_some_and(|(before, now)| now < before));
+            if fell
                 && page > 1
                 && let (Some(anchor), Some(first)) = (last, rows.first().and_then(junction))
                 && first < anchor
@@ -174,15 +193,22 @@ impl GitLab {
                 step = step.saturating_mul(2);
                 continue;
             }
-            backing = false;
-            let more = next_page(&headers, page).is_some();
+            backing = Some(false);
+            let more = self.next_piece(&url, &headers).is_some();
             let kept = kept_below(rows, last);
             last = kept.iter().rev().find_map(junction).or(last);
             page = page.saturating_add(1);
             if kept.is_empty() && more {
                 continue;
             }
-            return Ok((kept, more.then_some(ProjectPlace::Offset { page, last })));
+            return Ok((
+                kept,
+                more.then_some(ProjectPlace::Offset {
+                    page,
+                    last,
+                    total: listed,
+                }),
+            ));
         }
     }
 
@@ -202,13 +228,13 @@ impl GitLab {
                 .append_pair("sort", "desc")
                 .append_pair("page", "1")
                 .append_pair("id_before", &lowest.to_string());
-            let (headers, rows) = self.get_page::<Vec<ListedProject>>(url).await?;
+            let (headers, rows) = self.get_page::<Vec<ListedProject>>(url.clone()).await?;
             if rows.iter().any(|row| row.id >= lowest) {
                 return self
                     .keyset_projects(base, junction, None, Some(lowest))
                     .await;
             }
-            let more = next_page(&headers, 1).is_some();
+            let more = self.next_piece(&url, &headers).is_some();
             lowest = rows.iter().map(|row| row.id).min().unwrap_or(lowest);
             let kept = kept_below(rows, Some(junction));
             if kept.is_empty() && more {
@@ -256,9 +282,8 @@ impl GitLab {
                 return Err(Error::Unavailable);
             }
             let next = self
-                .linked(&url, &headers)
-                .and_then(|next| next.query().map(str::to_owned))
-                .filter(|next| query.as_ref() != Some(next));
+                .next_piece(&url, &headers)
+                .and_then(|next| next.link?.query().map(str::to_owned));
             let kept = kept_below(rows, Some(junction));
             let Some(next) = next else {
                 return Ok((kept, None));
@@ -368,10 +393,10 @@ impl GitLab {
                 params.append_pair("id_before", &(id + 1).to_string());
             }
         }
-        let (headers, bytes) = self.get(url, METADATA_LIMIT).await?;
+        let (headers, bytes) = self.get(url.clone(), METADATA_LIMIT).await?;
         let projects: Vec<Project> =
             serde_json::from_slice(&bytes).map_err(|_| Error::Unavailable)?;
-        if next_page(&headers, 1).is_some() {
+        if self.next_piece(&url, &headers).is_some() {
             return Err(Error::Unavailable);
         }
         match projects.as_slice() {

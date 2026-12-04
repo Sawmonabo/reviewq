@@ -12,7 +12,7 @@ use reviewq_core::providers::{safe_label, shown_label};
 use serde::{Deserialize, Serialize};
 use url::Url;
 
-use super::client::{GitLab, METADATA_LIMIT, User, next_page, number, refused, valid_id};
+use super::client::{GitLab, METADATA_LIMIT, NextPiece, User, number, refused, valid_id};
 
 const PAGE_SIZE: usize = 20;
 
@@ -21,10 +21,13 @@ const PAGE_SIZE: usize = 20;
 enum ReviewerPlace {
     /// The saved reviewers from `offset`.
     Saved { offset: usize },
-    /// GitLab's keyset pages in ID order: its next link's query, and the last ID read.
+    /// GitLab's keyset pages in ID order: its next link's query, the last ID read, and how
+    /// many rows GitLab sent so far.
     Keyset {
         query: Option<String>,
         last: Option<u64>,
+        #[serde(default)]
+        read: u32,
     },
     /// GitLab's offset page `page` in ID order, when it refused keyset pages for the search.
     Offset { page: u32, last: Option<u64> },
@@ -32,8 +35,8 @@ enum ReviewerPlace {
 
 impl GitLab {
     /// One page of people for the reviewer search: the saved reviewers, one person by
-    /// `#number`, or GitLab's user search. An `@handle` search reads on until the page holds
-    /// 20 matching usernames or the search ends.
+    /// `#number`, or GitLab's user search. A search reads on until the page holds 20 matches
+    /// or the search ends, so no page is shown empty.
     pub(super) async fn reviewer_catalog(&self, query: CatalogQuery) -> Result<CatalogPage, Error> {
         if !query.states.is_empty() {
             return Err(Error::InvalidRequest);
@@ -122,6 +125,7 @@ impl GitLab {
         let mut place = place.unwrap_or(ReviewerPlace::Keyset {
             query: None,
             last: None,
+            read: 0,
         });
         let mut items = Vec::new();
         loop {
@@ -155,7 +159,7 @@ impl GitLab {
                 );
             }
             match next {
-                Some(next) if handle.is_some() && items.len() < PAGE_SIZE => place = next,
+                Some(next) if items.len() < PAGE_SIZE => place = next,
                 next => {
                     return Ok(CatalogPage {
                         items,
@@ -168,14 +172,14 @@ impl GitLab {
 
     /// One page of GitLab's user search at `place`, each person below the last ID read once,
     /// and the place after it. A search GitLab will not page by keyset, or a next link that
-    /// names the same request, goes on by offset pages.
+    /// names the same request, goes on by offset pages from one page before the rows read.
     async fn user_page(
         &self,
         base: &Url,
         place: ReviewerPlace,
     ) -> Result<(Vec<User>, Option<ReviewerPlace>), Error> {
         let (rows, last, next) = match place {
-            ReviewerPlace::Keyset { query, last } => {
+            ReviewerPlace::Keyset { query, last, read } => {
                 let mut url = base.clone();
                 match &query {
                     Some(query) => url.set_query(Some(query)),
@@ -192,13 +196,18 @@ impl GitLab {
                     }
                     result => result?,
                 };
-                let next = match self.linked(&url, &headers) {
+                let read = read.saturating_add(u32::try_from(rows.len()).unwrap_or(u32::MAX));
+                let next = match self.next_piece(&url, &headers) {
                     None => None,
-                    Some(next) if next.query() == url.query() => {
-                        Some(ReviewerPlace::Offset { page: 1, last })
-                    }
-                    Some(next) => Some(ReviewerPlace::Keyset {
+                    Some(NextPiece {
+                        link: Some(next), ..
+                    }) => Some(ReviewerPlace::Keyset {
                         query: next.query().map(str::to_owned),
+                        last,
+                        read,
+                    }),
+                    Some(_) => Some(ReviewerPlace::Offset {
+                        page: (read / u32::try_from(PAGE_SIZE).unwrap_or(u32::MAX)).max(1),
                         last,
                     }),
                 };
@@ -207,9 +216,13 @@ impl GitLab {
             ReviewerPlace::Offset { page, last } => {
                 let mut url = base.clone();
                 url.query_pairs_mut().append_pair("page", &page.to_string());
-                let (headers, rows) = self.get_page::<Vec<User>>(url).await?;
-                let next =
-                    next_page(&headers, page).map(|page| ReviewerPlace::Offset { page, last });
+                let (headers, rows) = self.get_page::<Vec<User>>(url.clone()).await?;
+                let next = self
+                    .next_piece(&url, &headers)
+                    .map(|next| ReviewerPlace::Offset {
+                        page: next.page,
+                        last,
+                    });
                 (rows, last, next)
             }
             ReviewerPlace::Saved { .. } => return Err(Error::CursorExpired),
@@ -221,9 +234,10 @@ impl GitLab {
             .collect::<Vec<_>>();
         let lowest = rows.iter().map(|user| user.id).min().or(last);
         let next = next.map(|next| match next {
-            ReviewerPlace::Keyset { query, .. } => ReviewerPlace::Keyset {
+            ReviewerPlace::Keyset { query, read, .. } => ReviewerPlace::Keyset {
                 query,
                 last: lowest,
+                read,
             },
             ReviewerPlace::Offset { page, .. } => ReviewerPlace::Offset { page, last: lowest },
             saved @ ReviewerPlace::Saved { .. } => saved,

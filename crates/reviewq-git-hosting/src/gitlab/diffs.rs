@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use struson::reader::{JsonReader, JsonStreamReader};
 use url::Url;
 
-use super::client::{GitLab, gitlab_id, next_page};
+use super::client::{GitLab, gitlab_id};
 
 /// The three SHAs of a merge request's diff, as GitLab's replies write them.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -161,12 +161,12 @@ impl GitLab {
         byte_limit: usize,
     ) -> Result<(Vec<T>, Option<u32>), Error> {
         let url = self.page_url(identity, leaf, page, limit)?;
-        let (headers, bytes) = self.get(url, byte_limit).await?;
+        let (headers, bytes) = self.get(url.clone(), byte_limit).await?;
         let rows: Vec<T> = serde_json::from_slice(&bytes).map_err(|_| Error::Unavailable)?;
         if rows.len() > usize::from(limit) {
             return Err(Error::Unavailable);
         }
-        Ok((rows, next_page(&headers, page)))
+        Ok((rows, self.next_piece(&url, &headers).map(|next| next.page)))
     }
 
     /// Opens one page of the merge request's file diffs, for its reader to read as a stream.
@@ -177,8 +177,10 @@ impl GitLab {
         limit: u16,
     ) -> Result<DiffPageResponse, Error> {
         let url = self.page_url(identity, "diffs", page, limit)?;
-        let response = self.http.get(self.request(url)).await?;
-        let next = next_page(response.headers(), page);
+        let response = self.http.get(self.request(url.clone())).await?;
+        let next = self
+            .next_piece(&url, response.headers())
+            .map(|next| next.page);
         Ok(DiffPageResponse { response, next })
     }
 

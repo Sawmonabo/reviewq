@@ -5,6 +5,7 @@ use std::collections::BTreeSet;
 
 use futures_util::stream::{self, StreamExt};
 use reviewq_core::Error;
+use reviewq_core::providers::git_hosting::MrIdentity;
 use reviewq_core::providers::git_hosting::provider::{
     HistoryCandidate, Listed, ListedReview, ProjectHistoryPage, ProjectHistoryRow, ReviewList,
     ReviewPage,
@@ -203,12 +204,13 @@ impl GitLab {
             // The merge request names its project's current path, so confirming candidates
             // needs no read of the project, which the open pass before it has just made.
             let path = self.row_path(id, &row).await?;
-            if let Some(review) = self.review(id, &path, row).await? {
-                verified.push(MatchedReview {
-                    review,
-                    keys: exact,
-                });
-            }
+            // One in a state ReviewQ does not know is kept with no review read.
+            let identity = MrIdentity::new(self.identity.clone(), id.clone(), gitlab_id(row.iid)?);
+            verified.push(MatchedReview {
+                identity,
+                review: self.review(id, &path, row).await?,
+                keys: exact,
+            });
         }
         Ok(verified)
     }

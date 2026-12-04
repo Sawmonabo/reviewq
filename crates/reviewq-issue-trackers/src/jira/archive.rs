@@ -17,6 +17,7 @@ use super::boards::numeric_id;
 use super::client::{Jira, jira_id, number};
 use super::jql::scope_clauses;
 use super::keys::{split_key, valid_issue_key};
+use super::list_end::{Next, PageEnd, TokenTrail, next_piece};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -136,7 +137,7 @@ impl Jira {
         let route = format!("rest/software/1.0/board/{}/issue", spec.board_id);
         let mut output = Vec::new();
         let mut seen = HashSet::new();
-        let mut tokens = HashSet::new();
+        let mut trail = TokenTrail::default();
         let mut continuation = None;
         loop {
             let mut query = vec![
@@ -148,6 +149,7 @@ impl Jira {
                 query.push(("nextPageToken", next));
             }
             let page: ArchivePage = self.read_page(&route, &query).await?;
+            let empty = page.issues.is_empty();
             for issue in page.issues {
                 let in_project = split_key(&issue.key).is_some_and(|(project, _)| {
                     issue.fields["project"]["key"].as_str() == Some(project)
@@ -159,13 +161,15 @@ impl Jira {
                     output.push(issue);
                 }
             }
-            let Some(next) = page.next_page_token else {
-                return Ok(output);
+            continuation = match next_piece(PageEnd::Token {
+                next: page.next_page_token,
+                empty,
+                trail: &mut trail,
+            })? {
+                Next::End => return Ok(output),
+                Next::Token(next) => Some(next),
+                Next::Stopped | Next::Offset => return Err(Error::Unavailable),
             };
-            if !tokens.insert(next.clone()) {
-                return Err(Error::Unavailable);
-            }
-            continuation = Some(next);
         }
     }
 }

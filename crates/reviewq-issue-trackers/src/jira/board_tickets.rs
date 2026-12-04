@@ -1,10 +1,8 @@
 //! A board's tickets in its statuses and scope, one page at a time. The board's own list is
-//! read by page token to its end. If Jira repeats a token, or 5,000 tickets came while the last
-//! page still had one, the reader moves to Jira's search with the board's filter, and from
-//! there to one project at a time, each page bound by the last key kept. The queue drops a
-//! ticket it already read.
-
-use std::hash::{DefaultHasher, Hash, Hasher};
+//! read by page token to its end. If its route stops, as when Jira repeats a token, the reader
+//! moves to Jira's search with the board's filter, and from there, for a board configured with
+//! project keys, to one project at a time, each page bound by the last key kept. The queue
+//! drops a ticket it already read.
 
 use reviewq_core::Error;
 use reviewq_core::providers::issue_trackers::provider::{BoardScope, ScopedTicket, TicketPage};
@@ -13,7 +11,6 @@ use reviewq_core::providers::shown_label;
 use reviewq_core::settings::workspace::BoardSelectionDraft;
 use reviewq_protocol::api::settings::BoardType;
 use reviewq_protocol::ids::provider::{SprintId, StatusId};
-use reviewq_utils::text::bounded_line;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -22,26 +19,20 @@ use super::client::{Jira, METADATA_LIMIT, jira_id, number, valid_id};
 use super::issues::optional_label;
 use super::jql::scope_clauses;
 use super::keys::{split_key, valid_issue_key};
+use super::list_end::{Next, PageEnd, TokenTrail, next_piece};
 use super::tickets::estimate;
 
 #[cfg(test)]
 mod tests;
 
-/// The longest next page token ReviewQ passes back to Jira.
-const MAX_PAGE_TOKEN_BYTES: usize = 4096;
-/// How many tickets one token route reads before a page that still has a token moves the
-/// reader to the next route.
-const ROUTE_TICKETS: u32 = 5_000;
 const SEARCH_PATH: &str = "rest/api/3/search/jql";
 
 /// Where a board's ticket list goes on.
 #[derive(Deserialize, Serialize)]
 struct TicketPlace {
     route: TicketRoute,
-    /// Tickets this route read so far.
-    read: u32,
-    /// A hash of each token this route sent, to see a repeat.
-    tokens: Vec<u64>,
+    /// The tokens this route sent, to see it stop.
+    trail: TokenTrail,
     /// The board's saved filter, read once when the reader leaves the board's own list.
     filter: Option<u64>,
 }
@@ -124,8 +115,7 @@ impl Jira {
             .transpose()?
             .unwrap_or(TicketPlace {
                 route: TicketRoute::Board { token: None },
-                read: 0,
-                tokens: Vec::new(),
+                trail: TokenTrail::default(),
                 filter: None,
             });
         let statuses = if every_status {
@@ -162,9 +152,6 @@ impl Jira {
             }
             TicketRoute::Keys { project, after } => {
                 let Some(key) = spec.ticket_project_keys.get(*project) else {
-                    if *project == 0 {
-                        return Err(Error::Unavailable);
-                    }
                     return Ok(TicketPage {
                         items: Vec::new(),
                         continuation: None,
@@ -193,7 +180,7 @@ impl Jira {
             parameters.push(("nextPageToken", next.clone()));
         }
         let result: Page = self.read_page(&path, &parameters).await?;
-        let received = u32::try_from(result.issues.len()).unwrap_or(u32::MAX);
+        let empty = result.issues.is_empty();
         let last_key = result.issues.last().map(|issue| issue.key.clone());
         let mut items = Vec::with_capacity(result.issues.len());
         for issue in result.issues {
@@ -220,33 +207,22 @@ impl Jira {
                 Some(TicketPlace { route, ..place })
             }
             TicketRoute::Board { .. } | TicketRoute::Search { .. } => {
-                match result.next_page_token {
-                    None => None,
-                    Some(next) => {
-                        let read = place.read.saturating_add(received);
-                        let hash = token_hash(&next);
-                        if !bounded_line(&next, MAX_PAGE_TOKEN_BYTES)
-                            || place.tokens.contains(&hash)
-                            || read >= ROUTE_TICKETS
-                        {
-                            Some(next_route(place))
-                        } else {
-                            let mut tokens = place.tokens;
-                            tokens.push(hash);
-                            let route = match place.route {
-                                TicketRoute::Board { .. } => {
-                                    TicketRoute::Board { token: Some(next) }
-                                }
-                                _ => TicketRoute::Search { token: Some(next) },
-                            };
-                            Some(TicketPlace {
-                                route,
-                                read,
-                                tokens,
-                                filter: place.filter,
-                            })
-                        }
+                let mut place = place;
+                match next_piece(PageEnd::Token {
+                    next: result.next_page_token,
+                    empty,
+                    trail: &mut place.trail,
+                })? {
+                    Next::End => None,
+                    Next::Token(next) => {
+                        place.route = match place.route {
+                            TicketRoute::Board { .. } => TicketRoute::Board { token: Some(next) },
+                            _ => TicketRoute::Search { token: Some(next) },
+                        };
+                        Some(place)
                     }
+                    Next::Stopped => Some(next_route(place, spec)?),
+                    Next::Offset => return Err(Error::Internal),
                 }
             }
         };
@@ -291,27 +267,27 @@ impl Jira {
     }
 }
 
-/// The place where the route after `place`'s starts.
-fn next_route(place: TicketPlace) -> TicketPlace {
+/// The place where the route after `place`'s starts: Jira's search after the board's own
+/// list, then the configured projects one at a time. A board with no project keys has no
+/// route after the search, and its read fails as when the board's list stops.
+fn next_route(place: TicketPlace, spec: &BoardSelectionDraft) -> Result<TicketPlace, Error> {
     let route = match place.route {
         TicketRoute::Board { .. } => TicketRoute::Search { token: None },
-        TicketRoute::Search { .. } | TicketRoute::Keys { .. } => TicketRoute::Keys {
-            project: 0,
-            after: None,
-        },
+        TicketRoute::Search { .. } | TicketRoute::Keys { .. } => {
+            if spec.ticket_project_keys.is_empty() {
+                return Err(Error::Unavailable);
+            }
+            TicketRoute::Keys {
+                project: 0,
+                after: None,
+            }
+        }
     };
-    TicketPlace {
+    Ok(TicketPlace {
         route,
-        read: 0,
-        tokens: Vec::new(),
+        trail: TokenTrail::default(),
         filter: place.filter,
-    }
-}
-
-fn token_hash(token: &str) -> u64 {
-    let mut hasher = DefaultHasher::new();
-    token.hash(&mut hasher);
-    hasher.finish()
+    })
 }
 
 /// The ticket `issue` holds, or `None` when its key, project or status no longer matches the

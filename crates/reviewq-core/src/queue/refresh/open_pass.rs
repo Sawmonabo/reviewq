@@ -161,7 +161,13 @@ pub(super) async fn verify_changes(
             .verify_history_candidates(project.clone(), batch)
             .await?
             .into_iter()
-            .filter(|found| !open_pass || found.review.state == MergeRequestState::Open)
+            .filter(|found| {
+                !open_pass
+                    || found
+                        .review
+                        .as_ref()
+                        .is_none_or(|review| review.state == MergeRequestState::Open)
+            })
             .collect();
         stage_reviews(core, owner, found, true, open_pass).await?;
     }
@@ -178,7 +184,8 @@ pub(super) async fn verify_changes(
 
 /// Stages `found` under `owner`, each once, with the board tickets it names: for the closed
 /// pass only those no open merge request named. `discovered` is false for one read only because
-/// the reviewer keeps it.
+/// the reviewer keeps it. One in a state ReviewQ does not know is staged as stored, and for the
+/// open pass only when it was stored open.
 pub(super) async fn stage_reviews(
     core: &Core,
     owner: i64,
@@ -189,10 +196,20 @@ pub(super) async fn stage_reviews(
     if found.is_empty() {
         return Ok(());
     }
+    let stored = found.iter().any(|found| found.review.is_none());
     let page = Value::Array(
         found
             .iter()
-            .map(|found| review_json(&found.review, &found.keys))
+            .map(|found| match &found.review {
+                Some(review) => review_json(review, &found.keys),
+                None => json!({
+                    "origin": found.identity.origin().as_str(),
+                    "project_id": found.identity.project_id().as_str(),
+                    "iid": found.identity.iid().as_str(),
+                    "keys": keys(&found.keys),
+                    "stored": true,
+                }),
+            })
             .collect(),
     )
     .to_string();
@@ -204,9 +221,28 @@ pub(super) async fn stage_reviews(
                  SELECT ?1,r.value->>'origin',r.value->>'project_id',r.value->>'iid',
                    r.value->>'path',r.value->>'title',r.value->>'head',r.value->>'state',
                    r.value->>'updated',r.value->>'author_id',r.value->>'author',r.value->>'draft',?3
-                 FROM json_each(?2) r WHERE true ON CONFLICT DO NOTHING",
+                 FROM json_each(?2) r WHERE r.value->>'stored' IS NULL ON CONFLICT DO NOTHING",
             )?
             .execute(params![owner, page, discovered])?;
+            if stored {
+                tx.prepare_cached(
+                    "INSERT INTO staged_reviews(owner,origin,project_id,iid,project_path,title,
+                       head_sha,state,updated_at_ms,author_id,author_username,draft,discovered)
+                     SELECT ?1,s.origin,s.project_id,s.iid,s.project_path,s.title,s.head_sha,
+                       s.state,s.updated_at_ms,s.author_id,s.author_username,s.draft,?3
+                     FROM json_each(?2) r CROSS JOIN reviews s ON (s.origin,s.project_id,s.iid)
+                       =(r.value->>'origin',r.value->>'project_id',r.value->>'iid')
+                     WHERE r.value->>'stored' AND (NOT ?4 OR s.state=?5)
+                     ON CONFLICT DO NOTHING",
+                )?
+                .execute(params![
+                    owner,
+                    page,
+                    discovered,
+                    open_pass,
+                    MergeRequestState::Open.as_str()
+                ])?;
+            }
             let needed = needed("i", open_pass);
             tx.prepare_cached(&format!(
                 "INSERT INTO staged_links(owner,origin,project_id,iid,board_id,ticket_key,open_pass)
@@ -216,7 +252,9 @@ pub(super) async fn stage_reviews(
                  CROSS JOIN staged_issues i ON (i.owner,i.ticket_key)=(?1,k.value)
                  CROSS JOIN staged_board_projects b ON (b.owner,b.board_id,b.origin,b.project_id)
                    =(?1,i.board_id,r.value->>'origin',r.value->>'project_id')
-                 WHERE {needed}
+                 WHERE {needed} AND (r.value->>'stored' IS NULL OR EXISTS (
+                   SELECT 1 FROM staged_reviews q WHERE (q.owner,q.origin,q.project_id,q.iid)
+                     =(?1,r.value->>'origin',r.value->>'project_id',r.value->>'iid')))
                  ON CONFLICT DO UPDATE SET open_pass=max(open_pass,excluded.open_pass)"
             ))?
             .execute(params![owner, page, open_pass])?;
@@ -295,11 +333,15 @@ async fn stage_list(
             .await?;
         seek = page.next;
         first_answer.get_or_insert(page.answered_at_ms);
+        let stored = page
+            .rows
+            .iter()
+            .any(|row| matches!(row.listed, Listed::UnknownState));
         let rows =
             Value::Array(page.rows.iter().map(|row| listed_json(row, path)).collect()).to_string();
         let (origin, id) = (origin.clone(), id.clone());
         core.store()
-            .write(move |tx| stage_listed(tx, owner, &origin, &id, number, &rows))
+            .write(move |tx| stage_listed(tx, owner, &origin, &id, (number, stored), &rows))
             .await?;
         if !page.more {
             return Ok(first_answer.flatten());
@@ -308,7 +350,8 @@ async fn stage_list(
 }
 
 /// One listed row as [`stage_listed`] reads it: whether it is open, the tickets it names, and
-/// its facts, with no head commit for one listed without it.
+/// its facts, with no head commit for one listed without it. One in a state ReviewQ does not
+/// know is `stored`: it is open if its stored row is, with that row's facts.
 fn listed_json(row: &ListedReview, path: &str) -> Value {
     match &row.listed {
         Listed::Review(review) if review.state == MergeRequestState::Open => {
@@ -326,6 +369,13 @@ fn listed_json(row: &ListedReview, path: &str) -> Value {
             "updated": 0,
             "draft": false,
         }),
+        // One in a state ReviewQ does not know is as last stored.
+        Listed::UnknownState => json!({
+            "iid": row.iid.as_str(),
+            "open": false,
+            "stored": true,
+            "keys": keys(&row.keys),
+        }),
         _ => json!({ "iid": row.iid.as_str(), "open": false }),
     }
 }
@@ -335,7 +385,7 @@ fn stage_listed(
     owner: i64,
     origin: &str,
     project: &str,
-    list: i64,
+    (list, stored): (i64, bool),
     rows: &str,
 ) -> Result<(), Error> {
     let args = params![owner, origin, project, list, rows];
@@ -355,6 +405,27 @@ fn stage_listed(
          ON CONFLICT DO NOTHING"
     ))?
     .execute(args)?;
+    if stored {
+        db.prepare_cached(&format!(
+        "INSERT INTO staged_listed(owner,origin,project_id,iid,list,project_path,title,head_sha,
+           updated_at_ms,author_id,author_username,draft)
+         SELECT ?1,?2,?3,s.iid,?4,s.project_path,s.title,s.head_sha,s.updated_at_ms,s.author_id,
+           s.author_username,s.draft
+         FROM json_each(?5) r CROSS JOIN reviews s
+           ON (s.origin,s.project_id,s.iid)=(?2,?3,r.value->>'iid')
+         WHERE r.value->>'stored' AND s.state=?6 AND EXISTS (
+           SELECT 1 FROM json_each(r.value->'keys') k WHERE {watched})
+         ON CONFLICT DO NOTHING"
+    ))?
+        .execute(params![
+            owner,
+            origin,
+            project,
+            list,
+            rows,
+            MergeRequestState::Open.as_str()
+        ])?;
+    }
     db.prepare_cached(
         "INSERT INTO staged_listed_links(owner,origin,project_id,iid,list,board_id,ticket_key)
          SELECT ?1,?2,?3,r.value->>'iid',?4,i.board_id,i.ticket_key
@@ -362,14 +433,17 @@ fn stage_listed(
          CROSS JOIN staged_issues i ON (i.owner,i.ticket_key)=(?1,k.value)
          CROSS JOIN staged_board_projects b
            ON (b.owner,b.board_id,b.origin,b.project_id)=(?1,i.board_id,?2,?3)
-         WHERE r.value->>'open' ON CONFLICT DO NOTHING",
+         WHERE EXISTS (SELECT 1 FROM staged_listed l
+           WHERE (l.owner,l.origin,l.project_id,l.iid,l.list)=(?1,?2,?3,r.value->>'iid',?4))
+         ON CONFLICT DO NOTHING",
     )?
     .execute(args)?;
     Ok(())
 }
 
 /// Reads on its own each staged row the lists held without a head commit, a page at a time.
-/// One no longer open, or gone, has left the open lists: the read of what changed holds it.
+/// One no longer open, or gone, has left the open lists: the read of what changed holds it. One
+/// in a state ReviewQ does not know takes its stored row when that row is open.
 async fn fill_heads(
     core: &Core,
     listing: &dyn ReviewListing,
@@ -396,18 +470,26 @@ async fn fill_heads(
                 ))
             })
             .collect();
-        let mut reads = stream::iter(reads).buffered(AT_ONCE);
+        let mut reads = stream::iter(reads)
+            .buffered(AT_ONCE)
+            .zip(stream::iter(&missing));
         let mut found = Vec::new();
-        while let Some(read) = reads.next().await {
+        let mut stored = Vec::new();
+        while let Some((read, iid)) = reads.next().await {
             match read {
-                Ok(review) if review.state == MergeRequestState::Open => {
+                Ok(Some(review)) if review.state == MergeRequestState::Open => {
                     found.push(review_json(&review, &[]));
                 }
-                Ok(_) | Err(Error::NotFound) => {}
+                Ok(None) => stored.push(iid.as_str()),
+                Ok(Some(_)) | Err(Error::NotFound) => {}
                 Err(error) => return Err(error),
             }
         }
         let found = Value::Array(found).to_string();
+        let stored = (!stored.is_empty())
+            .then(|| serde_json::to_string(&stored))
+            .transpose()
+            .map_err(|_| Error::Internal)?;
         let gone = serde_json::to_string(
             &missing
                 .iter()
@@ -428,6 +510,25 @@ async fn fill_heads(
                        AND staged_listed.iid=j.value->>'iid' AND staged_listed.head_sha IS NULL",
                 )?
                 .execute(params![owner, origin, id, found])?;
+                if let Some(stored) = &stored {
+                    tx.prepare_cached(
+                        "UPDATE staged_listed SET project_path=s.project_path,title=s.title,
+                           head_sha=s.head_sha,updated_at_ms=s.updated_at_ms,
+                           author_id=s.author_id,author_username=s.author_username,draft=s.draft
+                         FROM json_each(?4) j CROSS JOIN reviews s
+                           ON (s.origin,s.project_id,s.iid)=(?2,?3,j.value)
+                         WHERE (staged_listed.owner,staged_listed.origin,staged_listed.project_id)
+                           =(?1,?2,?3) AND staged_listed.iid=j.value
+                           AND staged_listed.head_sha IS NULL AND s.state=?5",
+                    )?
+                    .execute(params![
+                        owner,
+                        origin,
+                        id,
+                        stored,
+                        MergeRequestState::Open.as_str()
+                    ])?;
+                }
                 tx.prepare_cached(
                     "DELETE FROM staged_listed WHERE (owner,origin,project_id)=(?1,?2,?3)
                      AND head_sha IS NULL AND iid IN (SELECT value FROM json_each(?4))",

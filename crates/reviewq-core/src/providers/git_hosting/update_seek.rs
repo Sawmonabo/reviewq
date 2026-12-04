@@ -81,6 +81,21 @@ impl UpdateSeek {
             .is_some_and(|(_, iid)| at_boundary != Some(iid))
     }
 
+    /// Where the read after one from here starts when its page held no row though the Git host
+    /// said the list goes on: past the `places` that page spans, with [`Self::smaller`] as the
+    /// reader left it for this page. Rows are then counted from no known row, so no boundary
+    /// is checked after the next page. Each such page moves the read on, so a run of them ends
+    /// where the Git host stops paging.
+    #[must_use]
+    pub fn passed(self, places: u32, smaller: Option<(u32, u32)>) -> Self {
+        Self {
+            since: self.since,
+            skip: self.skip.saturating_add(places),
+            last: None,
+            smaller: smaller.map(|(size, left)| (size, left.saturating_sub(places))),
+        }
+    }
+
     /// Where the read after one from here starts, given its rows' update times in list order,
     /// the IID of the last of them, the IID found at [`Self::boundary`] after them, and
     /// [`Self::smaller`] as the reader left it for this page. Rows out of order, or with one

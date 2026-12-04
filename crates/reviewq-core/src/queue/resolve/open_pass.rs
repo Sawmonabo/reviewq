@@ -307,13 +307,13 @@ async fn read(
             return Ok(None);
         };
         // One closed since is not open now; the closed pass finds it.
-        for matched in verified? {
-            if matched.review.state == MergeRequestState::Open {
+        for review in verified?.into_iter().filter_map(|matched| matched.review) {
+            if review.state == MergeRequestState::Open {
                 found.insert(
-                    matched.review.identity.iid().clone(),
+                    review.identity.iid().clone(),
                     Match {
-                        updated: matched.review.updated_at_ms,
-                        review: Some(matched.review),
+                        updated: review.updated_at_ms,
+                        review: Some(review),
                     },
                 );
             }
@@ -372,7 +372,14 @@ async fn read_list(
                         row.iid.clone(),
                     );
                     match timeout_at(deadline, listing.review(identity)).await {
-                        Ok(review) => review?,
+                        Ok(review) => match review? {
+                            Some(review) => review,
+                            // One in a state ReviewQ does not know is not known open.
+                            None => {
+                                read.push((row.iid, None));
+                                continue;
+                            }
+                        },
                         Err(_) => return Ok(()),
                     }
                 }

@@ -38,7 +38,9 @@ impl GitLab {
         &self,
         identity: MrIdentity,
     ) -> Result<DiscoveryEvidence, Error> {
-        let before = ReviewListing::review(self, identity.clone()).await?;
+        let before = ReviewListing::review(self, identity.clone())
+            .await?
+            .ok_or(Error::Unavailable)?;
         let authenticated_actor = self.approval_account().await?;
         let (facts, discussions) = tokio::join!(
             self.read_approval_facts(&identity),
@@ -64,7 +66,9 @@ impl GitLab {
             Err(Error::StaleRevision) => return Err(Error::StaleRevision),
             Err(_) => (None, None),
         };
-        let review = ReviewListing::review(self, identity).await?;
+        let review = ReviewListing::review(self, identity)
+            .await?
+            .ok_or(Error::Unavailable)?;
         if before != review {
             return Err(Error::StaleRevision);
         }
@@ -82,14 +86,18 @@ impl GitLab {
         &self,
         identity: MrIdentity,
     ) -> Result<WorkflowSnapshot, Error> {
-        let before = ReviewListing::review(self, identity.clone()).await?;
+        let before = ReviewListing::review(self, identity.clone())
+            .await?
+            .ok_or(Error::Unavailable)?;
         let user = self.approval_account().await?;
         let (discussions, discussion_fingerprint) = self.workflow_discussions(&identity).await?;
         let approved_reviewers = match self.read_approval_facts(&identity).await? {
             Some(facts) => Some(approver_ids(facts).await?),
             None => None,
         };
-        let after = ReviewListing::review(self, identity.clone()).await?;
+        let after = ReviewListing::review(self, identity.clone())
+            .await?
+            .ok_or(Error::Unavailable)?;
         if before != after || after.identity != identity {
             return Err(Error::StaleRevision);
         }

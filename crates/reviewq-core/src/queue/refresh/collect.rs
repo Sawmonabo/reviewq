@@ -31,8 +31,11 @@ const RETAINED_BATCH: i64 = 500;
 /// sends the Git host at once.
 const AT_ONCE: usize = 4;
 
+/// A merge request the Git host confirmed names `keys`.
 pub struct MatchedReview {
-    pub review: ReviewSource,
+    pub identity: MrIdentity,
+    /// As read now; `None` in a state ReviewQ does not know, where it keeps what was stored.
+    pub review: Option<ReviewSource>,
     pub keys: Vec<TicketKey>,
 }
 
@@ -96,7 +99,7 @@ pub(super) async fn collect(
 
 /// Stages every merge request of `projects` as discovered, as a refresh with no issue tracker
 /// reads them: each list read oldest update first, each merge request once as last listed. One
-/// in a state ReviewQ does not know keeps what was staged of it before.
+/// in a state ReviewQ does not know keeps its last stored state.
 pub(super) async fn scan(
     core: &Core,
     listing: &dyn ReviewListing,
@@ -119,6 +122,7 @@ pub(super) async fn scan(
             seek = page.next;
             let mut rows = Vec::new();
             let mut headless = Vec::new();
+            let mut unknown = Vec::new();
             for row in page.rows {
                 match row.listed {
                     Listed::Review(review) => rows.push(review_json(&review, &[])),
@@ -127,22 +131,30 @@ pub(super) async fn scan(
                         project.project_id.clone(),
                         row.iid,
                     )),
-                    Listed::UnknownState => {}
+                    Listed::UnknownState => unknown.push(row.iid.to_string()),
                 }
             }
             let reads: Vec<_> = headless
-                .into_iter()
-                .map(|identity| listing.review(identity))
+                .iter()
+                .map(|identity| listing.review(identity.clone()))
                 .collect();
-            let mut reads = stream::iter(reads).buffered(AT_ONCE);
-            while let Some(read) = reads.next().await {
+            let mut reads = stream::iter(reads)
+                .buffered(AT_ONCE)
+                .zip(stream::iter(headless));
+            while let Some((read, identity)) = reads.next().await {
                 match read {
-                    Ok(review) => rows.push(review_json(&review, &[])),
+                    Ok(Some(review)) => rows.push(review_json(&review, &[])),
+                    Ok(None) => unknown.push(identity.iid().to_string()),
                     Err(Error::NotFound) => {}
                     Err(error) => return Err(by_git_hosting(error)),
                 }
             }
             let rows = Value::Array(rows).to_string();
+            let unknown = (!unknown.is_empty())
+                .then(|| serde_json::to_string(&unknown))
+                .transpose()
+                .map_err(|_| Error::Internal)?;
+            let (origin, id) = place(&project);
             core.store()
                 .write(move |tx| {
                     tx.prepare_cached(
@@ -159,6 +171,20 @@ pub(super) async fn scan(
                            author_username=excluded.author_username,draft=excluded.draft",
                     )?
                     .execute(params![owner, rows])?;
+                    // One in a state ReviewQ does not know keeps its last stored state.
+                    let Some(unknown) = unknown else {
+                        return Ok(());
+                    };
+                    tx.prepare_cached(
+                        "INSERT INTO staged_reviews(owner,origin,project_id,iid,project_path,title,
+                           head_sha,state,updated_at_ms,author_id,author_username,draft,discovered)
+                         SELECT ?1,s.origin,s.project_id,s.iid,s.project_path,s.title,s.head_sha,
+                           s.state,s.updated_at_ms,s.author_id,s.author_username,s.draft,1
+                         FROM json_each(?4) u CROSS JOIN reviews s
+                           ON (s.origin,s.project_id,s.iid)=(?2,?3,u.value)
+                         WHERE true ON CONFLICT DO NOTHING",
+                    )?
+                    .execute(params![owner, origin, id, unknown])?;
                     Ok::<_, Error>(())
                 })
                 .await?;
@@ -192,7 +218,7 @@ fn project_scope(
 
 /// Stages each review the reviewer keeps that is not merged and not staged already, read again
 /// a batch at a time, as kept rather than discovered. One the Git host no longer has is left
-/// out.
+/// out, and one in a state ReviewQ does not know keeps its stored row.
 async fn stage_retained(
     core: &Core,
     listing: &dyn ReviewListing,
@@ -216,14 +242,18 @@ async fn stage_retained(
         };
         after = last;
         let reads: Vec<_> = kept
-            .into_iter()
-            .map(|identity| listing.review(identity))
+            .iter()
+            .map(|identity| listing.review(identity.clone()))
             .collect();
-        let mut reads = stream::iter(reads).buffered(AT_ONCE);
+        let mut reads = stream::iter(reads)
+            .buffered(AT_ONCE)
+            .zip(stream::iter(kept));
         let mut found = Vec::new();
-        while let Some(read) = reads.next().await {
+        while let Some((read, identity)) = reads.next().await {
             match read {
+                // One in a state ReviewQ does not know is kept as stored.
                 Ok(review) => found.push(MatchedReview {
+                    identity,
                     review,
                     keys: Vec::new(),
                 }),

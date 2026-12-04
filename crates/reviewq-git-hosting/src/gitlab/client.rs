@@ -175,15 +175,36 @@ impl GitLab {
             .await
     }
 
-    /// `url` with the query of the `Link` header's next page, or `None` when the header names
-    /// none. Only the query is taken: the origin and path stay ReviewQ's own, because `get`
-    /// refuses another origin.
-    pub(super) fn linked(&self, url: &Url, headers: &HeaderMap) -> Option<Url> {
-        let link = next_link(headers)?;
-        let query = self.origin.join(link).ok()?.query()?.to_owned();
-        let mut next = url.clone();
-        next.set_query(Some(&query));
-        Some(next)
+    /// Where GitLab's list goes on after the page `url` asked for, as the answer's `headers`
+    /// say: the one end rule every GitLab list reader calls. `None` only when GitLab sends
+    /// neither a non-empty `x-next-page` nor a `Link` naming a next page, which is where a list
+    /// ends; an empty page that says there is more is followed. A link's query is applied to
+    /// `url`, because `get` refuses another origin.
+    pub(super) fn next_piece(&self, url: &Url, headers: &HeaderMap) -> Option<NextPiece> {
+        let numbered = headers
+            .get("x-next-page")
+            .is_some_and(|value| !value.is_empty());
+        let link = next_link(headers);
+        if !numbered && link.is_none() {
+            return None;
+        }
+        let page = url
+            .query_pairs()
+            .find(|(name, _)| name == "page")
+            .and_then(|(_, value)| value.parse::<u32>().ok())
+            .unwrap_or(1);
+        let link = link
+            .and_then(|link| {
+                let query = self.origin.join(link).ok()?.query()?.to_owned();
+                let mut next = url.clone();
+                next.set_query(Some(&query));
+                Some(next)
+            })
+            .filter(|next| next.query() != url.query());
+        Some(NextPiece {
+            page: page.saturating_add(1),
+            link,
+        })
     }
 
     /// A GET of `url` with the token and the settings lease. GitLab's answers carry the retry
@@ -222,14 +243,13 @@ pub(super) struct User {
     pub(super) public_email: Option<String>,
 }
 
-/// The page after `page` when GitLab says there is one: a non-empty `x-next-page` header or
-/// a `Link` naming a next page. `None` only when it sends neither, where the list ends.
-pub(super) fn next_page(headers: &HeaderMap, page: u32) -> Option<u32> {
-    let more = headers
-        .get("x-next-page")
-        .is_some_and(|value| !value.is_empty())
-        || next_link(headers).is_some();
-    more.then(|| page.saturating_add(1))
+/// Where a GitLab list goes on, when it does.
+pub(super) struct NextPiece {
+    /// The page after the one read, for a list paged by number.
+    pub(super) page: u32,
+    /// The page the `Link` header names next, on ReviewQ's own origin, unless it names the
+    /// request just read.
+    pub(super) link: Option<Url>,
 }
 
 /// Whether `error` is GitLab refusing a request itself, as it refuses an offset past its

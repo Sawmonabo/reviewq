@@ -13,9 +13,10 @@ use serde::de::{DeserializeSeed, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
-use super::boards::{BOARDS_PATH, PAGE_LIMIT, item};
+use super::boards::{BOARDS_PATH, CatalogRow, PAGE_LIMIT, item};
 use super::client::{Jira, number, valid_id};
 use super::keys::valid_project;
+use super::list_end::{Next, PageEnd, next_piece};
 
 const STATUS_PATH: &str = "rest/api/2/status";
 
@@ -86,8 +87,9 @@ impl<'de> Visitor<'de> for StatusPick<'_> {
     }
 }
 
-/// Every status ID of a site, read as the array streams past.
-struct StatusIds<'a>(&'a mut BTreeSet<u64>);
+/// The status IDs of a site that are among the IDs a check names, read as the array streams
+/// past: the first set holds the IDs named, the second those found.
+struct StatusIds<'a>(&'a BTreeSet<u64>, &'a mut BTreeSet<u64>);
 
 impl<'de> DeserializeSeed<'de> for StatusIds<'_> {
     type Value = ();
@@ -106,15 +108,17 @@ impl<'de> Visitor<'de> for StatusIds<'_> {
 
     fn visit_seq<A: SeqAccess<'de>>(self, mut rows: A) -> Result<(), A::Error> {
         while let Some(row) = rows.next_element::<StatusRow>()? {
-            if let Some(id) = status_id(&row.id).and_then(|id| id.parse().ok()) {
-                self.0.insert(id);
+            if let Some(id) = status_id(&row.id).and_then(|id| id.parse().ok())
+                && self.0.contains(&id)
+            {
+                self.1.insert(id);
             }
         }
         Ok(())
     }
 }
 
-/// An offset list page, with the rows kept as they came.
+/// An offset list page, each row decoded to the fields a catalog shows as it streams past.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct OffsetPage {
@@ -123,7 +127,7 @@ struct OffsetPage {
     total: Option<u64>,
     is_last: Option<bool>,
     #[serde(default)]
-    values: Vec<Value>,
+    values: Vec<CatalogRow>,
 }
 
 impl Jira {
@@ -210,7 +214,7 @@ impl Jira {
             let ids = page
                 .values
                 .iter()
-                .map(|row| match &row["id"] {
+                .map(|row| match &row.id {
                     Value::String(id) => id.clone(),
                     id => id.to_string(),
                 })
@@ -219,19 +223,22 @@ impl Jira {
             let Some(first) = place.take(start, advance, ids.iter().map(String::as_str)) else {
                 continue;
             };
-            let empty = page.values.is_empty();
-            let ended = match page.is_last {
-                Some(last) => last,
-                None => empty,
-            } || empty && page.total.is_some_and(|total| u64::from(start) > total);
+            let ended = matches!(
+                next_piece(PageEnd::Offset {
+                    start,
+                    reached: place.end(),
+                    empty: page.values.is_empty(),
+                    is_last: page.is_last,
+                    total: page.total,
+                })?,
+                Next::End
+            );
             let mut seen = HashSet::new();
             let items = page
                 .values
                 .iter()
                 .skip(first)
-                .filter(|row| {
-                    skip_key.is_none_or(|key| row["location"]["projectKey"].as_str() != Some(key))
-                })
+                .filter(|row| skip_key.is_none_or(|key| row.project_key() != Some(key)))
                 .filter_map(|row| item(row, board))
                 .filter(|item| seen.insert(item.id.clone()))
                 .collect();
@@ -257,7 +264,11 @@ impl Jira {
             let mut items = Vec::new();
             if let Some(id) = number.parse().ok().filter(|id| valid_id(*id)) {
                 match self.board_record(id).await {
-                    Ok(row) => items.extend(item(&row, None)),
+                    Ok(row) => items.extend(
+                        CatalogRow::deserialize(&row)
+                            .ok()
+                            .and_then(|row| item(&row, None)),
+                    ),
                     Err(Error::NotFound) => {}
                     Err(error) => return Err(error),
                 }
@@ -378,21 +389,25 @@ impl Jira {
         Ok(CatalogPage { items, next })
     }
 
-    /// Every status ID of the site, read as the list streams past.
-    pub(super) async fn status_ids(&self) -> Result<BTreeSet<u64>, Error> {
+    /// Those of the status IDs `named` the site has, read as its list streams past, so only
+    /// the IDs a check names are kept.
+    pub(super) async fn statuses_found(
+        &self,
+        named: BTreeSet<u64>,
+    ) -> Result<BTreeSet<u64>, Error> {
         let request = self.request(STATUS_PATH, &[])?;
-        let (_, ids) = self
+        let (_, found) = self
             .http
-            .decoded(request, |body| {
-                let mut ids = BTreeSet::new();
+            .decoded(request, move |body| {
+                let mut found = BTreeSet::new();
                 let mut reader = serde_json::Deserializer::from_reader(body);
-                StatusIds(&mut ids)
+                StatusIds(&named, &mut found)
                     .deserialize(&mut reader)
                     .map_err(|_| Error::Unavailable)?;
-                Ok(ids)
+                Ok(found)
             })
             .await?;
-        Ok(ids)
+        Ok(found)
     }
 }
 

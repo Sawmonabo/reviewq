@@ -9,11 +9,12 @@ use std::time::Duration;
 use futures_util::stream::{self, StreamExt};
 use reviewq_protocol::api::queue::{LookupState, MergeRequestState, UnfinishedLookup};
 use reviewq_protocol::ids::numbers::Revision;
+use reviewq_protocol::ids::provider::MergeRequestIid;
 use reviewq_protocol::ids::{PageCursor, ReviewId, SessionKey, TicketKey};
 use serde::{Deserialize, Serialize};
 use tokio::time::{Instant, timeout_at};
 
-use self::open_pass::{Kept, OpenPlace, Step, advance, trim};
+use self::open_pass::{Kept, Match, OpenPlace, Step, advance, trim};
 use crate::actor::Actor;
 use crate::error::ProblemKind;
 use crate::providers::git_hosting::provider::{HistoryCandidate, ReviewListing, ReviewTarget};
@@ -74,8 +75,41 @@ enum Phase {
         running: Vec<OpenPlace>,
         found: Vec<Kept>,
     },
-    /// The closed pass, whose progress the stored history holds.
-    Closed,
+    /// The closed pass: the stored history holds what its scan read, and the place how far
+    /// the confirmation of the stored candidates got.
+    Closed(ClosedPlace),
+}
+
+/// How far a lookup's closed pass confirmed the stored candidates, in the order it confirms
+/// them: newest update first, then by project, then by IID. Each call goes on after the last
+/// one confirmed, so a lookup ends whatever the number of candidates.
+#[derive(Default, Deserialize, Serialize)]
+struct ClosedPlace {
+    /// The last candidate confirmed: its update, its project's index and its IID.
+    checked: Option<(i64, usize, MergeRequestIid)>,
+    /// The matches so far.
+    found: Vec<Kept>,
+}
+
+impl ClosedPlace {
+    /// Notes `review`, of the project at `index`, as a match.
+    fn note(&mut self, index: usize, review: &ReviewSource) {
+        let iid = review.identity.iid();
+        if !self
+            .found
+            .iter()
+            .any(|(of, at, _)| *of == index && at == iid)
+        {
+            self.found.push((
+                index,
+                iid.clone(),
+                Match {
+                    updated: review.updated_at_ms,
+                    review: None,
+                },
+            ));
+        }
+    }
 }
 
 impl Phase {
@@ -306,18 +340,34 @@ async fn find(
     phase: Phase,
     deadline: Instant,
 ) -> Result<Reached, Error> {
-    if let Phase::Open {
-        next,
-        running,
-        found,
-    } = phase
-    {
-        match open_matches(source, projects, key, next, running, found, deadline).await? {
-            Reached::Found(open) if open.is_empty() => {}
+    let mut place = match phase {
+        Phase::Open {
+            next,
+            running,
+            found,
+        } => match open_matches(source, projects, key, next, running, found, deadline).await? {
+            Reached::Found(open) if open.is_empty() => ClosedPlace::default(),
             reached => return Ok(reached),
-        }
+        },
+        Phase::Closed(place) => place,
+    };
+    if place
+        .found
+        .iter()
+        .any(|(project, _, _)| *project >= projects.len())
+        || place
+            .checked
+            .as_ref()
+            .is_some_and(|(_, project, _)| *project >= projects.len())
+    {
+        return Err(Error::CursorExpired);
     }
-    match timeout_at(deadline, closed_matches(store, source, projects, key)).await {
+    match timeout_at(
+        deadline,
+        closed_matches(store, source, projects, key, &mut place),
+    )
+    .await
+    {
         Ok(Ok(found)) => Ok(Reached::Found(found)),
         // The stored history moved or was cleared while this read it, or holds more than one
         // call reads: what was read is saved, and asking again goes on.
@@ -325,10 +375,10 @@ async fn find(
             if matches!(error, Error::Conflict)
                 || error.kind() == Some(ProblemKind::Unfinished) =>
         {
-            Ok(Reached::Unfinished(Phase::Closed))
+            Ok(Reached::Unfinished(Phase::Closed(place)))
         }
         Ok(Err(error)) => Err(error),
-        Err(_) => Ok(Reached::Unfinished(Phase::Closed)),
+        Err(_) => Ok(Reached::Unfinished(Phase::Closed(place))),
     }
 }
 
@@ -442,7 +492,7 @@ async fn current(
         open.extend(
             verified
                 .into_iter()
-                .map(|matched| matched.review)
+                .filter_map(|matched| matched.review)
                 .filter(|review| review.state == MergeRequestState::Open),
         );
     }
@@ -450,12 +500,15 @@ async fn current(
 }
 
 /// The closed and merged merge requests that name `key`, after the stored history of each
-/// project is brought up to date. Projects and candidates are read [`AT_ONCE`] at a time.
+/// project is brought up to date. Projects and candidates are read [`AT_ONCE`] at a time. Each
+/// candidate confirmed, and each match, goes into `place` as it is read, so a call cut short
+/// leaves the next one less to read.
 async fn closed_matches(
     store: &(impl ProjectHistoryStore + ?Sized),
     source: HistorySource<'_>,
     projects: &[ConfiguredProject],
     key: &TicketKey,
+    place: &mut ClosedPlace,
 ) -> Result<Vec<ReviewSource>, Error> {
     let passes: Vec<_> = projects
         .iter()
@@ -466,31 +519,84 @@ async fn closed_matches(
     let mut stored = Vec::new();
     while let Some((index, pass)) = passes.next().await {
         let (caught, candidates) = pass?;
-        found.extend(caught);
+        for review in caught {
+            place.note(index, &review);
+            found.push((index, review));
+        }
         stored.extend(candidates.into_iter().map(|candidate| (index, candidate)));
     }
-    // Each candidate is one read at the Git host, so they are confirmed a batch at a time from
-    // the newest in every project, and no further once the answer has all it lists. Each is
-    // checked on its own, so the reads of one batch fill the requests whatever projects they
-    // are of.
-    stored.sort_by_key(|(_, candidate)| Reverse(candidate.updated_at_ms));
-    for batch in stored.chunks(MAX_CANDIDATES) {
-        if found.len() >= MAX_CANDIDATES {
-            break;
+    // Each candidate is one read at the Git host, so they are confirmed from the newest in
+    // every project, after the last one an earlier call confirmed, and no further once the
+    // answer has all it lists. Each is checked on its own, so the reads fill the requests
+    // whatever projects they are of.
+    let order =
+        |index: usize, updated: i64, iid: &MergeRequestIid| (Reverse(updated), index, iid.clone());
+    let after = place
+        .checked
+        .as_ref()
+        .map(|(updated, index, iid)| order(*index, *updated, iid));
+    stored.retain(|(index, candidate)| {
+        after
+            .as_ref()
+            .is_none_or(|after| order(*index, candidate.updated_at_ms, &candidate.iid) > *after)
+            && !place
+                .found
+                .iter()
+                .any(|(of, iid, _)| of == index && *iid == candidate.iid)
+    });
+    stored.sort_by_key(|(index, candidate)| order(*index, candidate.updated_at_ms, &candidate.iid));
+    let checks: Vec<_> = stored
+        .iter()
+        .map(|(index, candidate)| {
+            source
+                .listing
+                .verify_history_candidates(projects[*index].clone(), vec![candidate.clone()])
+        })
+        .collect();
+    let mut checks = stream::iter(checks)
+        .buffered(AT_ONCE)
+        .zip(stream::iter(&stored));
+    while place.found.len() < MAX_CANDIDATES
+        && let Some((verified, (index, candidate))) = checks.next().await
+    {
+        for review in verified?.into_iter().filter_map(|matched| matched.review) {
+            place.note(*index, &review);
+            found.push((*index, review));
         }
-        let checks: Vec<_> = batch
+        place.checked = Some((candidate.updated_at_ms, *index, candidate.iid.clone()));
+    }
+    // The matches an earlier call found are read again, as they are now.
+    for (index, project) in projects.iter().enumerate() {
+        let earlier: Vec<_> = place
+            .found
             .iter()
-            .map(|(index, candidate)| {
-                source
-                    .listing
-                    .verify_history_candidates(projects[*index].clone(), vec![candidate.clone()])
+            .filter(|(of, iid, _)| {
+                *of == index
+                    && !found
+                        .iter()
+                        .any(|(at, review)| *at == index && review.identity.iid() == iid)
+            })
+            .map(|(_, iid, matched)| HistoryCandidate {
+                iid: iid.clone(),
+                keys: vec![key.clone()],
+                updated_at_ms: matched.updated,
             })
             .collect();
-        let mut checks = stream::iter(checks).buffered(AT_ONCE);
-        while let Some(verified) = checks.next().await {
-            found.extend(verified?.into_iter().map(|matched| matched.review));
+        if earlier.is_empty() {
+            continue;
         }
+        let verified = source
+            .listing
+            .verify_history_candidates(project.clone(), earlier)
+            .await?;
+        found.extend(
+            verified
+                .into_iter()
+                .filter_map(|matched| matched.review)
+                .map(|review| (index, review)),
+        );
     }
+    let mut found: Vec<_> = found.into_iter().map(|(_, review)| review).collect();
     // One reopened since the open pass ran is open now, and an open match is the answer.
     if found
         .iter()
@@ -531,11 +637,14 @@ async fn stored_matches(
         .filter(|candidate| {
             caught
                 .iter()
-                .all(|known| *known.review.identity.iid() != candidate.iid)
+                .all(|known| *known.identity.iid() != candidate.iid)
         })
         .collect();
     Ok((
-        caught.into_iter().map(|found| found.review).collect(),
+        caught
+            .into_iter()
+            .filter_map(|found| found.review)
+            .collect(),
         candidates,
     ))
 }

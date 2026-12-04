@@ -105,7 +105,8 @@ pub(super) async fn decide(
     let observed = source
         .ok_or(Error::Unavailable)?
         .review(prior.identity.clone())
-        .await?;
+        .await?
+        .ok_or(Error::Unavailable)?;
     if observed.identity != prior.identity || observed.head_sha != input.source_sha {
         return Err(Error::StaleRevision);
     }

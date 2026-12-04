@@ -18,6 +18,7 @@ use serde_json::Value;
 use super::boards::numeric_id;
 use super::client::{Jira, jira_id, number};
 use super::issues::optional_label;
+use super::list_end::{Next, PageEnd, next_piece};
 use super::ticket_link;
 use super::tickets::{account_id, time};
 use super::wiki::to_markdown;
@@ -120,11 +121,25 @@ impl Jira {
             .filter(|row| place.as_ref().is_none_or(|place| after(order, place, row)))
             .filter(|row| !shown.contains(&row.id) && seen.insert(row.id))
             .collect::<Vec<_>>();
-        let next = match rows.last() {
-            Some(last) if end < total => Some(Position::new(&CommentPlace {
+        let goes_on = matches!(
+            next_piece(PageEnd::Counted {
+                start,
+                received: read,
+                total,
+            })?,
+            Next::Offset
+        );
+        // A page whose comments were all shown before goes on from the same place.
+        let next = match (rows.last(), &place) {
+            (Some(last), _) if goes_on => Some(Position::new(&CommentPlace {
                 offset: end,
                 created: last.created,
                 shown: rows.iter().map(|row| row.id).collect(),
+            })?),
+            (None, Some(place)) if goes_on => Some(Position::new(&CommentPlace {
+                offset: end,
+                created: place.created,
+                shown: place.shown.clone(),
             })?),
             _ => None,
         };

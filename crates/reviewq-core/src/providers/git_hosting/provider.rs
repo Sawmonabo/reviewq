@@ -103,7 +103,9 @@ pub trait ReviewListing: Send + Sync {
         checkout: CheckoutBinding,
     ) -> BoxFuture<'_, Result<()>>;
 
-    fn review(&self, identity: MrIdentity) -> BoxFuture<'_, Result<ReviewSource>>;
+    /// The merge request `identity` names as it is now; `None` when it is in a state ReviewQ
+    /// does not know, where a reader keeps what it stored of it.
+    fn review(&self, identity: MrIdentity) -> BoxFuture<'_, Result<Option<ReviewSource>>>;
     fn trackable_review(
         &self,
         projects: Vec<ConfiguredProject>,
@@ -144,7 +146,7 @@ pub trait ReviewListing: Send + Sync {
     ) -> BoxFuture<'_, Result<Option<i64>>>;
     /// Reads each candidate in its current state and keeps those whose title or source branch
     /// still names one of its keys, with the keys it names. A candidate the Git host no longer
-    /// has is left out.
+    /// has is left out; one in a state ReviewQ does not know is kept with no review read.
     fn verify_history_candidates(
         &self,
         project: ConfiguredProject,

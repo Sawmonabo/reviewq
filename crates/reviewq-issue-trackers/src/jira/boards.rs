@@ -9,6 +9,7 @@ use reviewq_core::providers::issue_trackers::provider::{BoardScope, VerifiedBoar
 use reviewq_core::providers::shown_label;
 use reviewq_core::settings::workspace::WorkspaceDraft;
 use reviewq_protocol::api::settings::BoardType;
+use serde::Deserialize;
 use serde_json::Value;
 
 use super::client::{Jira, METADATA_LIMIT, jira_id, number, valid_id};
@@ -18,6 +19,30 @@ pub(super) const PAGE_LIMIT: usize = 100;
 pub(super) const BOARDS_PATH: &str = "rest/agile/1.0/board";
 /// The board feature that says whether a simple board runs sprints.
 const SPRINTS_FEATURE: &str = "SPRINTS";
+
+/// A catalog row of a board, filter or sprint as Jira sends it, with only the fields a catalog
+/// shows: every other field is skipped as the page streams past.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+pub(super) struct CatalogRow {
+    pub(super) id: Value,
+    name: Value,
+    state: Value,
+    location: Option<RowLocation>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct RowLocation {
+    project_key: Value,
+}
+
+impl CatalogRow {
+    /// The project key of the board's location, when Jira sends one as text.
+    pub(super) fn project_key(&self) -> Option<&str> {
+        self.location.as_ref()?.project_key.as_str()
+    }
+}
 
 /// What Jira says about one board: its catalog row, its type, the statuses its columns hold
 /// and the field it estimates with.
@@ -95,7 +120,14 @@ impl Jira {
                 .await?;
             let allowed = if metadata.statuses.is_empty() && !board.statuses.is_empty() {
                 if global_statuses.is_none() {
-                    global_statuses = Some(self.status_ids().await?);
+                    // Only the statuses the draft's boards name are kept from the site's list.
+                    let named = draft
+                        .boards
+                        .iter()
+                        .flat_map(|board| &board.statuses)
+                        .filter_map(|status| number(status.as_str()).ok())
+                        .collect();
+                    global_statuses = Some(self.statuses_found(named).await?);
                 }
                 global_statuses.as_ref().ok_or(Error::Internal)?
             } else {
@@ -134,7 +166,11 @@ impl Jira {
     pub(super) async fn board_kind(&self, board: u64) -> Result<(CatalogItem, BoardType), Error> {
         let base = format!("{BOARDS_PATH}/{board}");
         let row = self.board_record(board).await?;
-        let record = item(&row, Some(board)).ok_or(Error::Unavailable)?;
+        let record = item(
+            &CatalogRow::deserialize(&row).map_err(|_| Error::Unavailable)?,
+            Some(board),
+        )
+        .ok_or(Error::Unavailable)?;
         let kind = match row
             .get("type")
             .and_then(Value::as_str)
@@ -234,18 +270,19 @@ pub(super) fn numeric_id(value: &Value) -> Option<u64> {
 
 /// A catalog row of a board, filter or sprint Jira sent; `None` for a row with no ID
 /// ReviewQ keeps. A label is cut as a list row's is.
-pub(super) fn item(value: &Value, board: Option<u64>) -> Option<CatalogItem> {
-    let id = numeric_id(&value["id"])?.to_string();
-    let label = shown_label(value["name"].as_str().unwrap_or_default(), 512, &id);
-    let state = value["state"]
+pub(super) fn item(row: &CatalogRow, board: Option<u64>) -> Option<CatalogItem> {
+    let id = numeric_id(&row.id)?.to_string();
+    let label = shown_label(row.name.as_str().unwrap_or_default(), 512, &id);
+    let state = row
+        .state
         .as_str()
         .map(|value| shown_label(value, 64, ""))
         .filter(|state| !state.is_empty());
     Some(CatalogItem {
         id,
         label,
-        path: value["location"]["projectKey"]
-            .as_str()
+        path: row
+            .project_key()
             .filter(|key| valid_project(key))
             .map(str::to_owned),
         board_id: board.and_then(|board| jira_id(board).ok()),

@@ -269,6 +269,7 @@ impl Preparer {
                 reader
                     .review(identity.clone())
                     .await
+                    .and_then(|review| review.ok_or(Error::Unavailable))
                     .on(git_hosting.clone())
             },
             async {

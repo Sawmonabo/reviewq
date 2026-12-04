@@ -42,7 +42,7 @@ impl ReviewListing for GitLab {
         })
     }
 
-    fn review(&self, identity: MrIdentity) -> BoxFuture<'_, Result<ReviewSource, Error>> {
+    fn review(&self, identity: MrIdentity) -> BoxFuture<'_, Result<Option<ReviewSource>, Error>> {
         Box::pin(async move {
             if identity.origin() != &self.identity {
                 return Err(Error::NotFound);
@@ -51,9 +51,7 @@ impl ReviewListing for GitLab {
                 .merge_request(identity.project_id(), identity.iid())
                 .await?;
             let path = self.row_path(identity.project_id(), &mr).await?;
-            self.review(identity.project_id(), &path, mr)
-                .await?
-                .ok_or(Error::Unavailable)
+            self.review(identity.project_id(), &path, mr).await
         })
     }
 

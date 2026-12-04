@@ -13,7 +13,7 @@ use reviewq_protocol::ids::GitSha;
 use reviewq_protocol::ids::provider::{MergeRequestIid, ProjectId};
 use serde::Deserialize;
 
-use super::client::{Author, GitLab, METADATA_LIMIT, gitlab_id, next_page, number, valid_id};
+use super::client::{Author, GitLab, METADATA_LIMIT, gitlab_id, number, valid_id};
 use super::diffs::DiffRefs;
 
 #[cfg(test)]
@@ -45,6 +45,8 @@ pub(super) struct MergeRequestPage {
     pub(super) answered_at_ms: Option<i64>,
     /// [`UpdateSeek::smaller`] as this read left it, before the rows of this page are counted.
     smaller: Option<(u32, u32)>,
+    /// How many places of the list the page asked for spans.
+    size: u32,
 }
 
 #[derive(Deserialize)]
@@ -146,8 +148,14 @@ impl GitLab {
             })
             .collect::<Result<Vec<_>, Error>>()?;
         let last = page.rows.last().map(|row| gitlab_id(row.iid)).transpose()?;
-        let more = page.more || seek.moved(at_boundary.as_ref());
-        let next = seek.next(times, last, at_boundary, page.smaller)?;
+        let moved = seek.moved(at_boundary.as_ref());
+        let more = page.more || moved;
+        // A page GitLab sent no row of, though it says there is more, is passed by its size.
+        let next = if page.rows.is_empty() && page.more && !moved {
+            seek.passed(page.size, page.smaller)
+        } else {
+            seek.next(times, last, at_boundary, page.smaller)?
+        };
         Ok((MergeRequestPage { more, ..page }, next))
     }
 
@@ -232,8 +240,8 @@ impl GitLab {
                     .append_pair("updated_after", &time.to_string());
             }
         }
-        let response = self.http.get(self.request(url)).await?;
-        let more = next_page(response.headers(), page).is_some();
+        let response = self.http.get(self.request(url.clone())).await?;
+        let more = self.next_piece(&url, response.headers()).is_some();
         let answered_at_ms = response
             .headers()
             .get("date")
@@ -259,14 +267,12 @@ impl GitLab {
             .into_iter()
             .filter(|row| row.project_id == project && valid_id(row.iid) && seen.insert(row.iid))
             .collect::<Vec<_>>();
-        if more && rows.is_empty() {
-            return Err(Error::Unavailable);
-        }
         Ok(Ok(MergeRequestPage {
             rows,
             more,
             answered_at_ms,
             smaller: None,
+            size,
         }))
     }
 

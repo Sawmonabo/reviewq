@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::time::Duration;
 
 use futures_util::future::BoxFuture;
 use reviewq_protocol::api::queue::MergeRequestState;
@@ -77,12 +78,13 @@ impl Held {
 /// as when one moves between the Git host's lists while they are read. `later` replaces the
 /// merge request of its IID once the open pass has read what changed. When `cut`, the open
 /// list's first page holds one other merge request, and the first read of its second page
-/// waits past any lookup's deadline.
+/// waits past any lookup's deadline. Each candidate it confirms takes it `check`.
 struct Host {
     held: Mutex<Vec<Held>>,
     listed: Vec<u64>,
     later: Mutex<Option<Held>>,
     cut: bool,
+    check: Duration,
     first_pages: AtomicU32,
     waited: AtomicBool,
 }
@@ -94,6 +96,7 @@ impl Host {
             listed,
             later: Mutex::new(later),
             cut: false,
+            check: Duration::ZERO,
             first_pages: AtomicU32::new(0),
             waited: AtomicBool::new(false),
         }
@@ -246,11 +249,16 @@ impl ReviewListing for Host {
                     .find(|held| held.iid == iid_number(&candidate.iid) && held.names_key())
             })
             .map(|held| MatchedReview {
-                review: held.review(),
+                identity: held.review().identity,
+                review: Some(held.review()),
                 keys: vec![key()],
             })
             .collect();
-        Box::pin(async move { Ok(verified) })
+        let check = self.check;
+        Box::pin(async move {
+            tokio::time::sleep(check).await;
+            Ok(verified)
+        })
     }
 
     fn verify_launch_checkout(
@@ -260,7 +268,7 @@ impl ReviewListing for Host {
     ) -> BoxFuture<'_, Result<(), Error>> {
         unreachable!()
     }
-    fn review(&self, _: MrIdentity) -> BoxFuture<'_, Result<ReviewSource, Error>> {
+    fn review(&self, _: MrIdentity) -> BoxFuture<'_, Result<Option<ReviewSource>, Error>> {
         unreachable!()
     }
     fn trackable_review(
@@ -601,4 +609,55 @@ async fn a_lookup_cut_short_in_its_open_pass_goes_on_from_where_it_stopped() {
     assert_eq!(found(resolved), 3);
     assert_eq!(host.first_pages.load(Ordering::Relaxed), 1);
     assert_eq!(store.0.lock().expect("the store").0, None);
+}
+
+/// The stored history holds 500 closed merge requests that no longer name the ticket, and the
+/// Git host takes a second to confirm each. Each call confirms what its time allows and the
+/// next goes on after the last one confirmed, so the lookup ends, here on its seventh call.
+#[tokio::test(start_paused = true)]
+async fn a_lookup_over_many_stale_candidates_ends() {
+    let stale = |iid| Held {
+        iid,
+        title: "Unrelated",
+        branch: "chore/deps",
+        state: MergeRequestState::Closed,
+        updated_at_ms: STORED - i64::try_from(iid).expect("a small IID") * 1_000,
+    };
+    let host = Host {
+        check: Duration::from_secs(1),
+        ..Host::new((1..=500).map(stale).collect(), Vec::new(), None)
+    };
+    let store = Store::default();
+    {
+        let mut stored = store.0.lock().expect("the store");
+        stored.0 = Some(STORED);
+        stored.1 = (1..=500)
+            .map(|iid| (iid, stale(iid).updated_at_ms))
+            .collect();
+    }
+    let mut phase = Phase::start();
+    let mut calls = 0;
+    loop {
+        calls += 1;
+        assert!(calls <= 20, "the lookup ends");
+        let lookup = resolve_ticket(
+            &store,
+            host.source(),
+            vec![project()],
+            key(),
+            phase,
+            deadline(),
+            &web_url,
+        )
+        .await;
+        phase = match lookup {
+            Ok(Lookup::Unfinished(phase)) => serde_json::to_vec(&phase)
+                .and_then(|json| serde_json::from_slice(&json))
+                .expect("the phase as JSON"),
+            Err(Error::NotFound) => break,
+            Ok(_) => panic!("no merge request names the ticket"),
+            Err(error) => panic!("{error:?}"),
+        };
+    }
+    assert_eq!(calls, 7);
 }
