@@ -16,7 +16,6 @@ use reviewq_core::sessions::{
 use reviewq_platform::process::ProcessIdentity;
 use reviewq_protocol::ids::DeliveryId;
 use reviewq_protocol::tools::deadlines::LONG;
-use reviewq_utils::clock::unix_millis;
 use reviewq_utils::fs::AbsolutePath;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -24,8 +23,7 @@ use tokio::time::{Instant, sleep};
 
 use super::Codex;
 use super::connection::{CallError, Tools};
-use super::delivery::reply;
-use super::session::Item;
+use super::delivery::{Searched, reply};
 use super::session::{Thread, ThreadState, canonical_cwd};
 
 use crate::providers::codex::descriptor::DESCRIPTOR;
@@ -107,7 +105,13 @@ impl AgentLauncher for Codex {
                 LaunchAsk::Rule(read) => {
                     let mut next = read.next.clone();
                     let arrival = self
-                        .arrival(&target, &check.delivery, *read, &mut next)
+                        .arrival(
+                            &target,
+                            &check.delivery,
+                            *read,
+                            &mut next,
+                            Searched::FirstTurn,
+                        )
                         .await;
                     LaunchRead::Arrival(arrival, Box::new(next))
                 }
@@ -229,9 +233,6 @@ impl Codex {
         if let Some(effort) = input.effort {
             params["effort"] = json!(effort);
         }
-        // Taken before the write, so no turn the conversation finished before it holds the
-        // launch's input.
-        let written_at_ms = unix_millis();
         let TurnStart::Written { mut reply, server } =
             self.start_turn(params, &progress, registered).await
         else {
@@ -241,8 +242,9 @@ impl Codex {
             turn: None,
             server,
             watching: false,
-            latest_only: true,
-            written_at_ms,
+            // Both serve a message's search only; a launch's search reads its first turn.
+            latest_only: false,
+            written_at_ms: None,
             next: NextRead::default(),
         };
         match tokio::time::timeout(HAND_OVER_AFTER, &mut reply).await {
@@ -250,10 +252,7 @@ impl Codex {
             // The reply is late: the settling task keeps it, and the launch gives its slot back.
             Err(_) => LaunchOutcome::Handed(Box::new(LaunchHandOver::Written {
                 reply: Some(reply),
-                read: Box::new(SettleRead {
-                    latest_only: false,
-                    ..read
-                }),
+                read: Box::new(read),
             })),
         }
     }
@@ -276,12 +275,10 @@ impl Codex {
                 }
             }
         }
-        let later = |read: SettleRead| SettleRead {
-            latest_only: false,
-            ..read
-        };
         let mut next = read.next.clone();
-        let arrival = self.arrival(lead, delivery, read.clone(), &mut next).await;
+        let arrival = self
+            .arrival(lead, delivery, read.clone(), &mut next, Searched::FirstTurn)
+            .await;
         // The settling task's reads go on from where this one got.
         read.next = next;
         match arrival {
@@ -292,12 +289,12 @@ impl Codex {
                 cause: NoProofCause::ServerGone,
                 ..
             } => LaunchOutcome::NeverStarted,
-            Arrival::NoProof { .. } => LaunchOutcome::Unproved(Box::new(later(read))),
+            Arrival::NoProof { .. } => LaunchOutcome::Unproved(Box::new(read)),
             Arrival::Pending { turn } => {
                 read.turn = turn.or(read.turn);
                 LaunchOutcome::Handed(Box::new(LaunchHandOver::Written {
                     reply: None,
-                    read: Box::new(later(read)),
+                    read: Box::new(read),
                 }))
             }
         }
@@ -436,20 +433,18 @@ impl Codex {
             return LaunchRead::Absent { empty: false };
         }
         if let Ok(thread) = self.read_thread(identity.agent_session_id()).await
-            && let Ok(page) = self.turns(&thread.id, None, true, 1, true).await
+            && let Ok(first) = self.first_turn_input(&thread.id, delivery).await
         {
-            match page.data.into_iter().next() {
-                Some(turn) => {
+            match first {
+                Some((turn, input)) => {
+                    if let Some(input) = input {
+                        return LaunchRead::Turn(input);
+                    }
                     if let Ok(turn_id) = turn.id.parse() {
-                        let entry_id = turn.items.into_iter().find_map(|item| match item {
-                            Item::UserMessage {
-                                id,
-                                client_id: Some(marker),
-                                ..
-                            } if marker == delivery.as_str() => id.parse().ok(),
-                            _ => None,
+                        return LaunchRead::Turn(ArrivedInput {
+                            turn_id,
+                            entry_id: None,
                         });
-                        return LaunchRead::Turn(ArrivedInput { turn_id, entry_id });
                     }
                 }
                 None if matches!(thread.status, ThreadState::Idle | ThreadState::NotLoaded) => {

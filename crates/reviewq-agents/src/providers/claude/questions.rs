@@ -26,6 +26,9 @@ use super::transcript::{AwaitedResult, awaited_result};
 
 use crate::providers::claude::descriptor::DESCRIPTOR;
 
+#[cfg(test)]
+mod tests;
+
 /// The most bytes of a question call's input that are read.
 pub(crate) const MAX_INPUT_BYTES: usize = 42 * 1024;
 
@@ -67,12 +70,16 @@ struct Submission {
 }
 
 impl Claude {
-    pub(crate) fn watch_question(
+    /// Holds the question `address` names in `access`'s session open, within the limits. An
+    /// answer in flight that has ended counts against neither, so it is ended first, as a read
+    /// of the list ends it.
+    pub(crate) async fn watch_question(
         &self,
-        session: TranscriptSession,
+        access: &QuestionAccess,
         address: HeldQuestion,
         input: &[u8],
     ) -> Result<oneshot::Receiver<ClaudeQuestionAnswers>, Error> {
+        let session = access.session().clone();
         if session.parent.is_some() || !self.supports_questions(session.binding.identity()) {
             return Err(Error::Forbidden);
         }
@@ -89,6 +96,7 @@ impl Claude {
             address.assistant.as_str(),
             address.call.as_str(),
         );
+        self.end_answers(access).await?;
         let mut live = self.questions.0.lock().map_err(|_| Error::Internal)?;
         retain_current(&mut live);
         // An ask again of a question whose answer is in flight ends that answer's entry, and
@@ -176,6 +184,43 @@ impl Claude {
 }
 
 impl Claude {
+    /// Ends each answer in flight in `access`'s session that has ended: when the session's
+    /// presence is gone, at a later turn, or at its result in the session's transcript.
+    async fn end_answers(&self, access: &QuestionAccess) -> Result<(), Error> {
+        let session = access.session();
+        let waiting = {
+            let mut live = self.questions.0.lock().map_err(|_| Error::Internal)?;
+            retain_current(&mut live);
+            live.iter().any(|held| {
+                held.form.state == QuestionState::Submitting && held.matches(session, None)
+            })
+        };
+        if !waiting {
+            return Ok(());
+        }
+        let key = session.target.session_key().clone();
+        let presence = self
+            .store
+            .read(move |db| stored_presence(db, &key, None, None))
+            .await?;
+        self.questions
+            .0
+            .lock()
+            .map_err(|_| Error::Internal)?
+            .retain(|held| {
+                held.form.state != QuestionState::Submitting
+                    || !held.matches(session, None)
+                    || presence.as_ref().is_none_or(|presence| {
+                        !presence.gone
+                            && presence
+                                .turn_id
+                                .as_ref()
+                                .is_none_or(|turn| turn == held.form.turn.as_str())
+                    })
+            });
+        self.read_results(access).await
+    }
+
     /// Ends each answer in flight in `access`'s session whose result the session's transcript
     /// holds: the question closes, answered or not as the result says.
     async fn read_results(&self, access: &QuestionAccess) -> Result<(), Error> {
@@ -236,39 +281,7 @@ impl AgentQuestions for Claude {
         request: Option<String>,
     ) -> BoxFuture<'_, Result<Vec<QuestionForm>, Error>> {
         Box::pin(async move {
-            let session = access.session();
-            let waiting = {
-                let mut live = self.questions.0.lock().map_err(|_| Error::Internal)?;
-                retain_current(&mut live);
-                live.iter().any(|held| {
-                    held.form.state == QuestionState::Submitting && held.matches(session, None)
-                })
-            };
-            // An answer in flight ends when the session's presence is gone, at a later turn, or
-            // at its result in the session's transcript.
-            if waiting {
-                let key = session.target.session_key().clone();
-                let presence = self
-                    .store
-                    .read(move |db| stored_presence(db, &key, None, None))
-                    .await?;
-                self.questions
-                    .0
-                    .lock()
-                    .map_err(|_| Error::Internal)?
-                    .retain(|held| {
-                        held.form.state != QuestionState::Submitting
-                            || !held.matches(session, None)
-                            || presence.as_ref().is_none_or(|presence| {
-                                !presence.gone
-                                    && presence
-                                        .turn_id
-                                        .as_ref()
-                                        .is_none_or(|turn| turn == held.form.turn.as_str())
-                            })
-                    });
-                self.read_results(&access).await?;
-            }
+            self.end_answers(&access).await?;
             let live = self.questions.0.lock().map_err(|_| Error::Internal)?;
             Ok(live
                 .iter()

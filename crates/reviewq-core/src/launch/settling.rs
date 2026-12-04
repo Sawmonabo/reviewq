@@ -4,9 +4,12 @@
 //! a row it holds.
 
 use std::os::unix::ffi::OsStrExt;
+use std::panic::AssertUnwindSafe;
 
+use futures_util::FutureExt;
 use futures_util::future::BoxFuture;
 use reviewq_platform::process::ProcessIdentity;
+use reviewq_protocol::api::launch::LaunchState;
 use reviewq_protocol::events::ResourceKey;
 use reviewq_protocol::ids::{AgentSessionId, DeliveryId};
 use reviewq_utils::clock::unix_millis;
@@ -96,9 +99,6 @@ struct LaunchRow {
     known: Option<Arrival>,
     /// The launch task waiting for the verdict, while it waits.
     verdict: Option<oneshot::Sender<LaunchVerdict>>,
-    /// Read once for a session that registered: only a listing confirms it, and anything else
-    /// leaves it as it is.
-    only_confirms: bool,
 }
 
 impl LaunchRow {
@@ -123,9 +123,14 @@ impl LaunchRow {
                     .providers()
                     .and_then(|providers| providers.agents().get(&open.receipt.provider));
                 match agent {
+                    // A read that panics is one the agent did not answer: the row is read
+                    // again at its pace.
                     Ok(agent) => {
                         let check = open.check(self.ask.clone());
-                        agent.provider.launcher().settle_launch(check).await
+                        AssertUnwindSafe(agent.provider.launcher().settle_launch(check))
+                            .catch_unwind()
+                            .await
+                            .unwrap_or(LaunchRead::Unread)
                     }
                     Err(_) => LaunchRead::Unread,
                 }
@@ -135,9 +140,6 @@ impl LaunchRow {
     }
 
     async fn record(mut self: Box<Self>, core: Core, read: LaunchRead) -> Next {
-        if self.only_confirms && !matches!(read, LaunchRead::Listed { .. }) {
-            return Next::Settled;
-        }
         let read = match read {
             LaunchRead::Arrival(arrival, next) => {
                 if let LaunchAsk::Rule(read) = &mut self.ask {
@@ -166,11 +168,11 @@ impl LaunchRow {
                         self.send(LaunchVerdict::Retry);
                         Next::Settled
                     }
-                    Ok(Some(receipt)) => {
+                    Ok(Some(receipt)) if receipt.value.state != LaunchState::Pending => {
                         self.send(LaunchVerdict::Ended(Box::new(receipt)));
                         Next::Settled
                     }
-                    Err(_) => Next::Again(self),
+                    Ok(Some(_)) | Err(_) => Next::Again(self),
                 };
             }
             LaunchRead::Arrival(Arrival::Retry { .. } | Arrival::Refused { .. }, _) => {
@@ -198,13 +200,13 @@ impl LaunchRow {
                     .finish_launch(self.id.clone(), LaunchEnd::Unproved)
                     .await
                 {
-                    Ok(receipt) => {
+                    Ok(receipt) if receipt.value.state != LaunchState::Pending => {
                         read.watching = true;
                         self.send(LaunchVerdict::Ended(Box::new(receipt)));
                         self.keep_read(&core).await;
                         Next::Again(self)
                     }
-                    Err(_) => Next::Again(self),
+                    Ok(_) | Err(_) => Next::Again(self),
                 };
             }
             LaunchRead::Listed { proof, job } => {
@@ -213,7 +215,6 @@ impl LaunchRow {
                         self.send(LaunchVerdict::Ended(Box::new(receipt)));
                         Next::Settled
                     }
-                    Err(Error::Conflict) if self.only_confirms => Next::Settled,
                     Err(Error::Conflict) => self.finish(&core, LaunchEnd::NeverStarted).await,
                     Err(_) => Next::Again(self),
                 };
@@ -224,13 +225,15 @@ impl LaunchRow {
         self.finish(&core, end).await
     }
 
+    /// Records `end`. An attempt the end's guard left pending is read again, so no attempt
+    /// leaves the task while it is still open.
     async fn finish(mut self: Box<Self>, core: &Core, end: LaunchEnd) -> Next {
         match core.finish_launch(self.id.clone(), end).await {
-            Ok(receipt) => {
+            Ok(receipt) if receipt.value.state != LaunchState::Pending => {
                 self.send(LaunchVerdict::Ended(Box::new(receipt)));
                 Next::Settled
             }
-            Err(_) => Next::Again(self),
+            Ok(_) | Err(_) => Next::Again(self),
         }
     }
 
@@ -274,6 +277,72 @@ impl OpenRow for LaunchRow {
     }
 }
 
+/// The launches one unlinked session's registration hands over, read together with one read
+/// of the agent's list: each one the list shows is confirmed, and any other read leaves it as it
+/// is.
+struct UnlinkedLaunches(Vec<DeliveryId>);
+
+impl UnlinkedLaunches {
+    async fn settle(mut self: Box<Self>, core: Core) -> Next {
+        let ids = self.0.clone();
+        let found = core
+            .store()
+            .read(move |db| {
+                let mut open = Vec::new();
+                for id in ids {
+                    if let Some(attempt) = open_attempt(db, &id)? {
+                        open.push((id, attempt));
+                    }
+                }
+                Ok::<_, Error>(open)
+            })
+            .await;
+        let Ok(open) = found else {
+            return Next::Again(self);
+        };
+        let Some(provider) = open.first().map(|(_, open)| open.receipt.provider.clone()) else {
+            return Next::Settled;
+        };
+        let Ok(agent) = core
+            .providers()
+            .and_then(|providers| providers.agents().get(&provider))
+        else {
+            return Next::Settled;
+        };
+        let (ids, checks): (Vec<_>, Vec<_>) = open
+            .into_iter()
+            .map(|(id, open)| (id, open.check(LaunchAsk::Listed)))
+            .unzip();
+        let Ok(reads) = AssertUnwindSafe(agent.provider.launcher().settle_listed(checks))
+            .catch_unwind()
+            .await
+        else {
+            return Next::Again(self);
+        };
+        let mut again = Vec::new();
+        for (id, read) in ids.into_iter().zip(reads) {
+            let LaunchRead::Listed { proof, job } = read else {
+                continue;
+            };
+            match core.confirm_listed(id.clone(), *proof, job).await {
+                Ok(_) | Err(Error::Conflict) => {}
+                Err(_) => again.push(id),
+            }
+        }
+        if again.is_empty() {
+            return Next::Settled;
+        }
+        self.0 = again;
+        Next::Again(self)
+    }
+}
+
+impl OpenRow for UnlinkedLaunches {
+    fn read(self: Box<Self>, core: Core) -> BoxFuture<'static, Next> {
+        Box::pin(self.settle(core))
+    }
+}
+
 /// An attempt the settling task may still settle, with what its read needs.
 struct OpenAttempt {
     receipt: LaunchReceipt,
@@ -294,6 +363,33 @@ impl OpenAttempt {
             agent_home: receipt.agent_home,
             ask,
         }
+    }
+}
+
+/// An open attempt as a start finds it, before it is handed to the settling task.
+struct StoppedLaunch {
+    id: String,
+    needs_turn: bool,
+    converted: bool,
+    server: Option<String>,
+    state: String,
+    created_at_ms: i64,
+    turn: Option<String>,
+    next: NextRead,
+    /// The agent's record showed the launch's input, as an earlier build recorded it.
+    seen: bool,
+    /// It holds its run and session.
+    registered: bool,
+}
+
+impl StoppedLaunch {
+    /// The end a launch the upgrade found pending takes from its row alone, with no read of the
+    /// agent: one whose input the agent's record showed is confirmed with its run. (One its
+    /// first turn confirms that holds no run never reached the agent, and the start's recovery
+    /// rejected it already; one that holds a turn but no run was rejected by the upgrade.)
+    fn end(&self) -> Option<LaunchEnd> {
+        (self.state == "pending" && self.converted && self.seen && self.registered)
+            .then_some(LaunchEnd::Confirmed)
     }
 }
 
@@ -381,10 +477,10 @@ impl Core {
             .await
     }
 
-    /// Hands to the settling task, for one read of the agent's list, every launch of the
-    /// context's agent in the context's checkout and home folder that has no session yet:
-    /// pending, or rejected with the locator the agent saved. Called when a session the store
-    /// does not link yet registers.
+    /// Hands to the settling task, for one read of the agent's list for all of them, every
+    /// launch of the context's agent in the context's checkout and home folder that has no
+    /// session yet: pending, or rejected with the locator the agent saved. Called when a session
+    /// the store does not link yet registers.
     pub(crate) async fn settle_unlinked_launches(&self, context: &HookContext) {
         let home = context.agent_home.as_path().as_os_str().as_bytes().to_vec();
         let (checkout, provider) = (
@@ -410,65 +506,66 @@ impl Core {
                 Ok::<_, Error>(ids)
             })
             .await;
-        for id in found.unwrap_or_default() {
-            self.settle_later(
-                Box::new(LaunchRow {
-                    id,
-                    ask: LaunchAsk::Listed,
-                    known: None,
-                    verdict: None,
-                    only_confirms: true,
-                }),
-                Instant::now(),
-            );
+        if let Ok(ids) = found
+            && !ids.is_empty()
+        {
+            self.settle_later(Box::new(UnlinkedLaunches(ids)), Instant::now());
         }
     }
 }
 
 /// Hands every launch a stop left open to the settling task: each pending attempt, and each
 /// rejected one that still holds its conversation while the arrival rule watches it. A launch
-/// the upgrade found open is read once, at 60 s old.
+/// the upgrade found open is read once, at 60 s old, unless its row already decides it.
 pub(crate) async fn load_open(core: &Core) {
     let found = core
         .store()
         .read(|db| {
             let mut query = db.prepare_cached(
                 "SELECT id, needs_turn, converted, server_process, state, created_at_ms, turn_id,
-                   reply_code, reply_data, read_head, read_cursor, read_complete, read_part,
-                   read_items, read_page, sent_at_ms
+                   reply_code, reply_data, agent_turn_id IS NOT NULL,
+                   run_id IS NOT NULL AND agent_id IS NOT NULL
                  FROM launch_attempts
                  WHERE state='pending'
                     OR (agent_id IS NOT NULL AND state='rejected' AND needs_turn=1)",
             )?;
             let rows = query
                 .query_map([], |row| {
-                    Ok((
-                        row.get::<_, String>(0)?,
-                        row.get::<_, bool>(1)?,
-                        row.get::<_, bool>(2)?,
-                        row.get::<_, Option<String>>(3)?,
-                        row.get::<_, String>(4)?,
-                        row.get::<_, i64>(5)?,
-                        row.get::<_, Option<String>>(6)?,
-                        kept_next(row)?,
-                        row.get::<_, Option<i64>>(15)?,
-                    ))
+                    Ok(StoppedLaunch {
+                        id: row.get(0)?,
+                        needs_turn: row.get(1)?,
+                        converted: row.get(2)?,
+                        server: row.get(3)?,
+                        state: row.get(4)?,
+                        created_at_ms: row.get(5)?,
+                        turn: row.get(6)?,
+                        next: kept_next(row)?,
+                        seen: row.get(9)?,
+                        registered: row.get(10)?,
+                    })
                 })?
                 .collect::<Result<Vec<_>, _>>()?;
             Ok::<_, Error>(rows)
         })
         .await;
     let now_ms = unix_millis().unwrap_or_default();
-    for (id, needs_turn, converted, server, state, created_at_ms, turn, next, written_at_ms) in
-        found.unwrap_or_default()
-    {
-        let Ok(id) = parse::<DeliveryId>(&id) else {
+    for stopped in found.unwrap_or_default() {
+        let Ok(id) = parse::<DeliveryId>(&stopped.id) else {
             continue;
         };
-        let (ask, at) = match (needs_turn, converted) {
+        let pending = stopped.state == "pending";
+        if let Some(end) = stopped.end()
+            && core
+                .finish_launch(id.clone(), end)
+                .await
+                .is_ok_and(|receipt| receipt.value.state != LaunchState::Pending)
+        {
+            continue;
+        }
+        let (ask, at) = match (stopped.needs_turn, stopped.converted) {
             (false, _) => (LaunchAsk::Listed, Instant::now()),
-            (true, true) if state == "pending" => {
-                let age = u64::try_from(now_ms.saturating_sub(created_at_ms)).unwrap_or(0);
+            (true, true) if pending => {
+                let age = u64::try_from(now_ms.saturating_sub(stopped.created_at_ms)).unwrap_or(0);
                 let wait = CONVERTED_READ_AFTER_MS.saturating_sub(age);
                 (
                     LaunchAsk::Converted,
@@ -477,14 +574,12 @@ pub(crate) async fn load_open(core: &Core) {
             }
             (true, _) => (
                 LaunchAsk::Rule(Box::new(SettleRead {
-                    turn: turn.and_then(|turn| turn.parse().ok()),
-                    server: server.as_deref().and_then(ProcessIdentity::parse),
-                    watching: state == "rejected",
+                    turn: stopped.turn.and_then(|turn| turn.parse().ok()),
+                    server: stopped.server.as_deref().and_then(ProcessIdentity::parse),
+                    watching: !pending,
                     latest_only: false,
-                    // A launch whose read was not kept, or one an earlier build started, has
-                    // no write time; it was written after it was created.
-                    written_at_ms: written_at_ms.or(Some(created_at_ms)),
-                    next,
+                    written_at_ms: None,
+                    next: stopped.next,
                 })),
                 Instant::now(),
             ),
@@ -494,7 +589,6 @@ pub(crate) async fn load_open(core: &Core) {
             ask,
             known: None,
             verdict: None,
-            only_confirms: false,
         };
         core.settle_later(Box::new(row), at);
     }
@@ -516,7 +610,6 @@ pub(super) fn hand_over(
         ask,
         known: None,
         verdict,
-        only_confirms: false,
     });
     let core = core.clone();
     tokio::spawn(async move {
@@ -540,50 +633,30 @@ pub(super) fn hand_over(
     });
 }
 
-/// Keeps `read`'s turn and what it hands the next read with the open attempt `id`.
+/// Keeps `read`'s turn and the error reply the reads follow with the open attempt `id`.
 async fn keep_read(core: &Core, id: &DeliveryId, read: &SettleRead) -> Result<(), Error> {
-    let next = &read.next;
-    let reply = next.reply.as_ref();
+    let reply = read.next.reply.as_ref();
     let data = reply
         .and_then(|reply| reply.data.as_ref())
         .map(serde_json::to_string)
         .transpose()
         .map_err(|_| Error::Internal)?;
     let (id, turn) = (id.clone(), read.turn.as_ref().map(|turn| turn.to_string()));
-    let (code, head, cursor) = (
-        reply.map(|reply| reply.code),
-        next.head.clone(),
-        next.cursor.clone(),
-    );
-    let (part, items, page) = (next.part.clone(), next.items.clone(), next.page);
-    let (complete, written_at_ms) = (next.complete, read.written_at_ms);
+    let code = reply.map(|reply| reply.code);
     core.store()
         .write(move |tx| {
             tx.execute(
-                "UPDATE launch_attempts SET turn_id=?2, reply_code=?3, reply_data=?4,
-                   read_head=?5, read_cursor=?6, read_complete=?7, read_part=?8, read_items=?9,
-                   read_page=?10, sent_at_ms=?11
+                "UPDATE launch_attempts SET turn_id=?2, reply_code=?3, reply_data=?4
                  WHERE id=?1 AND state IN ('pending','rejected')",
-                params![
-                    id.as_str(),
-                    turn,
-                    code,
-                    data,
-                    head,
-                    cursor,
-                    complete,
-                    part,
-                    items,
-                    page,
-                    written_at_ms
-                ],
+                params![id.as_str(), turn, code, data],
             )?;
             Ok::<_, Error>(())
         })
         .await
 }
 
-/// What the reads of an open attempt's first turn kept for the next one, from its row.
+/// What the reads of an open attempt's first turn kept for the next one, from its row: the
+/// error reply they follow.
 fn kept_next(row: &rusqlite::Row<'_>) -> rusqlite::Result<NextRead> {
     let data: Option<String> = row.get(8)?;
     Ok(NextRead {
@@ -591,12 +664,7 @@ fn kept_next(row: &rusqlite::Row<'_>) -> rusqlite::Result<NextRead> {
             code,
             data: data.and_then(|data| serde_json::from_str(&data).ok()),
         }),
-        head: row.get(9)?,
-        cursor: row.get(10)?,
-        part: row.get(12)?,
-        items: row.get(13)?,
-        page: row.get(14)?,
-        complete: row.get(11)?,
+        ..NextRead::default()
     })
 }
 

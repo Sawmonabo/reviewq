@@ -16,8 +16,8 @@ use crate::{Core, Error};
 const ATTEMPT: &str = "00000000-0000-4000-8000-0000000000b1";
 
 /// A launch whose first turn the agent's record did not show yet stays pending, which the
-/// card reads as **Starting**, and is read again from where the search of the record got, kept
-/// with the attempt so a restart goes on from there. The read that finds the turn confirms the
+/// card reads as **Starting**, and is read again; the turn the agent named is kept with the
+/// attempt, so a read after a restart still follows it. The read that finds the turn confirms the
 /// attempt with its input and opens the review pass in the same write, which the card reads as
 /// **Running**, and the launch task waiting for it is told.
 #[tokio::test]
@@ -79,43 +79,33 @@ async fn a_launch_whose_turn_shows_late_stays_starting_then_runs_with_its_pass()
             })),
             known: None,
             verdict,
-            only_confirms: false,
         })
     };
     let turn: reviewq_protocol::ids::TurnId = "turn-1".parse().unwrap();
 
     let (waiting, verdict) = oneshot::channel();
-    let place = NextRead {
-        reply: None,
-        head: Some("turn-9".to_owned()),
-        cursor: Some("older".to_owned()),
-        part: None,
-        items: None,
-        page: None,
-        complete: false,
-    };
     let shown = LaunchRead::Arrival(
         Arrival::Pending {
             turn: Some(turn.clone()),
         },
-        Box::new(place),
+        Box::default(),
     );
     let Next::Again(_) = row(None).record(core.clone(), shown).await else {
         panic!("a first turn the record does not show yet settled the launch");
     };
     assert_eq!(state().await.unwrap(), LaunchState::Pending);
-    let kept: (String, String, String) = core
+    let kept: String = core
         .store()
         .read(|db| {
             Ok::<_, Error>(db.query_row(
-                "SELECT turn_id, read_head, read_cursor FROM launch_attempts WHERE id=?1",
+                "SELECT turn_id FROM launch_attempts WHERE id=?1",
                 [ATTEMPT],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                |row| row.get(0),
             )?)
         })
         .await
         .unwrap();
-    assert_eq!(kept, ("turn-1".into(), "turn-9".into(), "older".into()));
+    assert_eq!(kept, "turn-1");
 
     let input = ArrivedInput {
         turn_id: turn,

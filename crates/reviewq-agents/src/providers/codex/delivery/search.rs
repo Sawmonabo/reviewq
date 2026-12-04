@@ -1,8 +1,9 @@
-//! The search of Codex's record of a conversation for the item that holds a written message's
-//! delivery ID. One read takes a bounded piece of it, and its place is kept between reads in
-//! the message's `NextRead`. Turns are listed one at a time without their items, and a turn's
-//! items are read a page at a time with the output of tool calls left out, so no page carries
-//! a tool's output, however large.
+//! The search of Codex's record of a conversation for the item that holds a written step's
+//! delivery ID. For a message, one read takes a bounded piece of it, and its place is kept
+//! between reads in the message's `NextRead`. Turns are listed one at a time without their
+//! items, and a turn's items are read a page at a time with the output of tool calls left out,
+//! so no page carries a tool's output, however large. A launch's input can only be in the
+//! conversation's first turn, so its search is one read of that turn, whatever the length.
 
 use reviewq_core::Error;
 use reviewq_core::sessions::{ArrivedInput, NextRead};
@@ -16,6 +17,19 @@ use crate::providers::codex::session::{Item, Turn, TurnState};
 const PAGES_PER_READ: usize = 16;
 /// How many items one page holds, until a reply too large for the connection halves it.
 const ITEMS_PER_PAGE: u16 = 64;
+/// How many of the first turn's items a launch's search reads: its input is the turn's first
+/// item, and the rest allow for any item Codex records before it.
+const FIRST_ITEMS: u16 = 8;
+
+/// Where in Codex's record the search looks.
+#[derive(Clone, Copy)]
+pub(in crate::providers::codex) enum Searched {
+    /// A message's: the known turn, else every turn since the write, newest first.
+    Since,
+    /// A launch's: the conversation's first turn, oldest first, in one read. The launch wrote
+    /// into a conversation that held no turn, so no later turn holds its input.
+    FirstTurn,
+}
 
 /// What one piece of the search found.
 pub(super) enum Found {
@@ -66,6 +80,84 @@ impl Codex {
                     .await
             }
         }
+    }
+
+    /// A launch's search: the conversation's first turn, and whether it holds `delivery`'s
+    /// input, from one header and one page of its first items, oldest first, however many turns
+    /// came after it. The input is absent once that turn ended without it, or once the first
+    /// turn is not the `turn` Codex's reply named. A conversation with no turn yet holds it
+    /// nowhere, unless Codex's reply named a turn its record does not show yet.
+    pub(super) async fn search_first_turn(
+        &self,
+        thread: &str,
+        delivery: &DeliveryId,
+        turn: Option<&TurnId>,
+    ) -> Result<Found, Error> {
+        let Some((first, input)) = self.first_turn_input(thread, delivery).await? else {
+            return Ok(match turn {
+                Some(_) => Found::Unfinished,
+                None => Found::Absent { interrupted: false },
+            });
+        };
+        Ok(match input {
+            Some(input) => Found::Item(input),
+            None if turn.is_some_and(|turn| turn.as_str() != first.id) => {
+                Found::Absent { interrupted: false }
+            }
+            None if first.status == TurnState::InProgress => Found::Unfinished,
+            None => Found::Absent {
+                interrupted: first.status == TurnState::Interrupted,
+            },
+        })
+    }
+
+    /// The conversation's first turn, as its header shows it, with `delivery`'s input when the
+    /// turn's first items hold it; `None` when the conversation holds no turn. One header and
+    /// one page of items, with the output of tool calls left out. A page too large for the
+    /// connection is asked again as the turn's first item alone, which is the launch's input
+    /// when the turn holds it, far smaller than the limit; a first item too large is not it.
+    pub(in crate::providers::codex) async fn first_turn_input(
+        &self,
+        thread: &str,
+        delivery: &DeliveryId,
+    ) -> Result<Option<(Turn, Option<ArrivedInput>)>, Error> {
+        let Some(first) = self.turns(thread, None, true, 1, false).await?.data.pop() else {
+            return Ok(None);
+        };
+        let turn: TurnId = first.id.parse().map_err(|_| Error::Unavailable)?;
+        let window = |limit, defer| ItemWindow {
+            forward: true,
+            cursor: None,
+            anchor: None,
+            limit,
+            defer,
+            decisive: true,
+        };
+        let turn = &turn;
+        let page = |limit| async move {
+            match self
+                .read_item_window(thread, turn, window(limit, true))
+                .await
+            {
+                Err(Error::NotFound) => {
+                    self.read_item_window(thread, turn, window(limit, false))
+                        .await
+                }
+                read => read,
+            }
+        };
+        let page = match page(FIRST_ITEMS).await {
+            Err(Error::PayloadTooLarge) => match page(1).await {
+                Err(Error::PayloadTooLarge) => return Ok(Some((first, None))),
+                read => read,
+            },
+            read => read,
+        }?;
+        let input = page
+            .data
+            .iter()
+            .find_map(|entry| holds(&entry.item, delivery, turn));
+        Ok(Some((first, input)))
     }
 
     /// The known turn's items, oldest first, from the kept place. The turn's state is read

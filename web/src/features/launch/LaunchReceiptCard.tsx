@@ -76,13 +76,14 @@ export function LaunchReceiptCard({
     (unread || result.state === "queued" || result.state === "pending");
   useReceiptPolling(following ? (unread ? 0 : FOLLOW_MS) : undefined, () => FOLLOW_MS, follow);
   // A launch the service rejected can still turn Running when its session shows itself later:
-  // each change of its review reads the receipt once.
+  // each change of its review reads the receipt once, and so does a reconnect, which may have
+  // missed one.
   const rejected = result?.state === "rejected";
   const readOnChange = useEffectEvent(() => void follow());
   useEffect(() => {
     if (!rejected) return;
     const watch = watchResources([{ kind: "review", id: item.reviewId }], (reason) => {
-      if (reason === "invalidate") readOnChange();
+      if (reason === "invalidate" || reason === "reset") readOnChange();
     });
     return () => watch.close();
   }, [rejected, item.reviewId]);

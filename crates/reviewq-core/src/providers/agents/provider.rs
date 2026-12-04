@@ -172,6 +172,19 @@ pub trait AgentLauncher: Send + Sync {
     /// What the agent's own record shows of an attempt the settling task holds, as `check`
     /// asks.
     fn settle_launch(&self, check: LaunchCheck) -> BoxFuture<'_, LaunchRead>;
+
+    /// What the agent's list of sessions shows of each of `checks`, in order, at a session's
+    /// registration: an agent that keeps a list reads it once for all of them, and any other
+    /// answers each as `settle_launch` does.
+    fn settle_listed(&self, checks: Vec<LaunchCheck>) -> BoxFuture<'_, Vec<LaunchRead>> {
+        Box::pin(async move {
+            let mut reads = Vec::with_capacity(checks.len());
+            for check in checks {
+                reads.push(self.settle_launch(check).await);
+            }
+            reads
+        })
+    }
 }
 
 /// The questions a session asks, and answering them.

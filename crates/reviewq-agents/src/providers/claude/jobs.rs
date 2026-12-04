@@ -1,7 +1,7 @@
 //! Claude Code's jobs as `claude agents --json` lists them, the one way the `claude` program
 //! is started, and how a session is reopened in a terminal. The list is read as a stream that
-//! keeps only the job looked for; only the settling task's read of a launch reads a list of any
-//! size, and every other read refuses one past `LIST_LIMIT`.
+//! keeps only the jobs looked for, several launches' in one read; only the settling task's read
+//! of launches reads a list of any size, and every other read refuses one past `LIST_LIMIT`.
 
 use std::collections::HashSet;
 use std::fmt;
@@ -29,7 +29,7 @@ const PIECE: usize = 8 * 1024;
 /// The most bytes of the list a read other than the settling task's takes.
 pub(super) const LIST_LIMIT: usize = 256 * 1024;
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Job {
     pub(super) session_id: Option<String>,
@@ -43,7 +43,7 @@ pub(crate) struct Job {
     pub(super) status: Option<String>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum JobKind {
     Interactive,
@@ -53,7 +53,7 @@ pub(crate) enum JobKind {
 }
 
 /// A job's `state`; a state ReviewQ does not know is `Other`.
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub(super) enum JobState {
     Done,
@@ -65,6 +65,14 @@ pub(super) enum JobState {
 
 /// Tells the job looked for.
 type Matcher = Box<dyn Fn(&Job) -> bool + Send>;
+
+/// A launch's job as it is looked for: by its job, else by its session, else by ReviewQ's name
+/// for it.
+pub(super) struct WantedJob {
+    pub(super) job: Option<String>,
+    pub(super) session: Option<String>,
+    pub(super) name: Option<String>,
+}
 
 /// The job picked from the list, and whether another entry conflicts with it.
 struct Picked {
@@ -94,22 +102,22 @@ impl Read for Pieces {
     }
 }
 
-/// Reads the list's array one job at a time, keeping the first job `matches` picks, and the
-/// job and session IDs of the jobs before it while aliases are checked.
+/// Reads the list's array one job at a time, keeping for each matcher the first job it picks,
+/// and the job and session IDs of the jobs before it while aliases are checked.
 struct Picker {
-    matches: Matcher,
+    matchers: Vec<Matcher>,
     verify_aliases: bool,
 }
 
 impl<'de> Visitor<'de> for Picker {
-    type Value = Option<Picked>;
+    type Value = Vec<Option<Picked>>;
 
     fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str("a list of jobs")
     }
 
     fn visit_seq<A: SeqAccess<'de>>(self, mut jobs: A) -> Result<Self::Value, A::Error> {
-        let mut picked: Option<Picked> = None;
+        let mut picked: Vec<Option<Picked>> = self.matchers.iter().map(|_| None).collect();
         let (mut ids, mut sessions) = (HashSet::new(), HashSet::new());
         while let Some(job) = jobs.next_element::<Job>()? {
             let alias = |first: &Job| {
@@ -117,22 +125,27 @@ impl<'de> Visitor<'de> for Picker {
                     && (first.id.is_some() && first.id == job.id
                         || first.session_id.is_some() && first.session_id == job.session_id)
             };
-            match &mut picked {
-                Some(first) => first.conflict |= (self.matches)(&job) || alias(&first.job),
-                None if (self.matches)(&job) => {
-                    let conflict = self.verify_aliases
-                        && (job.id.as_ref().is_some_and(|id| ids.contains(id))
-                            || job
-                                .session_id
-                                .as_ref()
-                                .is_some_and(|id| sessions.contains(id)));
-                    picked = Some(Picked { job, conflict });
+            for (matches, slot) in self.matchers.iter().zip(&mut picked) {
+                match slot {
+                    Some(first) => first.conflict |= matches(&job) || alias(&first.job),
+                    None if matches(&job) => {
+                        let conflict = self.verify_aliases
+                            && (job.id.as_ref().is_some_and(|id| ids.contains(id))
+                                || job
+                                    .session_id
+                                    .as_ref()
+                                    .is_some_and(|id| sessions.contains(id)));
+                        *slot = Some(Picked {
+                            job: job.clone(),
+                            conflict,
+                        });
+                    }
+                    None => {}
                 }
-                None if self.verify_aliases => {
-                    ids.extend(job.id);
-                    sessions.extend(job.session_id);
-                }
-                None => {}
+            }
+            if self.verify_aliases && picked.iter().any(Option::is_none) {
+                ids.extend(job.id);
+                sessions.extend(job.session_id);
             }
         }
         Ok(picked)
@@ -210,39 +223,49 @@ pub(crate) async fn claude_job(
     .await
 }
 
-/// Finds the unique background job for a known launch address or its reserved name, in a list
-/// of at most `limit` bytes when one is given.
-pub(super) async fn claude_launch_job(
+/// Finds the unique background job of each launch `wanted` names, in order, from one read of a
+/// list of at most `limit` bytes when one is given. A list that cannot be read fails them all;
+/// a job that conflicts fails its own launch only.
+pub(super) async fn claude_launch_jobs(
     command: Command,
     cwd: &Path,
-    job_id: Option<&str>,
-    session_id: Option<&str>,
-    name: Option<&str>,
+    wanted: Vec<WantedJob>,
     limit: Option<usize>,
-) -> Result<Option<Job>, Error> {
-    let (wanted_job, wanted_session, wanted_name) = (
-        job_id.map(str::to_owned),
-        session_id.map(str::to_owned),
-        name.map(str::to_owned),
-    );
-    let matches: Matcher = Box::new(move |job| {
-        if let Some(id) = &wanted_job {
-            job.id.as_ref() == Some(id)
-        } else if let Some(id) = &wanted_session {
-            job.session_id.as_ref() == Some(id)
-        } else {
-            wanted_name.is_some() && job.name == wanted_name
-        }
-    });
-    let job = find_job(command, cwd, matches, true, limit).await?;
-    if job.as_ref().is_some_and(|job| {
-        !matches!(job.kind, JobKind::Background)
-            || session_id.is_some_and(|id| job.session_id.as_deref() != Some(id))
-            || (session_id.is_none() && name.is_some_and(|name| job.name.as_deref() != Some(name)))
-    }) {
-        return Err(Error::Conflict);
-    }
-    Ok(job)
+) -> Result<Vec<Result<Option<Job>, Error>>, Error> {
+    let matchers = wanted
+        .iter()
+        .map(|wanted| {
+            let WantedJob { job, session, name } = wanted;
+            let (job, session, name) = (job.clone(), session.clone(), name.clone());
+            Box::new(move |listed: &Job| {
+                if let Some(id) = &job {
+                    listed.id.as_ref() == Some(id)
+                } else if let Some(id) = &session {
+                    listed.session_id.as_ref() == Some(id)
+                } else {
+                    name.is_some() && listed.name == name
+                }
+            }) as Matcher
+        })
+        .collect();
+    let found = find_jobs(command, cwd, matchers, true, limit).await?;
+    Ok(found
+        .into_iter()
+        .zip(&wanted)
+        .map(|(found, wanted)| {
+            let job = found?;
+            let (session, name) = (wanted.session.as_deref(), wanted.name.as_deref());
+            if job.as_ref().is_some_and(|job| {
+                !matches!(job.kind, JobKind::Background)
+                    || session.is_some_and(|id| job.session_id.as_deref() != Some(id))
+                    || (session.is_none()
+                        && name.is_some_and(|name| job.name.as_deref() != Some(name)))
+            }) {
+                return Err(Error::Conflict);
+            }
+            Ok(job)
+        })
+        .collect())
 }
 
 /// How `session` is reopened in a terminal: a session an interactive job runs is in the
@@ -281,17 +304,32 @@ pub(super) async fn terminal(
         .await
 }
 
-/// The one job `matches` picks from Claude Code's list of jobs in `cwd`, read within
-/// `LIST_TIME` as a stream that keeps only that job. Another job that `matches` also picks, or,
-/// with `verify_aliases`, one with the same job or session ID, is a `Conflict`. A list longer
-/// than `limit` bytes, when one is given, is `PayloadTooLarge`.
+/// The one job `matches` picks from Claude Code's list of jobs in `cwd`, as `find_jobs` reads it.
 async fn find_job(
-    mut command: Command,
+    command: Command,
     cwd: &Path,
     matches: Matcher,
     verify_aliases: bool,
     limit: Option<usize>,
 ) -> Result<Option<Job>, Error> {
+    find_jobs(command, cwd, vec![matches], verify_aliases, limit)
+        .await?
+        .pop()
+        .unwrap_or(Ok(None))
+}
+
+/// The one job each of `matchers` picks from Claude Code's list of jobs in `cwd`, in order, from
+/// one read within `LIST_TIME` as a stream that keeps only those jobs. Another job the same
+/// matcher also picks, or, with `verify_aliases`, one with the same job or session ID, is a
+/// `Conflict` for that matcher. A list longer than `limit` bytes, when one is given, is
+/// `PayloadTooLarge`; that, and any other failure to read the list, fails every matcher.
+async fn find_jobs(
+    mut command: Command,
+    cwd: &Path,
+    matchers: Vec<Matcher>,
+    verify_aliases: bool,
+    limit: Option<usize>,
+) -> Result<Vec<Result<Option<Job>, Error>>, Error> {
     let mut child = command
         .args(["agents", "--json", "--all", "--cwd"])
         .arg(cwd)
@@ -306,7 +344,7 @@ async fn find_job(
             piece: Vec::new(),
             at: 0,
         };
-        pick(reader, matches, verify_aliases)
+        pick(reader, matchers, verify_aliases)
     });
     // On the bound the pieces' sender and the list process are dropped: the parser reads the
     // end of its input and stops, and the process is stopped.
@@ -334,37 +372,45 @@ async fn find_job(
     })
     .await
     .map_err(|_| Error::Unavailable)??;
-    let Some(Picked { job, conflict }) = picked else {
-        return Ok(None);
-    };
-    if conflict
-        || job.cwd != cwd
-        || job.id.as_ref().is_some_and(|id| {
-            id.is_empty() || id.len() > 64 || !id.bytes().all(|byte| byte.is_ascii_alphanumeric())
+    Ok(picked
+        .into_iter()
+        .map(|picked| {
+            let Some(Picked { job, conflict }) = picked else {
+                return Ok(None);
+            };
+            if conflict
+                || job.cwd != cwd
+                || job.id.as_ref().is_some_and(|id| {
+                    id.is_empty()
+                        || id.len() > 64
+                        || !id.bytes().all(|byte| byte.is_ascii_alphanumeric())
+                })
+            {
+                return Err(Error::Conflict);
+            }
+            if matches!(job.kind, JobKind::Unknown | JobKind::Background)
+                && job.pid.is_some()
+                && job.id.is_none()
+            {
+                return Err(Error::Unavailable);
+            }
+            Ok(Some(job))
         })
-    {
-        return Err(Error::Conflict);
-    }
-    if matches!(job.kind, JobKind::Unknown | JobKind::Background)
-        && job.pid.is_some()
-        && job.id.is_none()
-    {
-        return Err(Error::Unavailable);
-    }
-    Ok(Some(job))
+        .collect())
 }
 
-/// Picks the job from the list `reader` gives; a list that does not parse is `Unavailable`.
+/// Picks each matcher's job from the list `reader` gives; a list that does not parse is
+/// `Unavailable`.
 fn pick(
     reader: impl Read,
-    matches: Matcher,
+    matchers: Vec<Matcher>,
     verify_aliases: bool,
-) -> Result<Option<Picked>, Error> {
+) -> Result<Vec<Option<Picked>>, Error> {
     let mut list = serde_json::Deserializer::from_reader(std::io::BufReader::new(reader));
     let picked = serde::Deserializer::deserialize_seq(
         &mut list,
         Picker {
-            matches,
+            matchers,
             verify_aliases,
         },
     )

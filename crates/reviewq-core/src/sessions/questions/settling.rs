@@ -3,7 +3,9 @@
 //! settles it `answered` or `closed`. A restart hands over every stored answer still in flight.
 
 use std::os::unix::ffi::OsStrExt;
+use std::panic::AssertUnwindSafe;
 
+use futures_util::FutureExt;
 use futures_util::future::BoxFuture;
 use reviewq_protocol::api::sessions::QuestionState;
 use reviewq_protocol::ids::{AgentSessionId, ProviderId, ReceiptId, RunId, SessionKey};
@@ -158,11 +160,16 @@ async fn settle(core: &Core, key: &AnswerKey) -> Result<(), Error> {
             .agents()
             .get(session.binding.identity().provider())?;
         let access = QuestionAccess::new(actor, session, core.clone());
-        let read = agent
-            .provider
-            .questions()
-            .settle_answer(access.clone(), stored.clone())
-            .await;
+        // A read that panics is read again at the row's pace.
+        let read = AssertUnwindSafe(
+            agent
+                .provider
+                .questions()
+                .settle_answer(access.clone(), stored.clone()),
+        )
+        .catch_unwind()
+        .await
+        .map_err(|_| Error::Unavailable)?;
         let state = match read {
             QuestionState::Answered => QuestionState::Answered,
             _ => QuestionState::Closed,

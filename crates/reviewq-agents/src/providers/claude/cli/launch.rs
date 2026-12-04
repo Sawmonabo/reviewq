@@ -18,9 +18,12 @@ use tokio::io::AsyncReadExt;
 
 use super::Cli;
 use crate::providers::claude::descriptor::DESCRIPTOR;
-use crate::providers::claude::jobs::{LIST_LIMIT, claude_launch_job};
+use crate::providers::claude::jobs::{Job, LIST_LIMIT, WantedJob, claude_launch_jobs};
 use crate::providers::claude::transcript::locate::verified_claude_source;
 use crate::providers::claude::validate_id;
+
+#[cfg(test)]
+mod tests;
 
 const ACK_LIMIT: u64 = 32 * 1024;
 /// When a launcher still running is stopped.
@@ -217,6 +220,55 @@ impl AgentLauncher for Cli {
             }
         })
     }
+
+    /// One read of Claude Code's job list for all of `checks` at an unlinked session's
+    /// registration, per checkout they name: each launch's session as `settle_launch` finds it.
+    fn settle_listed(&self, checks: Vec<LaunchCheck>) -> BoxFuture<'_, Vec<LaunchRead>> {
+        Box::pin(async move {
+            let mut reads: Vec<LaunchRead> = checks
+                .iter()
+                .map(|_| LaunchRead::Absent { empty: false })
+                .collect();
+            let launches: Vec<(usize, JobLocator, i64)> = checks
+                .into_iter()
+                .enumerate()
+                .filter(|(_, check)| matches!(check.ask, LaunchAsk::Listed))
+                .filter_map(|(index, check)| {
+                    let created_at_ms = check.created_at_ms;
+                    let locator = JobLocator::of(check).ok().flatten()?;
+                    Some((index, locator, created_at_ms))
+                })
+                .collect();
+            let mut checkouts: Vec<&AbsolutePath> = Vec::new();
+            for (_, locator, _) in &launches {
+                if !checkouts.contains(&&locator.checkout) {
+                    checkouts.push(&locator.checkout);
+                }
+            }
+            for checkout in checkouts {
+                let here: Vec<_> = launches
+                    .iter()
+                    .filter(|(_, locator, _)| &locator.checkout == checkout)
+                    .collect();
+                let asked = here
+                    .iter()
+                    .map(|(_, locator, created_at_ms)| (locator, *created_at_ms))
+                    .collect();
+                let Ok(found) = self.observe_launch_jobs(checkout, asked, None).await else {
+                    continue;
+                };
+                for ((index, _, _), found) in here.into_iter().zip(found) {
+                    if let Ok(Some((proof, job))) = found {
+                        reads[*index] = LaunchRead::Listed {
+                            proof: Box::new(proof),
+                            job,
+                        };
+                    }
+                }
+            }
+            reads
+        })
+    }
 }
 
 impl Cli {
@@ -240,23 +292,65 @@ impl Cli {
         attempt_started_at_ms: i64,
         limit: Option<usize>,
     ) -> Result<Option<(SessionProof, String)>, Error> {
-        if locator.home != self.home {
-            return Err(Error::Forbidden);
-        }
-        self.verify_checkout(&locator.checkout).await?;
-        let cwd = locator.checkout.as_path();
-        let Some(job) = claude_launch_job(
-            self.command(cwd),
-            cwd,
-            locator.job.as_deref(),
-            locator.agent_id.as_ref().map(|id| id.as_str()),
-            locator.name.as_deref(),
+        self.observe_launch_jobs(
+            &locator.checkout,
+            vec![(locator, attempt_started_at_ms)],
             limit,
         )
         .await?
-        else {
-            return Ok(None);
-        };
+        .pop()
+        .unwrap_or(Ok(None))
+    }
+
+    /// The session Claude Code's job list shows running each of `launches`, a locator with when
+    /// its attempt started, and its job, in order, from one read of the list of `checkout` of at
+    /// most `limit` bytes when one is given. A launch saved in another home folder or checkout
+    /// is refused alone, and matches no job.
+    async fn observe_launch_jobs(
+        &self,
+        checkout: &AbsolutePath,
+        launches: Vec<(&JobLocator, i64)>,
+        limit: Option<usize>,
+    ) -> Result<Vec<Result<Option<(SessionProof, String)>, Error>>, Error> {
+        let ours =
+            |locator: &JobLocator| locator.home == self.home && &locator.checkout == checkout;
+        self.verify_checkout(checkout).await?;
+        let wanted = launches
+            .iter()
+            .map(|(locator, _)| match ours(locator) {
+                true => WantedJob {
+                    job: locator.job.clone(),
+                    session: locator.agent_id.as_ref().map(|id| id.as_str().to_owned()),
+                    name: locator.name.clone(),
+                },
+                false => WantedJob {
+                    job: None,
+                    session: None,
+                    name: None,
+                },
+            })
+            .collect();
+        let cwd = checkout.as_path();
+        let found = claude_launch_jobs(self.command(cwd), cwd, wanted, limit).await?;
+        let mut observed = Vec::with_capacity(found.len());
+        for ((locator, attempt_started_at_ms), job) in launches.into_iter().zip(found) {
+            observed.push(match job {
+                _ if !ours(locator) => Err(Error::Forbidden),
+                Ok(Some(job)) => self.launch_proof(locator, attempt_started_at_ms, job).await,
+                Ok(None) => Ok(None),
+                Err(error) => Err(error),
+            });
+        }
+        Ok(observed)
+    }
+
+    /// The session `job`, which the list shows for the launch `locator` names, and the job.
+    async fn launch_proof(
+        &self,
+        locator: &JobLocator,
+        attempt_started_at_ms: i64,
+        job: Job,
+    ) -> Result<Option<(SessionProof, String)>, Error> {
         let job_started_at_ms = job.started_at.filter(|time| *time > 0);
         if locator.job.is_none()
             && locator.agent_id.is_none()

@@ -18,6 +18,7 @@ use super::Codex;
 use super::connection::{CallError, Outstanding, Sent};
 use super::session::{ThreadRead, ThreadState, TurnState, canonical_cwd};
 use search::Found;
+pub(super) use search::Searched;
 
 use crate::providers::codex::descriptor::DESCRIPTOR;
 
@@ -327,16 +328,20 @@ impl Codex {
         read: SettleRead,
     ) -> DeliveryObservation {
         let mut next = read.next.clone();
-        let arrival = self.arrival(&lead, &delivery, read, &mut next).await;
+        let arrival = self
+            .arrival(&lead, &delivery, read, &mut next, Searched::Since)
+            .await;
         DeliveryObservation::Read(arrival, Box::new(next))
     }
 
+    /// The arrival rule's result for a written step, searching where `searched` says.
     pub(super) async fn arrival(
         &self,
         lead: &LeadTarget,
         delivery: &DeliveryId,
         read: SettleRead,
         next: &mut NextRead,
+        searched: Searched,
     ) -> Arrival {
         let SettleRead {
             turn,
@@ -381,17 +386,24 @@ impl Codex {
         {
             return no_proof(NoProofCause::UnknownConversation, reply);
         }
-        let found = match self
-            .search(
-                &thread.id,
-                delivery,
-                turn.as_ref(),
-                written_at_ms,
-                latest_only,
-                next,
-            )
-            .await
-        {
+        let found = match searched {
+            Searched::Since => {
+                self.search(
+                    &thread.id,
+                    delivery,
+                    turn.as_ref(),
+                    written_at_ms,
+                    latest_only,
+                    next,
+                )
+                .await
+            }
+            Searched::FirstTurn => {
+                self.search_first_turn(&thread.id, delivery, turn.as_ref())
+                    .await
+            }
+        };
+        let found = match found {
             Ok(found) => found,
             Err(_) => return waiting(turn, reply),
         };

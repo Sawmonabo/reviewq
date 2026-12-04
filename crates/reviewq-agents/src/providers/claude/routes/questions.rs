@@ -1,9 +1,10 @@
 //! The questions a session asks: each held open until it is answered in ReviewQ, or how it
 //! ended in the session.
 
+use reviewq_core::actor::Actor;
 use reviewq_core::providers::agents::routes::{RouteRequest, reply};
 use reviewq_core::providers::agents::services::QuestionCallbacks;
-use reviewq_core::sessions::HeldQuestion;
+use reviewq_core::sessions::{HeldQuestion, QuestionAccess};
 use reviewq_core::{Error, Result};
 use reviewq_protocol::api::sessions::QuestionState;
 use reviewq_protocol::ids::ReportHash;
@@ -87,7 +88,14 @@ pub(super) async fn watch(
         .fence(lead.clone(), address.clone(), false)
         .await?;
     let input = serde_json::to_vec(&command.input).map_err(|_| Error::InvalidRequest)?;
-    let receiver = claude.watch_question(session.clone(), address.clone(), &input)?;
+    let access = QuestionAccess::new(
+        Actor::agent_session(session.binding.identity().clone()),
+        session.clone(),
+        routes.core.clone(),
+    );
+    let receiver = claude
+        .watch_question(&access, address.clone(), &input)
+        .await?;
     if let Err(error) = routes.core.fence(lead.clone(), address.clone(), true).await {
         claude.settle_question(&session, &address, QuestionState::Unavailable, None);
         return Err(error);

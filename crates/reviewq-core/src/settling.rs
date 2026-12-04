@@ -121,10 +121,15 @@ pub async fn run(core: Core, mut shutdown: watch::Receiver<bool>) {
         let read = futures_util::stream::iter(due)
             .map(|due| {
                 let core = core.clone();
-                async move { (due.reads, due.row.read(core).await) }
+                // A read that panics loses its row, which its own feature keeps where it can;
+                // the task and every other row go on.
+                futures_util::FutureExt::catch_unwind(std::panic::AssertUnwindSafe(async move {
+                    (due.reads, due.row.read(core).await)
+                }))
             })
             .buffer_unordered(READS_AT_ONCE)
-            .filter_map(|(reads, next)| async move {
+            .filter_map(|read| async move {
+                let (reads, next) = read.ok()?;
                 let now = Instant::now();
                 match next {
                     Next::Settled => None,
