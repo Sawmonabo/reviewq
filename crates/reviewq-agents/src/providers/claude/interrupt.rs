@@ -8,6 +8,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use futures_util::future::BoxFuture;
 use reviewq_core::Error;
@@ -23,9 +24,16 @@ use super::plugin_sessions::ClaudeExpiry;
 #[cfg(test)]
 mod tests;
 
-/// The heartbeats that pass after a reply first named a stop before one with no report shows
-/// a plugin that cannot report: a heartbeat sent before that reply was read carries none.
+/// The heartbeats that follow the one whose reply first named a stop before one with no report
+/// can show a plugin that cannot report.
 const REPORT_WITHIN: u64 = 2;
+/// The time that passes after a reply first named a stop before a heartbeat with no report can
+/// show a plugin that cannot report: the plugin's heartbeat interval. Heartbeats sent before the
+/// reply was read, from the timer, a permission check or an action call, carry none.
+const REPORT_TIME: Duration = Duration::from_secs(5);
+/// How long the stop a session's heartbeats were named is kept with no heartbeat: a session
+/// silent for 30 to 40 s has ended.
+const NAMED_KEPT: Duration = Duration::from_secs(60);
 
 /// A held request's place: the session, its turn and the presence generation that holds it.
 type HeldStop = (SessionKey, TurnId, String);
@@ -40,12 +48,15 @@ pub(crate) struct HeldStops {
 }
 
 /// The stop a session's heartbeats are named: the presence generation and turn, the sequence of
-/// the heartbeat whose reply named it first, and whether any heartbeat since carried a report.
+/// the heartbeat whose reply named it first and when, whether any heartbeat since carried a
+/// report, and when the last heartbeat came.
 struct Named {
     generation: String,
     turn: TurnId,
     first: u64,
+    named_at: Instant,
     reports: bool,
+    seen_at: Instant,
 }
 
 /// One held request, counted while it is open.
@@ -86,7 +97,8 @@ impl HeldStops {
     /// Notes the heartbeat `sequence` of the presence `generation` of `session`, which carried a
     /// report on a stop when `reported`, and whose reply names the stop of `turn`. Answers whether
     /// its plugin cannot report on a stop: no heartbeat since the reply first named it carried a
-    /// report, and this one comes `REPORT_WITHIN` after that heartbeat.
+    /// report, this one comes `REPORT_WITHIN` after that heartbeat, and `REPORT_TIME` passed
+    /// since by `now`.
     pub(crate) fn named(
         &self,
         session: &SessionKey,
@@ -94,32 +106,39 @@ impl HeldStops {
         turn: &TurnId,
         sequence: u64,
         reported: bool,
+        now: Instant,
     ) -> bool {
         let Ok(mut named) = self.named.lock() else {
             return false;
         };
-        let entry = named.entry(session.clone()).or_insert_with(|| Named {
+        named.retain(|_, entry| now.duration_since(entry.seen_at) < NAMED_KEPT);
+        let fresh = || Named {
             generation: generation.to_owned(),
             turn: turn.clone(),
             first: sequence,
+            named_at: now,
             reports: false,
-        });
+            seen_at: now,
+        };
+        let entry = named.entry(session.clone()).or_insert_with(fresh);
         if entry.generation != generation || entry.turn != *turn {
-            *entry = Named {
-                generation: generation.to_owned(),
-                turn: turn.clone(),
-                first: sequence,
-                reports: false,
-            };
+            *entry = fresh();
         }
         entry.reports |= reported;
-        !entry.reports && sequence >= entry.first.saturating_add(REPORT_WITHIN)
+        entry.seen_at = now;
+        !entry.reports
+            && sequence >= entry.first.saturating_add(REPORT_WITHIN)
+            && now.duration_since(entry.named_at) >= REPORT_TIME
     }
 
-    /// Forgets the stop `session`'s heartbeats were named, once a reply names none.
+    /// Forgets the stop `session`'s heartbeats were named, once a reply names none, and every
+    /// one kept for a session that has stopped sending heartbeats.
     pub(crate) fn unnamed(&self, session: &SessionKey) {
         if let Ok(mut named) = self.named.lock() {
-            named.remove(session);
+            let now = Instant::now();
+            named.retain(|key, entry| {
+                key != session && now.duration_since(entry.seen_at) < NAMED_KEPT
+            });
         }
     }
 

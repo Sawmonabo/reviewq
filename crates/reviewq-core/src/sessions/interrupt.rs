@@ -22,7 +22,7 @@ use tokio::sync::watch;
 
 pub use ends::{StopReport, StoppedBy};
 pub(crate) use ends::{
-    end_dead_generation, end_finished_turn, end_other_turns, mark_over, named_stop,
+    end_dead_generation, end_ended_turn, end_other_turns, mark_over, mark_replaced, named_stop,
     record_stop_report,
 };
 pub(crate) use settling::{StopKey, load_open_stops};
@@ -76,37 +76,51 @@ impl InterruptGuard {
 }
 
 /// The sessions with an open stop of an agent launched as a job, which a presence report
-/// reads the stops of, and the wake of a request held for a stop. A session is added before
-/// its stop is written, and leaves once a report finds none open, so a report of a session with
-/// no open stop runs no statement for stops.
+/// reads the stops of, and the wake of a request held for a stop. A session is added once its
+/// stop is written, and leaves once a report finds none open, so a report of a session with no
+/// open stop runs no statement for stops.
 pub(crate) struct OpenStops {
-    sessions: Mutex<HashSet<SessionKey>>,
+    listed: Mutex<Listed>,
     written: watch::Sender<u64>,
+}
+
+/// The listed sessions, and how many adds were made, which a removal compares with the count
+/// its report read.
+#[derive(Default)]
+struct Listed {
+    sessions: HashSet<SessionKey>,
+    adds: u64,
 }
 
 impl OpenStops {
     pub(crate) fn new() -> Self {
         Self {
-            sessions: Mutex::new(HashSet::new()),
+            listed: Mutex::new(Listed::default()),
             written: watch::Sender::new(0),
         }
     }
 
-    pub(crate) fn holds(&self, session: &SessionKey) -> bool {
-        self.sessions
-            .lock()
-            .map_or(true, |sessions| sessions.contains(session))
+    /// The count of adds, when `session` is listed, for its removal.
+    pub(crate) fn holds(&self, session: &SessionKey) -> Option<u64> {
+        self.listed.lock().map_or(Some(0), |listed| {
+            listed.sessions.contains(session).then_some(listed.adds)
+        })
     }
 
     pub(crate) fn add(&self, session: SessionKey) {
-        if let Ok(mut sessions) = self.sessions.lock() {
-            sessions.insert(session);
+        if let Ok(mut listed) = self.listed.lock() {
+            listed.sessions.insert(session);
+            listed.adds = listed.adds.wrapping_add(1);
         }
     }
 
-    pub(crate) fn remove(&self, session: &SessionKey) {
-        if let Ok(mut sessions) = self.sessions.lock() {
-            sessions.remove(session);
+    /// Lets `session` go once a report that read the count `read` found no stop open, unless
+    /// an add was made since: its stop may have been written after the report's statement.
+    pub(crate) fn remove(&self, session: &SessionKey, read: u64) {
+        if let Ok(mut listed) = self.listed.lock()
+            && listed.adds == read
+        {
+            listed.sessions.remove(session);
         }
     }
 
@@ -183,14 +197,15 @@ impl Sessions<'_> {
     ) -> Result<Snapshot<InterruptOutcome>, Error> {
         actor.require_operator()?;
         let stops = &self.core.0.sessions.stops;
-        stops.add(session.clone());
         let claim = self
             .core
             .store()
             .write(move |tx| claim(tx, actor, run, session, expected))
             .await?;
-        // A report that read no stop before the claim committed may have let the session go.
-        stops.add(claim.target.session_key().clone());
+        // Only the reports of an agent launched as a job read its stops.
+        if claim.job.is_some() {
+            stops.add(claim.target.session_key().clone());
+        }
         let mut state = Snapshot {
             value: claim.state,
             cursor: claim.cursor,

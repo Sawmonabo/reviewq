@@ -230,22 +230,19 @@ impl Presence for Core {
         write: AgentWrite<()>,
     ) -> BoxFuture<'_, Result<(), Error>> {
         Box::pin(async move {
-            // A session with no open stop runs no statement for stops.
-            let open = self.0.sessions.stops.holds(lead.session_key());
-            self.store()
+            let marked = self
+                .store()
                 .write(move |tx| {
-                    let finished = open.then(|| (result.generation.clone(), result.turn.clone()));
+                    let now = unix_millis().ok_or(Error::Internal)?;
+                    let (generation, turn) = (result.generation.clone(), result.turn.clone());
                     let normal = result.normal;
                     record_turn(tx, &lead, result, write)?;
-                    // A turn that finished by itself was not stopped.
-                    match finished {
-                        Some((generation, turn)) if normal => {
-                            interrupt::end_finished_turn(tx, &lead, &generation, &turn)
-                        }
-                        _ => Ok(()),
-                    }
+                    // Every recorded end of a pressed turn ends its stop, or marks it over.
+                    interrupt::end_ended_turn(tx, &lead, &generation, &turn, normal, now)
                 })
-                .await
+                .await?;
+            self.settle_stops_after_turn(marked);
+            Ok(())
         })
     }
 
@@ -340,7 +337,8 @@ impl Presence for Core {
             let stops = &self.0.sessions.stops;
             let session = lead.session_key().clone();
             // A session with no open stop runs no statement for stops.
-            let open = report.stop.is_some() || stops.holds(&session);
+            let listed = stops.holds(&session);
+            let open = report.stop.is_some() || listed.is_some();
             let Reported {
                 reply,
                 marked,
@@ -349,8 +347,10 @@ impl Presence for Core {
                 .store()
                 .write(move |tx| heartbeat(tx, lead, reports_presence, report, steps, open))
                 .await?;
-            if !open {
-                stops.remove(&session);
+            match (listed, open) {
+                (Some(read), false) => stops.remove(&session, read),
+                (None, true) => stops.add(session),
+                _ => {}
             }
             self.settle_marked_stops(marked);
             let Snapshot { value, cursor } = reply?;
@@ -481,18 +481,17 @@ fn heartbeat(
         // ReviewQ's own records of the stops of this session: another generation took
         // it over, so the stops of the one it replaced are over; the report on a stop it was
         // named; and the turn it runs, which ends its stops of other turns.
-        if let Some(replaced) = generation
+        let took_over = generation
             .as_ref()
-            .filter(|stored| **stored != report.generation)
-        {
-            marked.extend(interrupt::mark_over(
-                tx,
-                lead.run_id(),
-                lead.session_key(),
-                replaced,
-                now,
-            )?);
-        }
+            .is_some_and(|stored| *stored != report.generation);
+        marked.extend(interrupt::mark_replaced(
+            tx,
+            lead.run_id(),
+            lead.session_key(),
+            &report.generation,
+            took_over,
+            now,
+        )?);
         if let Some(stop) = &report.stop {
             refused = interrupt::record_stop_report(tx, &lead, &report.generation, stop)?;
         }

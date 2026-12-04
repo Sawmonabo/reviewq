@@ -335,17 +335,18 @@ async function heartbeat($, state, allowDelivery = true) {
     effort: settings?.effort ?? null,
     ...(report ? { interrupt: report } : {}),
   });
+  const named = result.data?.protocolVersion === 1 ? result.data.interrupt?.turnId : undefined;
+  // Any reply that does not name the stop again ends the report: one that names it no more, and
+  // a refusal, as from a service from before reports, which refuses the field.
+  if (report && named !== report.turnId && state.stopNamed === report.turnId) state.stopNamed = undefined;
   if (state === session && await $.session.id() === state.id) {
     if (result.data?.protocolVersion === 1) {
       state.lastSeen = Date.now();
       state.label = result.data.label;
-      const named = result.data.interrupt?.turnId;
       if (named) {
         void onStop($, state, named).catch(() => {});
-      } else {
-        // A reply to the report that no longer names the stop ended it.
-        if (report && state.stopNamed === report.turnId) state.stopNamed = undefined;
-        if (turn.activeTurn) holdForStop($, state, turn.activeTurn);
+      } else if (turn.activeTurn) {
+        holdForStop($, state, turn.activeTurn);
       }
       if (allowDelivery) {
         await deliver($, state, result.data.offer);

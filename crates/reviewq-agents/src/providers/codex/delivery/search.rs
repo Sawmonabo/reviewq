@@ -11,7 +11,7 @@ use reviewq_core::sessions::{ArrivedInput, NextRead};
 use reviewq_protocol::ids::{DeliveryId, TurnId};
 
 use crate::providers::codex::Codex;
-use crate::providers::codex::live_transcript::reads::ItemWindow;
+use crate::providers::codex::live_transcript::reads::{ItemPage, ItemWindow};
 use crate::providers::codex::session::{Item, Turn, TurnState};
 
 /// How many pages one read takes at most: turns of one each, or items of one turn.
@@ -139,27 +139,8 @@ impl Codex {
             return Ok(None);
         };
         let turn: TurnId = first.id.parse().map_err(|_| Error::Unavailable)?;
-        let window = |limit, defer| ItemWindow {
-            forward: true,
-            cursor: None,
-            anchor: None,
-            limit,
-            defer,
-            decisive: true,
-        };
         let turn = &turn;
-        let page = |limit| async move {
-            match self
-                .read_item_window(thread, turn, window(limit, true))
-                .await
-            {
-                Err(Error::NotFound) => {
-                    self.read_item_window(thread, turn, window(limit, false))
-                        .await
-                }
-                read => read,
-            }
-        };
+        let page = |limit| self.turn_page(thread, turn, true, None, limit);
         let page = match page(FIRST_ITEMS).await {
             Err(Error::PayloadTooLarge) => match page(1).await {
                 Err(Error::PayloadTooLarge) => return Ok(Some((first, None))),
@@ -172,6 +153,33 @@ impl Codex {
             .iter()
             .find_map(|entry| holds(&entry.item, delivery, turn));
         Ok(Some((first, input)))
+    }
+
+    /// One page of at most `limit` of `turn`'s items from `cursor`, oldest first when `forward`
+    /// and from the turn's end backward otherwise, with the
+    /// output of tool calls left out. A refusal of that page is decided by the same page with
+    /// the output, so a Codex that refuses to leave it out still reads, and only a refusal of the
+    /// plain page, `NotFound`, says Codex does not hold the turn, or not the place.
+    pub(in crate::providers::codex) async fn turn_page(
+        &self,
+        thread: &str,
+        turn: &TurnId,
+        forward: bool,
+        cursor: Option<&str>,
+        limit: u16,
+    ) -> Result<ItemPage, Error> {
+        let window = |defer| ItemWindow {
+            forward,
+            cursor,
+            anchor: None,
+            limit,
+            defer,
+            decisive: true,
+        };
+        match self.read_item_window(thread, turn, window(true)).await {
+            Err(Error::NotFound) => self.read_item_window(thread, turn, window(false)).await,
+            read => read,
+        }
     }
 
     /// The known turn's items, oldest first, from the kept place. The turn's state is read
@@ -370,9 +378,7 @@ impl Codex {
     /// not such an item: its text and quote are at most 48,000 bytes each, at most seven bytes a
     /// byte once escaped twice, about 0.7 MB, a third of `FRAME_LIMIT`. `runs` says whether the
     /// turn runs, when the caller knows; else the newest turn's header tells, read when needed.
-    /// Each page leaves the output of tool calls out. A refusal of that page is decided by the
-    /// same page with the output, so a Codex that refuses to leave it out still reads, and only
-    /// a refusal of the plain page says Codex does not hold the turn: at its first item or its
+    /// Each page is a `turn_page`. When Codex refuses the page at the turn's first item or its
     /// end, the turn is gone once it has ended, and read again while it runs. A place Codex
     /// refuses reads the turn again from where that direction starts at the next read.
     async fn turn_items(
@@ -406,18 +412,9 @@ impl Codex {
                 return Ok(Items::Partial);
             }
             *left -= 1;
-            let window = |defer| ItemWindow {
-                forward: !from_end,
-                cursor: place.items.as_deref(),
-                anchor: None,
-                limit,
-                defer,
-                decisive: true,
-            };
-            let read = match self.read_item_window(thread, turn, window(true)).await {
-                Err(Error::NotFound) => self.read_item_window(thread, turn, window(false)).await,
-                read => read,
-            };
+            let read = self
+                .turn_page(thread, turn, !from_end, place.items.as_deref(), limit)
+                .await;
             let found = match read {
                 Ok(found) => found,
                 Err(Error::NotFound) if place.items.is_none() => {

@@ -1,5 +1,6 @@
 //! A message sent into a turn Codex no longer holds, as after a rollback, ends rejected without
-//! proof at its next read, and the session's next message, which waited behind it, is sent. A
+//! proof at its next read, and the session's next message, which waited behind it, is sent; a
+//! stop of that turn ends rejected at its first check, in a conversation of any length. A
 //! lost `turn/start` reply reads only the turns since the write, and reads again a turn Codex
 //! refused while it ran. A page too large for the connection is asked again smaller, and a
 //! single item too large is read past from the turn's end.
@@ -20,8 +21,10 @@ use reviewq_core::providers::git_hosting::services::GitHostingServices;
 use reviewq_core::providers::http::HttpClient;
 use reviewq_core::providers::issue_trackers::registry::IssueTrackerRegistry;
 use reviewq_core::providers::issue_trackers::services::IssueTrackerServices;
-use reviewq_core::sessions::{DeliveryState, MessageBody, deliver_one};
+use reviewq_core::sessions::interrupt::{InterruptClaim, InterruptState};
+use reviewq_core::sessions::{DeliveryState, MessageBody, deliver_one, lead_for_run};
 use reviewq_core::{Core, Error, Options};
+use reviewq_protocol::ids::numbers::EventCursor;
 use reviewq_protocol::ids::{DeliveryId, ProviderId};
 use reviewq_utils::fs::AbsolutePath;
 use serde_json::{Value, json};
@@ -167,13 +170,41 @@ async fn a_message_in_a_turn_codex_no_longer_holds_ends_and_the_next_is_sent() {
         .find(|candidate| candidate.cursor.delivery_id == second)
         .unwrap();
     assert_eq!(candidate.state, DeliveryState::Queued);
-    let written = deliver_one(core.clone(), agent, candidate).await.unwrap();
+    let written = deliver_one(core.clone(), agent.clone(), candidate)
+        .await
+        .unwrap();
     written.unwrap().settle().await.unwrap();
     assert_eq!(
         *script.seen.started.lock().unwrap(),
         [json!(second.as_str())]
     );
     assert_eq!(state(&core, &second).await, "dispatching");
+
+    // A stop of the turn the rollback removed, in a conversation whose turns never end, ends
+    // `rejected` at its first check after two reads of the turns: the newest, and one page.
+    let read = core.store().read(|db| {
+        let run = "run".parse().unwrap();
+        let lead = lead_for_run(db, &run)?.unwrap();
+        let actor = Actor::local_operator();
+        let key = lead.session_key().clone();
+        let session = reviewq_core::transcripts::session::load(db, &actor, run, key)?;
+        Ok::<_, Error>((lead, session))
+    });
+    let (lead, session) = read.await.unwrap();
+    let claim = InterruptClaim {
+        target: lead,
+        job: None,
+        turn: "turn-rolled-back".parse().unwrap(),
+        state: InterruptState::Reserved,
+        acquired: false,
+        cursor: EventCursor::ZERO,
+        generation: None,
+    };
+    let codex = core.providers().unwrap().agents().get(&agent).unwrap();
+    let before = script.turn_reads.load(Ordering::Relaxed);
+    let check = codex.provider.interrupts().settle_interrupt(claim, session);
+    assert_eq!(check.await.unwrap(), Some(InterruptState::Rejected));
+    assert_eq!(script.turn_reads.load(Ordering::Relaxed) - before, 2);
 }
 
 /// A `turn/start` whose reply was lost, in a conversation with no end of older turns: the

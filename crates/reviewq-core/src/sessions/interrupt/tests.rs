@@ -75,3 +75,20 @@ async fn fifty_stops_an_agent_cannot_answer_stay_one_row_each() {
         .unwrap();
     assert_eq!(open, 50);
 }
+
+/// A session listed for its open stop stays listed when a report that read the list before the
+/// session was added again lets it go after: the add may be of a stop written after the report's
+/// statement. With no add between, the report lets it go.
+#[test]
+fn a_session_added_while_a_report_runs_stays_listed() {
+    let stops = super::OpenStops::new();
+    let session: reviewq_protocol::ids::SessionKey = "agent:lead".parse().unwrap();
+    stops.add(session.clone());
+    let read = stops.holds(&session).unwrap();
+    stops.add(session.clone());
+    stops.remove(&session, read);
+    assert!(stops.holds(&session).is_some());
+    let read = stops.holds(&session).unwrap();
+    stops.remove(&session, read);
+    assert!(stops.holds(&session).is_none());
+}

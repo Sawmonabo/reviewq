@@ -1,9 +1,9 @@
 //! A restarted Claude plugin session: unknown after a restart, a permission prompt stored
-//! unbound and when a report binds it, a delivery authorized under its offer's fence, when the
-//! process hosting the session is proven dead, and when a link needs the session's proof. A
-//! hand-over its plugin did not report, past its claim time: the next offer reads the
-//! transcript, and once the process is gone the pass over such leases ends it, whether or not
-//! the transcript can be read.
+//! unbound and when a report binds it, a pressed turn's stop when the turn ends abnormally, a
+//! delivery authorized under its offer's fence, when the process hosting the session is proven
+//! dead, and when a link needs the session's proof. A hand-over its plugin did not report, past
+//! its claim time: the next offer reads the transcript, and once the process is gone the pass
+//! over such leases ends it, whether or not the transcript can be read.
 
 use std::fs::{self, Permissions};
 use std::os::unix::fs::PermissionsExt;
@@ -64,14 +64,24 @@ async fn a_restarted_plugin_session_is_unknown_until_its_host_is_proven_dead() {
     sql(&store, "UPDATE sessions SET state='idle'").await;
     assert_eq!(live().await, (false, false));
     // It ends with its turn, so the next report of a new turn raises no alert.
-    finish(&store, &lead, "turn-1").await;
+    finish(&store, &lead, "turn-1", true).await;
     assert!(!permission_pending(&store).await);
     let (zero, one) = ("0".repeat(32), "1".repeat(32));
     let working = report(&zero, 2, SessionState::Working, "turn-2");
     heartbeat(&store, &lead, working).await.unwrap();
     assert_eq!(shown(&store).await, ("working".into(), None));
+    // A pressed turn that ends in another way, as on Esc, marks its stop over for one read of
+    // the job list, while the presence still names that turn.
+    let pressed = "INSERT INTO interrupts(run_id,lead_session_key,agent_turn_id,agent_job_id,state,
+        presence_generation) VALUES('run','claude:lead','turn-2','job2','reserved',printf('%032d',0))";
+    sql(&store, pressed).await;
     // One that lands after its turn ended is dropped by a report naming that ended turn.
-    finish(&store, &lead, "turn-2").await;
+    finish(&store, &lead, "turn-2", false).await;
+    let marked = store.store().read(|db| {
+        let sql = "SELECT check_at_ms IS NOT NULL FROM interrupts WHERE agent_turn_id='turn-2'";
+        Ok::<_, Error>(db.query_row(sql, [], |row| row.get::<_, bool>(0))?)
+    });
+    assert!(marked.await.unwrap());
     sql(&store, "UPDATE session_presence SET seen_at_ms=1000").await;
     prompt(&store, &lead).await;
     let idle = report(&zero, 3, SessionState::Idle, "turn-2");
@@ -316,12 +326,12 @@ async fn prompt(store: &Core, lead: &LeadTarget) {
     store.permission(lead.clone(), write).await.unwrap();
 }
 
-async fn finish(store: &Core, lead: &LeadTarget, turn: &str) {
+async fn finish(store: &Core, lead: &LeadTarget, turn: &str, normal: bool) {
     let (turn, generation) = (turn.parse().unwrap(), "0".repeat(32));
     let result = TurnResult {
         turn,
         generation,
-        normal: true,
+        normal,
     };
     let write = turn_ended(lead.session_key());
     store

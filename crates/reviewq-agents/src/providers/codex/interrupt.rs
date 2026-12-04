@@ -1,8 +1,9 @@
 //! Codex's stop of a turn. The press sends `turn/interrupt` while the named turn is the thread's
 //! active one and reads the named turn's own end; nothing is decided from the reply to the send.
-//! A stop left open is checked by the settling task: the named turn's end, a newer turn, the
-//! daemon that took the stop proved gone with no process holding the thread, or the session read
-//! idle end it, and a turn still active is sent its stop again.
+//! A stop left open is checked by the settling task: the named turn's end, a newer turn, Codex
+//! no longer holding the named turn, the daemon that took the stop proved gone with no process
+//! holding the thread, or the session read idle end it, and a turn still active is sent its stop
+//! again.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -23,20 +24,42 @@ use super::session::{Thread, ThreadState, Turn, TurnState};
 
 /// When the press reads the named turn after its send, in milliseconds.
 const READS_AFTER_SEND: [u64; 3] = [0, 100, 250];
+/// How many daemons that took a stop are kept at most; a new one replaces the one kept first.
+/// Each is dropped when its stop ends through this agent, so only a stop ended elsewhere, as
+/// when its session no longer leads its run, leaves one to be replaced.
+const MAX_STOP_SERVERS: usize = 64;
 
 /// The daemon process that took each open stop's last `turn/interrupt`, by thread and turn,
-/// while it is visible from here.
+/// while it is visible from here, with the order it was first kept in.
 #[derive(Default)]
-pub(super) struct StopServers(Mutex<HashMap<(String, TurnId), ProcessIdentity>>);
+pub(super) struct StopServers(Mutex<HashMap<(String, TurnId), (u64, ProcessIdentity)>>);
 
 impl StopServers {
     fn keep(&self, thread: &str, turn: &TurnId, process: Option<ProcessIdentity>) {
-        if let Ok(mut servers) = self.0.lock() {
-            match process {
-                Some(process) => servers.insert((thread.to_owned(), turn.clone()), process),
-                None => servers.remove(&(thread.to_owned(), turn.clone())),
-            };
+        let Ok(mut servers) = self.0.lock() else {
+            return;
+        };
+        let key = (thread.to_owned(), turn.clone());
+        let Some(process) = process else {
+            servers.remove(&key);
+            return;
+        };
+        let order = servers
+            .values()
+            .map(|(order, _)| *order + 1)
+            .max()
+            .unwrap_or(0);
+        let order = servers.get(&key).map_or(order, |(kept, _)| *kept);
+        if servers.len() >= MAX_STOP_SERVERS
+            && !servers.contains_key(&key)
+            && let Some(first) = servers
+                .iter()
+                .min_by_key(|(_, (order, _))| *order)
+                .map(|(key, _)| key.clone())
+        {
+            servers.remove(&first);
         }
+        servers.insert(key, (order, process));
     }
 
     /// Whether the daemon that took the stop is proved gone.
@@ -44,7 +67,7 @@ impl StopServers {
         self.0.lock().is_ok_and(|servers| {
             servers
                 .get(&(thread.to_owned(), turn.clone()))
-                .is_some_and(ProcessIdentity::gone)
+                .is_some_and(|(_, process)| process.gone())
         })
     }
 
@@ -55,23 +78,35 @@ impl StopServers {
     }
 }
 
-/// The named turn as one check read it, and whether a newer turn was read.
-struct NamedTurn {
-    turn: Option<Turn>,
-    newer: bool,
+/// The named turn as one check read it.
+enum NamedTurn {
+    /// The thread holds no turn.
+    Empty,
+    /// The latest turn is the named one.
+    Latest(Turn),
+    /// A newer turn was read; the named turn, when the page of turns read found it.
+    Older(Option<Turn>),
+    /// A newer turn was read, and Codex refuses the named turn: it does not hold it, as after
+    /// an earlier prompt was edited.
+    Gone,
 }
 
 impl NamedTurn {
     /// The stop's end from the named turn's own record: interrupted with an end time, or
-    /// completed or failed; or, once a newer turn was read, the named turn's status.
+    /// completed or failed; or, once a newer turn was read, the named turn's status, and
+    /// `rejected` when Codex does not hold it.
     fn end(&self) -> Option<InterruptState> {
-        let turn = self.turn.as_ref()?;
-        match (&turn.status, turn.completed_at) {
-            (TurnState::Interrupted, Some(_)) => Some(InterruptState::Interrupted),
-            (TurnState::Completed | TurnState::Failed, _) => Some(InterruptState::Rejected),
-            (TurnState::Interrupted, None) if self.newer => Some(InterruptState::Interrupted),
-            _ if self.newer => Some(InterruptState::Rejected),
-            _ => None,
+        match self {
+            Self::Latest(turn) => match (&turn.status, turn.completed_at) {
+                (TurnState::Interrupted, Some(_)) => Some(InterruptState::Interrupted),
+                (TurnState::Completed | TurnState::Failed, _) => Some(InterruptState::Rejected),
+                _ => None,
+            },
+            Self::Older(Some(turn)) if turn.status == TurnState::Interrupted => {
+                Some(InterruptState::Interrupted)
+            }
+            Self::Older(Some(_)) | Self::Gone => Some(InterruptState::Rejected),
+            Self::Empty | Self::Older(None) => None,
         }
     }
 }
@@ -130,50 +165,61 @@ impl Codex {
         Ok(None)
     }
 
-    /// One check of an open stop for the settling task: its end, or `None` to check again.
+    /// One check of an open stop for the settling task: its end, or `None` to check again. An
+    /// end forgets the daemon that took the stop.
     pub(super) async fn settle_stop(
         &self,
         lead: LeadTarget,
         id: TurnId,
         session: TranscriptSession,
     ) -> Result<Option<InterruptState>, Error> {
-        let thread = match self.retained_thread(&lead).await {
+        let ended = self.check_stop(&lead, &id, session).await;
+        if ended.is_some() {
+            let thread = lead.binding().identity().agent_session_id().as_str();
+            self.stops.forget(thread, &id);
+        }
+        Ok(ended)
+    }
+
+    /// The check of `settle_stop`. A named turn that is missing, or that cannot be read, ends at
+    /// ReviewQ's own record of the session's activity.
+    async fn check_stop(
+        &self,
+        lead: &LeadTarget,
+        id: &TurnId,
+        session: TranscriptSession,
+    ) -> Option<InterruptState> {
+        let thread = match self.retained_thread(lead).await {
             Ok(thread) => thread,
             Err(Error::Conflict | Error::Forbidden | Error::NotFound) => {
-                return Ok(Some(InterruptState::Rejected));
+                return Some(InterruptState::Rejected);
             }
-            Err(_) => return Ok(self.idle_end(session, None).await),
+            Err(_) => return self.idle_end(session, None).await,
         };
-        let named = self.named_turn(&thread, &id).await?;
-        let ended = match &named.turn {
-            _ if named.end().is_some() => named.end(),
-            None => None,
-            Some(turn) if turn.status == TurnState::InProgress => {
-                if self
-                    .active_managed_turn(&lead)
-                    .await
-                    .ok()
-                    .flatten()
-                    .as_ref()
-                    == Some(&id)
-                {
-                    self.send_stop(&lead, &id).await;
+        let named = match self.named_turn(&thread, id).await {
+            Ok(named) => named,
+            Err(_) => return self.idle_end(session, None).await,
+        };
+        if let Some(ended) = named.end() {
+            return Some(ended);
+        }
+        let NamedTurn::Latest(turn) = named else {
+            return self.idle_end(session, None).await;
+        };
+        match turn.status {
+            TurnState::InProgress => {
+                if self.active_managed_turn(lead).await.ok().flatten().as_ref() == Some(id) {
+                    self.send_stop(lead, id).await;
                 }
-                return Ok(None);
+                None
             }
-            Some(turn)
-                if turn.status == TurnState::Interrupted
-                    && self.stops.gone(&thread.id, &id)
-                    && self.thread_free(&thread.id).await =>
+            TurnState::Interrupted
+                if self.stops.gone(&thread.id, id) && self.thread_free(&thread.id).await =>
             {
                 Some(InterruptState::Interrupted)
             }
-            Some(turn) => self.idle_end(session, Some(turn)).await,
-        };
-        if ended.is_some() {
-            self.stops.forget(&thread.id, &id);
+            _ => self.idle_end(session, Some(&turn)).await,
         }
-        Ok(ended)
     }
 
     /// Sends `turn/interrupt` for `id` and keeps the daemon that took it. Its reply decides
@@ -189,23 +235,24 @@ impl Codex {
         }
     }
 
-    /// The named turn's own record: the latest turn when it is the named one, otherwise the
-    /// named turn read newest first, a page at each check.
+    /// The named turn's own record: the latest turn when it is the named one; otherwise the
+    /// named turn read newest first, a page at each check, and when that page does not hold
+    /// it, whether Codex holds it, asked by its ID. So a check takes at most four reads: the
+    /// latest turn, one page of turns, and the turn's first item, asked once more with the
+    /// output of tool calls when Codex refuses to leave it out.
     async fn named_turn(&self, thread: &Thread, id: &TurnId) -> Result<NamedTurn, Error> {
         let latest = self.turns(&thread.id, None, false, 1, false).await?;
         match latest.data.into_iter().next() {
-            Some(turn) if turn.id == id.as_str() => Ok(NamedTurn {
-                turn: Some(turn),
-                newer: false,
-            }),
-            Some(_) => Ok(NamedTurn {
-                turn: self.original_turn(thread, id).await?,
-                newer: true,
-            }),
-            None => Ok(NamedTurn {
-                turn: None,
-                newer: false,
-            }),
+            None => Ok(NamedTurn::Empty),
+            Some(turn) if turn.id == id.as_str() => Ok(NamedTurn::Latest(turn)),
+            Some(_) => match self.original_turn(thread, id).await? {
+                Some(turn) => Ok(NamedTurn::Older(Some(turn))),
+                None => match self.turn_page(&thread.id, id, true, None, 1).await {
+                    Ok(_) => Ok(NamedTurn::Older(None)),
+                    Err(Error::NotFound) => Ok(NamedTurn::Gone),
+                    Err(error) => Err(error),
+                },
+            },
         }
     }
 

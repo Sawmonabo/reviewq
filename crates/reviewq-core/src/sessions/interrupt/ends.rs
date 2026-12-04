@@ -164,16 +164,42 @@ pub(crate) fn mark_over(
             |row| row.get::<_, String>(0),
         )?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    turns
-        .into_iter()
-        .map(|turn| {
-            Ok(StopKey {
-                run: run.clone(),
-                session: session.clone(),
-                turn: parse(&turn)?,
-            })
-        })
-        .collect()
+    stop_keys(run, session, turns)
+}
+
+/// Marks over, as `mark_over` does, every open stop of `session` in `run` held by a presence
+/// other than `current`, which a report of `current` just recorded: another took over from it.
+/// With `took_over`, this report took the session over, and those written before ReviewQ kept a
+/// generation are marked too. A report that ran no statement for stops when it took over
+/// leaves its stops to the next report, which finds them here.
+pub(crate) fn mark_replaced(
+    db: &Connection,
+    run: &RunId,
+    session: &SessionKey,
+    current: &str,
+    took_over: bool,
+    now: i64,
+) -> Result<Vec<StopKey>, Error> {
+    let mut statement = db.prepare_cached(
+        "UPDATE interrupts SET check_at_ms=?4 WHERE run_id=?1 AND lead_session_key=?2
+           AND state=?5 AND agent_job_id IS NOT NULL AND check_at_ms IS NULL
+           AND (presence_generation<>?3 OR presence_generation IS NULL AND ?6)
+         RETURNING agent_turn_id",
+    )?;
+    let turns = statement
+        .query_map(
+            params![
+                run.as_str(),
+                session.as_str(),
+                current,
+                now,
+                InterruptState::Reserved.as_str(),
+                took_over
+            ],
+            |row| row.get::<_, String>(0),
+        )?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    stop_keys(run, session, turns)
 }
 
 /// Ends every open stop of `session` in `run` held by the presence `generation`, whose process
@@ -207,34 +233,61 @@ pub(crate) fn end_dead_generation(
     Ok((changed != 0, marked))
 }
 
-/// Ends `rejected` the open stop of `turn` of `lead`'s session held by the presence
-/// `generation`, or written before ReviewQ kept one, whose turn that presence reported finished
-/// by itself.
-pub(crate) fn end_finished_turn(
+/// Ends the open stop of `turn` of `lead`'s session held by the presence `generation`, or
+/// written before ReviewQ kept one, whose end that presence recorded. A turn that finished by
+/// itself was not stopped: `rejected` now. A turn that ended in another way is marked over for
+/// one read of the job list. Answers the stop it marked, which the writer hands to the settling
+/// task once its write commits.
+pub(crate) fn end_ended_turn(
     tx: &mut WriteTransaction<'_>,
     lead: &LeadTarget,
     generation: &str,
     turn: &TurnId,
-) -> Result<(), Error> {
-    let changed = tx
-        .prepare_cached(
-            "UPDATE interrupts SET state=?5, check_at_ms=NULL WHERE run_id=?1
-               AND lead_session_key=?2 AND agent_turn_id=?3 AND state=?6
-               AND agent_job_id IS NOT NULL
-               AND (presence_generation=?4 OR presence_generation IS NULL)",
-        )?
-        .execute(params![
-            lead.run_id().as_str(),
-            lead.session_key().as_str(),
-            turn.as_str(),
-            generation,
-            InterruptState::Rejected.as_str(),
-            InterruptState::Reserved.as_str()
-        ])?;
-    if changed != 0 {
-        emit(tx, lead)?;
+    normal: bool,
+    now: i64,
+) -> Result<Vec<StopKey>, Error> {
+    let filter = "WHERE run_id=?1 AND lead_session_key=?2 AND agent_turn_id=?3 AND state=?4
+        AND agent_job_id IS NOT NULL AND (presence_generation=?5 OR presence_generation IS NULL)";
+    let (run, session) = (lead.run_id(), lead.session_key());
+    if normal {
+        let changed = tx
+            .prepare_cached(&format!(
+                "UPDATE interrupts SET state=?6, check_at_ms=NULL {filter}"
+            ))?
+            .execute(params![
+                run.as_str(),
+                session.as_str(),
+                turn.as_str(),
+                InterruptState::Reserved.as_str(),
+                generation,
+                InterruptState::Rejected.as_str()
+            ])?;
+        if changed != 0 {
+            emit(tx, lead)?;
+        }
+        return Ok(Vec::new());
     }
-    Ok(())
+    let marked = tx
+        .prepare_cached(&format!(
+            "UPDATE interrupts SET check_at_ms=?6 {filter} AND check_at_ms IS NULL"
+        ))?
+        .execute(params![
+            run.as_str(),
+            session.as_str(),
+            turn.as_str(),
+            InterruptState::Reserved.as_str(),
+            generation,
+            now
+        ])?;
+    Ok(if marked == 0 {
+        Vec::new()
+    } else {
+        vec![StopKey {
+            run: run.clone(),
+            session: session.clone(),
+            turn: turn.clone(),
+        }]
+    })
 }
 
 /// The open stop of `lead`'s session that the presence `generation` is named, held by it or
@@ -294,4 +347,18 @@ pub(crate) fn announce_run(tx: &mut WriteTransaction<'_>, run: &RunId) -> Result
             Ok(())
         }
     }
+}
+
+/// The keys of the stops of `session` in `run` whose turns are `turns`.
+fn stop_keys(run: &RunId, session: &SessionKey, turns: Vec<String>) -> Result<Vec<StopKey>, Error> {
+    turns
+        .into_iter()
+        .map(|turn| {
+            Ok(StopKey {
+                run: run.clone(),
+                session: session.clone(),
+                turn: parse(&turn)?,
+            })
+        })
+        .collect()
 }

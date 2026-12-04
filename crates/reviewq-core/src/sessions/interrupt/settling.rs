@@ -23,6 +23,9 @@ use crate::{Core, Error};
 
 /// The wait before the settling task first checks a stop the press left open.
 const FIRST_CHECK: Duration = Duration::from_secs(1);
+/// The wait before the job-list read of a stop whose turn ended in another way: a plugin that
+/// stopped the turn itself reports so in a heartbeat sent at once, and then every 5 s.
+const REPORT_WAIT: Duration = Duration::from_secs(5);
 
 /// The stop of one turn of a run's lead.
 #[derive(Clone)]
@@ -60,6 +63,14 @@ impl Core {
     /// Hands the stop `key`, open after its press, to the settling task.
     pub(crate) fn settle_stop_later(&self, key: StopKey) {
         self.settle_later(Box::new(StopRow(key)), Instant::now() + FIRST_CHECK);
+    }
+
+    /// Hands the stops whose turn's recorded end marked them over to the settling task, once
+    /// the write that marked them committed, for a read after the plugin's report could land.
+    pub(crate) fn settle_stops_after_turn(&self, marked: Vec<StopKey>) {
+        for key in marked {
+            self.settle_later(Box::new(StopRow(key)), Instant::now() + REPORT_WAIT);
+        }
     }
 
     /// Hands the stops one of ReviewQ's own records marked over to the settling task, once the

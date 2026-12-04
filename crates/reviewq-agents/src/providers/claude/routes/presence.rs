@@ -1,6 +1,8 @@
 //! The plugin's heartbeat: its session's presence, the held message offered on it, and the
 //! stop it is named, which it reports on in its next heartbeats until a reply names it no more.
 
+use std::time::Instant;
+
 use reviewq_core::providers::agents::routes::{RouteRequest, reply};
 use reviewq_core::providers::agents::services::{Polling, Presence};
 use reviewq_core::sessions::interrupt::{StopReport, StoppedBy};
@@ -175,6 +177,7 @@ pub(super) async fn heartbeat(
                     &guard.claim().turn,
                     command.sequence,
                     reported,
+                    Instant::now(),
                 );
                 // A plugin that refused the stop, or cannot report on it, has the whole
                 // session's stop sent again.
