@@ -378,6 +378,7 @@ export async function scannedDocument(
         text: text.slice(from, end),
         context: window.context,
         open: window.open,
+        openStarts: window.openStarts,
         forced: window.forced,
         footnotes: window.footnotes,
         definitions: window.definitions,
@@ -386,7 +387,12 @@ export async function scannedDocument(
           : undefined,
       };
     });
-    const drawn = drawRun(windows, held, base, literal);
+    const facts = new Map(
+      rows
+        .slice(group.first, group.last + 1)
+        .flatMap(({ window }) => window.facts.map((fact) => [fact.start, fact] as const)),
+    );
+    const drawn = drawRun(windows, held, base, literal, false, facts);
     if (!drawn.tree || !drawn.composed)
       throw new Error("The report group exceeded its formatting limits.");
     const composed = drawn.composed;

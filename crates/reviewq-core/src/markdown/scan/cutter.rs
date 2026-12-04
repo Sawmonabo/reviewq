@@ -5,10 +5,12 @@
 use reviewq_protocol::api::markdown::MarkdownContainer;
 use reviewq_utils::text::boundary_at_or_before;
 
-use super::context::replay;
+use std::ops::Range;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use super::events::{Parsed, SiteKind, parse};
+use super::context::{chain, replay};
+
+use super::events::{Parsed, Site, SiteKind, parse};
 use super::projection::{self, Displayed, Reading, Run, Token};
 use super::rule::{self, line_start};
 use super::state::{Checkpoint, Held};
@@ -32,6 +34,8 @@ pub(crate) struct Cut {
     pub(crate) end: Units,
     pub(crate) context: String,
     pub(crate) open: Vec<MarkdownContainer>,
+    /// The byte where each block of `open` starts.
+    pub(crate) starts: Vec<u64>,
     pub(crate) forced: bool,
     /// Whether a scan can start again here and cut as the first pass did: true at the start
     /// of each parse.
@@ -51,8 +55,9 @@ impl Cut {
     pub(crate) fn checkpoint(&self) -> Checkpoint {
         Checkpoint {
             start: self.start,
-            context: Some(self.context.clone()),
+            context: self.context.as_str().into(),
             open: self.open.clone(),
+            starts: self.starts.clone(),
             forced: self.forced,
             definitions: self.definitions_before,
             footnotes: self.footnotes_before,
@@ -66,6 +71,7 @@ pub(crate) struct Scanner {
     unsettled: String,
     context: String,
     open: Vec<MarkdownContainer>,
+    starts: Vec<u64>,
     forced: bool,
     definitions: usize,
     footnotes: usize,
@@ -80,6 +86,7 @@ impl Scanner {
             unsettled: String::new(),
             context: String::new(),
             open: Vec::new(),
+            starts: Vec::new(),
             forced: false,
             definitions: 0,
             footnotes: 0,
@@ -93,18 +100,19 @@ impl Scanner {
         self
     }
 
-    /// A scan that starts again at `checkpoint`, or `None` when it cannot.
-    pub(crate) fn resume(checkpoint: &Checkpoint) -> Option<Self> {
-        Some(Self {
+    /// A scan that starts again at `checkpoint`.
+    pub(crate) fn resume(checkpoint: &Checkpoint) -> Self {
+        Self {
             front: checkpoint.start,
             unsettled: String::new(),
-            context: checkpoint.context.clone()?,
+            context: checkpoint.context.to_string(),
             open: checkpoint.open.clone(),
+            starts: checkpoint.starts.clone(),
             forced: checkpoint.forced,
             definitions: checkpoint.definitions,
             footnotes: checkpoint.footnotes,
             tokens: None,
-        })
+        }
     }
 
     /// The byte where the last window ends.
@@ -159,8 +167,22 @@ impl Scanner {
             (limit, paragraph_limit),
             held,
             self.definitions,
-            tokens.as_mut(),
+            (tokens.as_mut(), None),
         );
+        // The byte where opened block `index` starts: past the context lines from the window's
+        // own bytes, inside them from the blocks open at the window's start, by depth.
+        let front = self.front.byte;
+        let starts = std::mem::take(&mut self.starts);
+        let start_of = |index: u32| {
+            let opened = &parsed.opened[index as usize];
+            if opened.marker.start >= window {
+                return front + (opened.marker.start - window) as u64;
+            }
+            let depth = chain(&parsed.opened, Some(index)).len() - 1;
+            starts.get(depth).copied().unwrap_or(front)
+        };
+        learn(&parsed, (window, &starts), &start_of, held);
+        self.starts = starts.clone();
         let settled = if finished {
             parsed.blocks.len()
         } else {
@@ -179,6 +201,7 @@ impl Scanner {
             let start = Start {
                 context: std::mem::take(&mut self.context),
                 open: std::mem::take(&mut self.open),
+                starts: std::mem::take(&mut self.starts),
                 forced: std::mem::take(&mut self.forced),
                 resumable: from == window,
             };
@@ -194,6 +217,7 @@ impl Scanner {
         self.tokens = tokens;
         self.context = next.context;
         self.open = next.open;
+        self.starts = next.chain.iter().map(|index| start_of(*index)).collect();
         self.forced = next.forced;
         self.unsettled.drain(..end - window);
     }
@@ -213,6 +237,7 @@ impl Scanner {
             end: self.front,
             context: start.context,
             open: start.open,
+            starts: start.starts,
             forced: start.forced,
             resumable: start.resumable,
             definitions_before: self.definitions,
@@ -274,6 +299,7 @@ impl Scanner {
 struct Start {
     context: String,
     open: Vec<MarkdownContainer>,
+    starts: Vec<u64>,
     forced: bool,
     resumable: bool,
 }
@@ -283,6 +309,8 @@ struct Start {
 struct Next {
     context: String,
     open: Vec<MarkdownContainer>,
+    /// The indexes of the opened blocks of `open`.
+    chain: Vec<u32>,
     forced: bool,
 }
 
@@ -305,6 +333,36 @@ fn shown(tokens: &[Token], text: &str, range: std::ops::Range<usize>, cut: &Cut)
         }],
         reading: Reading::Written,
     })
+}
+
+/// Learns the late facts a parse shows: each list it reads loose, each table that starts in the
+/// window with its widths, and a paragraph of the context lines that turned into a heading.
+fn learn(
+    parsed: &Parsed,
+    (window, starts): (usize, &[u64]),
+    start_of: &impl Fn(u32) -> u64,
+    held: &mut Held,
+) {
+    for (index, opened) in parsed.opened.iter().enumerate() {
+        if opened.kind == MarkdownContainer::List && opened.loose {
+            held.learn(start_of(index as u32), |fact| fact.loose = true);
+        }
+        if opened.kind == MarkdownContainer::Table
+            && opened.marker.start >= window
+            && !opened.widths.is_empty()
+        {
+            held.learn(start_of(index as u32), |fact| {
+                if fact.widths.is_empty() {
+                    fact.widths.clone_from(&opened.widths);
+                }
+            });
+        }
+    }
+    if let Some(level) = parsed.setext
+        && let Some(start) = starts.last()
+    {
+        held.learn(*start, |fact| fact.heading_level = Some(level));
+    }
 }
 
 /// The estimate of the page's nodes for a block of `events` parser events, as the report's
@@ -340,27 +398,27 @@ fn choose(
     if let Some(block) = holding
         && (block.start <= window || block.end.min(text.len()) - block.start > WINDOW_BYTES)
     {
-        if let Some(site) = parsed.site
-            && site.at > window.max(block.start)
-        {
-            let (context, open) = replay(text, &parsed.opened, site.top, site.kind);
-            return (
-                site.at,
-                Next {
-                    context,
-                    open,
-                    forced: false,
-                },
-            );
-        }
-        let at = inline(text, window, limit);
-        let (context, open) = replay(text, &parsed.opened, parsed.at_limit, SiteKind::InLine);
+        let site = parsed
+            .site
+            .filter(|site| site.at > window.max(block.start))
+            .unwrap_or_else(|| Site {
+                at: inline(text, window, limit, &inside_spans(&parsed.spans)),
+                kind: SiteKind::InLine,
+                top: parsed.at_limit,
+                before: 0,
+            });
+        // Context lines past their bound are dropped, and the cut is checked as a forced one.
+        let (context, open, chain, forced) = match replay(text, &parsed.opened, &site) {
+            Some((context, open)) => (context, open, chain(&parsed.opened, site.top), false),
+            None => (String::new(), Vec::new(), Vec::new(), true),
+        };
         return (
-            at,
+            site.at,
             Next {
                 context,
                 open,
-                forced: false,
+                chain,
+                forced,
             },
         );
     }
@@ -373,7 +431,7 @@ fn choose(
             },
         ),
         None => (
-            inline(text, window, limit),
+            inline(text, window, limit, &inside_spans(&parsed.spans)),
             Next {
                 forced: true,
                 ..Next::default()
@@ -421,19 +479,50 @@ fn split(text: &str, (window, end): (usize, usize), parsed: &Parsed, settled: us
     cuts
 }
 
+/// The bytes inside each inline span no longer than a window, merged and in order: a cut
+/// inside a line never falls there.
+pub(super) fn inside_spans(spans: &[Range<usize>]) -> Vec<Range<usize>> {
+    let mut inside = spans
+        .iter()
+        .filter(|span| span.len() <= WINDOW_BYTES && span.len() > 1)
+        .map(|span| span.start + 1..span.end)
+        .collect::<Vec<_>>();
+    inside.sort_by_key(|span| span.start);
+    let mut merged: Vec<Range<usize>> = Vec::with_capacity(inside.len());
+    for span in inside {
+        match merged.last_mut() {
+            Some(last) if span.start <= last.end => last.end = last.end.max(span.end),
+            _ => merged.push(span),
+        }
+    }
+    merged
+}
+
+/// Whether byte `at` falls inside one of the merged spans `inside`.
+fn within(inside: &[Range<usize>], at: usize) -> bool {
+    inside
+        .get(inside.partition_point(|span| span.end <= at))
+        .is_some_and(|span| span.start <= at)
+}
+
+/// Whether a cut inside the line that starts at `line` may fall at byte `at`: a space or a tab
+/// that is a whole cluster, outside every inline span no longer than a window.
+pub(super) fn spaced(text: &str, line: usize, at: usize, inside: &[Range<usize>]) -> bool {
+    matches!(text.as_bytes().get(at), Some(b' ' | b'\t'))
+        && boundary_at_or_before(&text[line..], at - line) == at - line
+        && !within(inside, at)
+}
+
 /// A cut inside the line that holds `limit`, at or before it and after `window`: at a space or
-/// a tab, else between two ASCII characters, else at the last character boundary. Never
-/// between CR and LF, and never just before U+FEFF.
-fn inline(text: &str, window: usize, limit: usize) -> usize {
+/// a tab, else between two ASCII characters, each outside the spans `inside`, else at the last
+/// character boundary. Never between CR and LF, and never just before U+FEFF.
+fn inline(text: &str, window: usize, limit: usize, inside: &[Range<usize>]) -> usize {
     let line = line_start(text, limit).max(window);
     let held = &text[line..];
     let bytes = text.as_bytes();
     let fits = |at: usize| at > window && !text[at..].starts_with('\u{feff}');
     for at in (line + 1..=limit).rev() {
-        if matches!(bytes.get(at), Some(b' ' | b'\t'))
-            && boundary_at_or_before(held, at - line) == at - line
-            && fits(at)
-        {
+        if spaced(text, line, at, inside) && fits(at) {
             return at;
         }
     }
@@ -441,6 +530,7 @@ fn inline(text: &str, window: usize, limit: usize) -> usize {
         if bytes[at - 1].is_ascii()
             && bytes[at].is_ascii()
             && !(bytes[at - 1] == b'\r' && bytes[at] == b'\n')
+            && !within(inside, at)
             && fits(at)
         {
             return at;

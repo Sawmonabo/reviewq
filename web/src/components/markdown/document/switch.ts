@@ -9,10 +9,15 @@ export type ReadingPoint = { readonly byte: number; readonly inset: number };
 const SCROLLERS = ".timeline-viewport, .drawer-body";
 const encoder = new TextEncoder();
 
+/** Whether the page can read the point under the view's top edge, which the switch keeps. */
+export function canSwitch() {
+  return typeof document.caretPositionFromPoint === "function";
+}
+
 /** The point to keep, or `undefined` when the page cannot read one and so keeps its view. */
 export function readingPoint(root: HTMLElement): ReadingPoint | undefined {
   const scroller = root.closest<HTMLElement>(SCROLLERS);
-  if (!scroller || typeof document.caretPositionFromPoint !== "function") return;
+  if (!scroller || !canSwitch()) return;
   const edge = scroller.getBoundingClientRect().top;
   const box = root.getBoundingClientRect();
   if (box.bottom <= edge) return;

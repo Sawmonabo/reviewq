@@ -54,6 +54,12 @@ export interface MarkdownWindow {
    */
   definitions: MarkdownDefinitionUse[];
   /**
+   * What the scan has learned so far, past the window, about the blocks open at its start
+   * or its end: a list that turns loose, a paragraph that turns into a heading, a table's
+   * column widths.
+   */
+  facts: MarkdownFact[];
+  /**
    * Each footnote the window calls, with its number.
    */
   footnotes: MarkdownFootnote[];
@@ -75,6 +81,10 @@ export interface MarkdownWindow {
    * The blocks open at the window's start, which continue the window before's.
    */
   open: MarkdownContainer[];
+  /**
+   * The byte where each block of `open` starts, which names it in `facts`.
+   */
+  openStarts: SafeCount[];
   scalarStart: SafeCount;
   /**
    * The window's text; absent where the browser holds the text and slices it itself.
@@ -91,6 +101,29 @@ export interface MarkdownWindow {
 export interface MarkdownDefinitionUse {
   label: string;
   referenced: boolean;
+  [k: string]: unknown;
+}
+/**
+ * A late fact about the block that starts at `start`.
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "MarkdownFact".
+ */
+export interface MarkdownFact {
+  /**
+   * A paragraph whose last line is followed by a setext underline: the heading's level.
+   */
+  headingLevel?: number | null;
+  /**
+   * A list with a blank line between its items somewhere.
+   */
+  loose: boolean;
+  start: SafeCount;
+  /**
+   * A table's column widths in characters, by the rule of a table page, over the table's
+   * first window.
+   */
+  widths: number[];
   [k: string]: unknown;
 }
 /**

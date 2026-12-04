@@ -100,11 +100,18 @@ pub fn step(
     }
     let scan = entry.get_or_insert_with(|| Scan::new(byte_length));
     let near = query.near.min(byte_length.saturating_sub(1));
+    // The front's move and the read of the windows share the step's budget, so a step reads
+    // at most `budget` bytes and one more piece; a read that runs out goes on at the next step.
+    let mut budget = budget;
     let answer = catch_unwind(AssertUnwindSafe(|| {
-        if !scan.advance(near, budget, read)? {
+        if !scan.advance(near, &mut budget, read)? {
             return Ok(None);
         }
-        let windows = scan.windows(near, MAX_WINDOW_JSON_BYTES - ANSWER_ROOM, read)?;
+        let Some(windows) =
+            scan.windows(near, MAX_WINDOW_JSON_BYTES - ANSWER_ROOM, &mut budget, read)?
+        else {
+            return Ok(None);
+        };
         Ok(Some(answer(scan, hash, windows, query.definitions)?))
     }));
     answer.unwrap_or_else(|_| {

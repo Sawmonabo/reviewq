@@ -39,7 +39,9 @@ export function MarkdownContent(props: MarkdownContentProps) {
   } else if (live) {
     setLive(undefined);
   }
-  const key = useMemo(() => (source === undefined ? "" : textKey(source)), [source]);
+  // The key is found only for the windowed path, so a live text's deltas hash nothing.
+  const windowed = !tree && !provisional && source !== undefined;
+  const key = useMemo(() => (windowed ? textKey(source) : ""), [windowed, source]);
   if (tree)
     return (
       <DiagramDisplayContext value={provisional ? undefined : props.display?.drawings}>

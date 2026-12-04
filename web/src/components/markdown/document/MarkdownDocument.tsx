@@ -10,17 +10,17 @@ import type { ReactNode, Ref } from "react";
 import type { Element, Root } from "hast";
 import { Notice } from "../../Notice";
 import { MarkdownTree } from "../MarkdownTree";
-import { MAX_MARKDOWN_NODES } from "../parse-markdown";
 import { keepHeight, windowHeights } from "./heights";
 import { joinRuns } from "./merge";
 import { keepPlacer, placeHit } from "./placing";
 import type { MarkdownHit } from "./placing";
 import type { RunPart } from "./merge";
-import { placeReading, readingPoint } from "./switch";
+import { drawnRuns, keptDraw } from "./runs";
+import type { RunMemory } from "./runs";
+import { canSwitch, placeReading, readingPoint } from "./switch";
 import type { ReadingPoint } from "./switch";
 import { useMarkdownWindows } from "./useMarkdownWindows";
 import type { MarkdownSource } from "./useMarkdownWindows";
-import { drawRun } from "./window-tree";
 import type { DrawnRun, ReaderWindow } from "./window-tree";
 
 /** What a caller gets back from the reader. */
@@ -34,8 +34,15 @@ type Segment =
   | { readonly kind: "formatted"; readonly start: number; readonly tree: Root }
   | { readonly kind: "source"; readonly start: number; readonly text: string };
 
-// A merge after failed checks stops here; past it, the rest of the run shows as written.
-const MAX_MERGE_BYTES = 2 * 1024 * 1024;
+// The loaded windows the reader holds on each side of the drawn ones and of a run of failed
+// checks they continue; farther ones are dropped and asked again when the view returns.
+const SIDE_WINDOWS = 2;
+// The texts whose runs of failed checks seen are kept (numbers only), most recent last, and the
+// last runs drawn on the page.
+const MAX_KEPT_TEXTS = 64;
+const NO_WINDOWS: readonly ReaderWindow[] = [];
+const texts = new Map<string, RunMemory>();
+const keptRuns = new Map<string, DrawnRun>();
 // The height a byte is given before any window of the text has been measured.
 const DEFAULT_BYTE_HEIGHT = 0.3;
 // The span the reader's padding stands for: at most 4,096 windows of the service's 60 KiB, and
@@ -43,9 +50,6 @@ const DEFAULT_BYTE_HEIGHT = 0.3;
 // 17.9 million pixels). Past it the span moves with the view, and the switch holds the text.
 const MAX_SPAN_BYTES = 4096 * 60 * 1024;
 const MAX_SPAN_PIXELS = 15_000_000;
-// Drawn runs kept for redraws per first window, most recent last.
-const MAX_KEPT_RUNS = 4;
-const kept = new WeakMap<ReaderWindow, Map<string, DrawnRun>>();
 
 /**
  * A text past the page's limits, drawn in the windows the service cut: today's view first,
@@ -81,7 +85,9 @@ export function MarkdownDocument({
   // Today's view, shown until the first windows are drawn.
   readonly children: ReactNode;
 }) {
-  const reader = useMarkdownWindows(source);
+  // Without the platform call the switch reads, the reader keeps today's view.
+  const switching = canSwitch();
+  const reader = useMarkdownWindows(source, switching);
   const start = source.kind === "transcript" ? (source.start ?? 0) : 0;
   const [anchor, setAnchor] = useState(start);
   // The starts of the drawn windows while a selection holds them.
@@ -100,20 +106,33 @@ export function MarkdownDocument({
   const rendered = useRef(false);
   const heights = windowHeights(source.key);
 
-  const loaded = reader.windows;
+  const memory = keptFor(source.key);
+  // The starts of the windows drawn last, which stay drawn while the view is outside the
+  // loaded windows and their answer is awaited.
+  const [shown, setShown] = useState<readonly number[]>([]);
+
+  const loaded = switching ? reader.windows : NO_WINDOWS;
   const holding = holdingIndex(loaded, anchor, reader.byteLength);
+  const startsOf = (starts: readonly number[]) =>
+    starts
+      .map((byte) => loaded.findIndex((window) => window.start === byte))
+      .filter((index) => index >= 0);
   const indexes = frozen
-    ? frozen
-        .map((byte) => loaded.findIndex((window) => window.start === byte))
-        .filter((index) => index >= 0)
+    ? startsOf(frozen)
     : holding < 0
-      ? []
+      ? startsOf(shown)
       : drawnIndexes(loaded, holding);
-  const runs = drawnRuns(loaded, indexes, loaded[holding]?.start ?? 0, (windows) =>
+  const { runs, from } = drawnRuns(
+    loaded,
+    indexes,
+    loaded[holding]?.start ?? anchor,
     written
-      ? { windows, tree: undefined, nodes: 0, passes: true }
-      : keptRun(windows, reader.held, base),
+      ? (windows) => ({ windows, tree: undefined, nodes: 0, passes: true })
+      : keptDraw(keptRuns, source.key, reader.held, base, reader.facts),
+    memory,
   );
+  const drawnStarts = runs.flatMap((run) => run.windows.map((window) => window.start));
+  if (drawnStarts.length && drawnStarts.join() !== shown.join()) setShown(drawnStarts);
   const drawnNow = useRef(runs);
   const first = runs[0]?.windows[0];
   const last = runs.at(-1)?.windows.at(-1);
@@ -134,6 +153,7 @@ export function MarkdownDocument({
   const [above, below] = padding.map((height) => Math.round(height * scale)) as [number, number];
 
   const askAround = useEffectEvent(() => {
+    if (!switching) return;
     if (holding < 0) return reader.ask(anchor);
     const [low, high] = [loaded[indexes[0] ?? holding], loaded[indexes.at(-1) ?? holding]];
     if (high && high.end < reader.byteLength && !loaded.some((window) => window.start === high.end))
@@ -149,6 +169,19 @@ export function MarkdownDocument({
     if (jump.current.from !== start)
       jump.current = { from: start, point: { byte: start, inset: 0 } };
   }, [start]);
+
+  // What the reader holds: the drawn windows, a few on each side and the run of failed checks
+  // they continue.
+  const lowest = loaded.findIndex(
+    (window) => window.start === Math.min(from, first?.start ?? from),
+  );
+  const highest = last ? loaded.indexOf(last) : -1;
+  const holdFrom = loaded[Math.max(0, lowest - SIDE_WINDOWS)]?.start ?? 0;
+  const holdTo = loaded[Math.min(loaded.length - 1, highest + SIDE_WINDOWS)]?.end ?? Infinity;
+  const hold = reader.hold;
+  useEffect(() => {
+    if (lowest >= 0 && highest >= 0) hold(holdFrom, holdTo);
+  }, [hold, lowest, highest, holdFrom, holdTo]);
 
   // The switch: every change of what is drawn keeps the byte under the view's top edge.
   useLayoutEffect(() => {
@@ -242,9 +275,9 @@ export function MarkdownDocument({
         {source.kind === "transcript" && notice}
       </div>
     );
+  // A failed ask's notice sits directly after the last drawn window, inside the padded box.
   return (
     <div ref={root}>
-      {source.kind === "text" && notice}
       <div ref={content} style={{ paddingTop: above, paddingBottom: below }}>
         {segments.map((segment) =>
           segment.kind === "formatted" ? (
@@ -265,31 +298,21 @@ export function MarkdownDocument({
             </pre>
           ),
         )}
+        {notice}
       </div>
-      {source.kind === "transcript" && notice}
       {blocked && selectionNotice?.(() => setBlocked(false))}
     </div>
   );
 }
 
-// A run drawn again only when its windows or the held definitions change. Runs are kept by
-// their first window, so they go with the windows.
-function keptRun(
-  windows: readonly ReaderWindow[],
-  held: ReadonlyMap<string, string>,
-  base: string | undefined,
-) {
-  const first = windows[0];
-  const key = `${windows.map((window) => window.start).join(",")}:${held.size}:${base ?? ""}`;
-  if (!first) return drawRun(windows, held, base);
-  const runs = kept.get(first) ?? new Map<string, DrawnRun>();
-  kept.set(first, runs);
-  const found = runs.get(key) ?? drawRun(windows, held, base);
-  runs.delete(key);
-  runs.set(key, found);
-  for (const old of runs.keys()) {
-    if (runs.size <= MAX_KEPT_RUNS) break;
-    runs.delete(old);
+// The runs of failed checks seen in the text `key`.
+function keptFor(key: string) {
+  const found: RunMemory = texts.get(key) ?? new Map<number, { end: number; written: boolean }>();
+  texts.delete(key);
+  texts.set(key, found);
+  for (const old of texts.keys()) {
+    if (texts.size <= MAX_KEPT_TEXTS) break;
+    texts.delete(old);
   }
   return found;
 }
@@ -310,60 +333,6 @@ function drawnIndexes(windows: readonly ReaderWindow[], holding: number): number
   if (before && before.end === windows[holding]?.start) indexes.unshift(holding - 1);
   if (after && after.start === windows[holding]?.end) indexes.push(holding + 1);
   return indexes;
-}
-
-/**
- * The runs drawn for `indexes`. The window above the first is parsed for its check, drawn or
- * not; a run whose end check fails takes in the next window, up to the merge bound. Past it,
- * windows show as written until a cut that is not forced passes its check. Side runs past the
- * node bound are left out.
- */
-function drawnRuns(
-  windows: readonly ReaderWindow[],
-  indexes: readonly number[],
-  view: number,
-  draw: (windows: readonly ReaderWindow[]) => DrawnRun,
-): DrawnRun[] {
-  const low = indexes[0];
-  const high = indexes.at(-1);
-  if (low === undefined || high === undefined) return [];
-  const above = windows[low - 1];
-  let index = above && above.end === windows[low]?.start && !draw([above]).passes ? low - 1 : low;
-  const runs: DrawnRun[] = [];
-  let asWritten = false;
-  while (index <= high) {
-    const run: ReaderWindow[] = [];
-    let drawn: DrawnRun | undefined;
-    for (let bytes = 0; ;) {
-      const window = windows[index];
-      if (!window || (run.length && run.at(-1)?.end !== window.start)) break;
-      run.push(window);
-      bytes += window.end - window.start;
-      index++;
-      if (asWritten) {
-        drawn = { windows: run, tree: undefined, nodes: 0, passes: true };
-        const next = windows[index];
-        asWritten = !!next && (next.forced || !draw([window]).passes);
-        break;
-      }
-      drawn = draw(run);
-      if (drawn.passes) break;
-      if (bytes >= MAX_MERGE_BYTES) {
-        asWritten = true;
-        break;
-      }
-    }
-    if (!drawn) break;
-    runs.push(drawn);
-  }
-  let nodes = runs.reduce((total, run) => total + run.nodes, 0);
-  while (nodes > MAX_MARKDOWN_NODES && runs.length > 1) {
-    const holdsView = (run: DrawnRun | undefined) =>
-      run?.windows.some((window) => window.start <= view && view < window.end) ?? false;
-    const side = holdsView(runs.at(-1)) ? runs.shift() : runs.pop();
-    nodes -= side?.nodes ?? 0;
-  }
-  return runs;
 }
 
 // Formatted runs joined into one tree, with a run shown as written between them.

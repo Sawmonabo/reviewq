@@ -288,6 +288,12 @@ impl Outline {
                     } else {
                         Vec::new()
                     },
+                    open_starts: if first {
+                        window.open_starts.clone()
+                    } else {
+                        Vec::new()
+                    },
+                    facts: window.facts.clone(),
                     forced: first && window.forced,
                     footnotes_before: window.footnotes_before,
                     footnotes: window

@@ -2,12 +2,14 @@ import type { Element, Root, RootContent } from "hast";
 import type {
   MarkdownContainer,
   MarkdownDefinitionUse,
+  MarkdownFact,
   MarkdownFootnote,
   MarkdownWindow,
 } from "../../../api/generated/markdown";
 import { MAX_DEPTH, MAX_MARKDOWN_NODES, rich, safeTree } from "../parse-markdown";
 import { keepTextBytes } from "../projection";
-import { cutPasses } from "./check";
+import { sizeColumns } from "../table-page";
+import { agrees, cutKind, cutPasses } from "./check";
 import type { NextLine, SyntaxRoot } from "./check";
 
 /** One window of a long text, with its text in hand. Bytes count from the text's start. */
@@ -17,6 +19,8 @@ export type ReaderWindow = {
   readonly text: string;
   readonly context: string;
   readonly open: readonly MarkdownContainer[];
+  /** The byte where each block of `open` starts. */
+  readonly openStarts: readonly number[];
   readonly forced: boolean;
   readonly footnotes: readonly MarkdownFootnote[];
   readonly definitions: readonly MarkdownDefinitionUse[];
@@ -40,29 +44,47 @@ export type DrawnRun = {
 type SyntaxNode = SyntaxRoot | SyntaxRoot["children"][number];
 type Literal = Extract<SyntaxNode, { value: string }>;
 
+// The blocks a window's open list names, by the page parser's node kinds.
+const openKinds = new Set([
+  "blockquote",
+  "list",
+  "listItem",
+  "table",
+  "footnoteDefinition",
+  "code",
+  "html",
+  "paragraph",
+]);
 const LABEL = /\[([^\]\n]{1,999})\]/g;
 // A line nested in more quotes than a drawn tree keeps. The page's parser takes time that grows
 // with the square of the depth, so such a run shows as written without a parse.
 const DEEP_QUOTE = new RegExp(`^(?: {0,3}>){${MAX_DEPTH + 1}}`, "m");
 const encoder = new TextEncoder();
 
-/** A window as the page reads it, its text sliced from `whole` when the answer holds none. */
+/**
+ * A window as the page reads it. When the answer holds no text, its text is sliced from
+ * `whole`, the text in hand, each time it is read, so no second copy is kept.
+ */
 export function readerWindow(answer: MarkdownWindow, whole?: string): ReaderWindow {
-  const text = answer.text ?? whole?.slice(answer.utf16Start, answer.utf16End) ?? "";
   const next = answer.nextLine;
   return {
     start: answer.byteStart,
     end: answer.byteEnd,
-    text,
+    get text() {
+      return answer.text ?? whole?.slice(answer.utf16Start, answer.utf16End) ?? "";
+    },
     context: answer.context,
     open: answer.open,
+    openStarts: answer.openStarts,
     forced: answer.forced,
     footnotes: answer.footnotes,
     definitions: answer.definitions,
     next: next
       ? {
           context: next.context,
-          text: next.text ?? whole?.slice(answer.utf16End, next.utf16End) ?? "",
+          get text() {
+            return next.text ?? whole?.slice(answer.utf16End, next.utf16End) ?? "";
+          },
         }
       : undefined,
   };
@@ -78,12 +100,18 @@ export function definitionKey(label: string) {
  * uses and a stub for each footnote it calls go ahead, then its first window's context lines,
  * its text and its last window's next first line. What the context lines and that line draw
  * is dropped. A report's text draws with the processor that shows its raw HTML as written.
+ * To `settle` a run whose first window's check failed, the run ends at the first cut between
+ * its windows that agrees with this one parse, and draws only the windows before it; it does
+ * not pass when no cut agrees. The late facts the service learned past the windows apply to
+ * the blocks open at their edges.
  */
 export function drawRun(
   windows: readonly ReaderWindow[],
   held: ReadonlyMap<string, string>,
   base: string | undefined,
   processor: typeof rich = rich,
+  settle = false,
+  facts: ReadonlyMap<number, MarkdownFact> = new Map(),
 ): DrawnRun {
   const first = windows[0];
   const last = windows.at(-1);
@@ -105,20 +133,35 @@ export function drawRun(
   const prefix = ahead.length ? `${ahead.join("\n\n")}\n\n` : "";
   const composed = prefix + first.context + text + (last.next?.text ?? "");
   const start = prefix.length + first.context.length;
-  const end = start + text.length;
   if (DEEP_QUOTE.test(composed)) return { windows, tree: undefined, nodes: 0, passes: true };
   try {
     const syntax = processor.parse(composed);
-    const passes = cutPasses(syntax, end, last.next);
+    let end = start + text.length;
+    let passes: boolean;
+    if (settle) {
+      let at = start;
+      const ending = windows.findIndex((window, index) => {
+        if (!index) return false;
+        at += windows[index - 1]!.text.length;
+        return agrees(syntax, at, window.open, cutKind(window));
+      });
+      passes = ending > 0;
+      if (passes) {
+        windows = windows.slice(0, ending);
+        end = at;
+      }
+    } else passes = cutPasses(syntax, end, last.next);
     const unreferenced = new Set(
       windows.flatMap((window) =>
         window.definitions.filter((use) => !use.referenced).map((use) => definitionKey(use.label)),
       ),
     );
-    trim(syntax, composed, { start, end, inline: !first.context.endsWith("\n") });
+    const sized = facts.size ? applyFacts(syntax, composed, { windows, start, end }, facts) : [];
+    trim(syntax, composed, { start, end });
     showDefinitions(syntax, composed, { unreferenced, start });
     const tree = processor.runSync(syntax, composed);
     dropTableHeads(tree, start);
+    sizeTables(tree, sized);
     numberFootnotes(tree, numbers);
     keepTextBytes(tree, composed, { start, end, startByte: first.start });
     markBytes(tree, composed, start, first.start);
@@ -136,16 +179,88 @@ export function drawRun(
   }
 }
 
+// Applies the late facts to the blocks open at each window's start and at the run's end: a
+// list turns loose, a paragraph turns into a heading. Gives each table's offset with its
+// widths, which apply once the tree is drawn.
+function applyFacts(
+  tree: SyntaxRoot,
+  source: string,
+  run: { readonly windows: readonly ReaderWindow[]; readonly start: number; readonly end: number },
+  facts: ReadonlyMap<number, MarkdownFact>,
+) {
+  const first = run.windows[0];
+  const sized: { offset: number; widths: readonly number[] }[] = [];
+  if (!first) return sized;
+  const byteAt = (offset: number) =>
+    first.start + encoder.encode(source.slice(run.start, offset)).length;
+  const edges = [run.end - 1];
+  let at = run.start;
+  for (const window of run.windows) {
+    edges.push(at);
+    at += window.text.length;
+  }
+  const seen = new Set<SyntaxNode>();
+  for (const edge of edges) {
+    let depth = 0;
+    const found = (node: SyntaxNode): boolean => {
+      if (!("children" in node)) return false;
+      const children = node.children as SyntaxNode[];
+      const index = children.findIndex(
+        (child) =>
+          (child.position?.start.offset ?? Infinity) <= edge &&
+          edge < (child.position?.end.offset ?? 0),
+      );
+      const child = children[index];
+      if (!child || !openKinds.has(child.type)) return false;
+      const offset = child.position?.start.offset ?? 0;
+      const byte = offset < run.start ? first.openStarts[depth] : byteAt(offset);
+      depth++;
+      const fact = byte === undefined ? undefined : facts.get(byte);
+      if (fact && !seen.has(child)) {
+        seen.add(child);
+        if (child.type === "list" && fact.loose) child.spread = true;
+        if (child.type === "table" && fact.widths.length)
+          sized.push({ offset, widths: fact.widths });
+        if (child.type === "paragraph" && fact.headingLevel)
+          children[index] = {
+            type: "heading",
+            depth: Math.min(6, Math.max(1, fact.headingLevel)) as 1 | 2 | 3 | 4 | 5 | 6,
+            children: child.children,
+            ...(child.position ? { position: child.position } : {}),
+          };
+      }
+      return found(child);
+    };
+    found(tree);
+  }
+  return sized;
+}
+
+// Gives each drawn table that `sized` names a table page's fixed columns.
+function sizeTables(tree: Root, sized: readonly { offset: number; widths: readonly number[] }[]) {
+  if (!sized.length) return;
+  const pending: (Root | RootContent)[] = [tree];
+  for (let node = pending.pop(); node; node = pending.pop()) {
+    if (node.type === "element" && node.tagName === "table") {
+      const widths = sized.find((table) => table.offset === node.position?.start.offset)?.widths;
+      if (widths) sizeColumns(node, widths);
+    }
+    if ("children" in node) pending.push(...node.children);
+  }
+}
+
 // Drops what lies before `start` or from `end` on, keeping a node that runs across either edge
 // with only its part inside. A literal's value is cut by its source when it is that source,
 // else by the placeholder line or character the context ends with and the line that follows.
+// An ordered list keeps numbering from its first item drawn.
 function trim(
   node: SyntaxNode,
   source: string,
-  edges: { readonly start: number; readonly end: number; readonly inline: boolean },
+  edges: { readonly start: number; readonly end: number },
 ) {
   if (!("children" in node)) return;
   const kept: SyntaxNode[] = [];
+  let dropped = 0;
   for (const child of node.children as SyntaxNode[]) {
     const from = child.position?.start.offset ?? edges.start;
     const to = child.position?.end.offset ?? edges.start;
@@ -155,8 +270,10 @@ function trim(
       to <= edges.start &&
       child.type !== "definition" &&
       !(child.type === "tableRow" && node.type === "table")
-    )
+    ) {
+      dropped++;
       continue;
+    }
     if ("value" in child && typeof child.value === "string") {
       cutLiteral(child, source, from, to, edges);
       if (child.value || child.type === "code") kept.push(child);
@@ -166,6 +283,7 @@ function trim(
     kept.push(child);
   }
   (node as { children: SyntaxNode[] }).children = kept;
+  if (node.type === "list" && node.ordered && dropped) node.start = (node.start ?? 1) + dropped;
 }
 
 function cutLiteral(
@@ -173,7 +291,7 @@ function cutLiteral(
   source: string,
   from: number,
   to: number,
-  edges: { readonly start: number; readonly end: number; readonly inline: boolean },
+  edges: { readonly start: number; readonly end: number },
 ) {
   const exact = source.slice(from, to) === node.value;
   if (to > edges.end) {
@@ -185,12 +303,21 @@ function cutLiteral(
     } else node.value = node.value.slice(0, Math.max(0, node.value.length - (to - edges.end)));
   }
   // An HTML block keeps the bare opener its context lines replay, so a comment or a `<pre>`
-  // reads in this window as in the whole text and the opener draws no text.
-  if (from < edges.start && node.type !== "html") {
-    if (exact) node.value = node.value.slice(edges.start - from);
-    else if (edges.inline) node.value = node.value.replace(/^x/, "");
-    else node.value = node.value.replace(/^ *x(?:\n|$)/, "");
-  }
+  // reads in this window as in the whole text and the opener draws no text. Otherwise the
+  // value loses what the context lines gave it, by its length, never by its text.
+  if (from < edges.start && node.type !== "html")
+    node.value = node.value.slice(
+      exact ? edges.start - from : contextValue(node, source.slice(from, edges.start)).length,
+    );
+}
+
+// What the context lines `before` a window add to a literal's value: nothing past a fence's
+// opening line, an indented code line without its indentation, else the placeholder as
+// written.
+function contextValue(node: Literal, before: string) {
+  if (node.type !== "code") return before;
+  if (/^ {0,3}(`{3,}|~{3,})/.test(before)) return "";
+  return before.replace(/^ {1,4}/gm, "");
 }
 
 // A definition whose label nothing references draws as written, so its address can be read.

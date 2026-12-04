@@ -10,13 +10,14 @@ use std::ops::Range;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use reviewq_protocol::api::markdown::{
-    MarkdownCuts, MarkdownDefinition, MarkdownDefinitionUse, MarkdownFootnote, MarkdownNextLine,
-    MarkdownWindow,
+    MarkdownCuts, MarkdownDefinition, MarkdownDefinitionUse, MarkdownFact, MarkdownFootnote,
+    MarkdownNextLine, MarkdownWindow,
 };
 use reviewq_protocol::ids::numbers::SafeCount;
 use reviewq_protocol::tools::deadlines::LONG;
 use tokio::sync::Semaphore;
 
+pub use allowed::{AllowedCut, AllowedKind, allowed_cuts};
 pub(crate) use cutter::browser_nodes;
 pub use find::{WindowFind, WindowHit};
 pub use projection::{Displayed, Reading, Run};
@@ -26,10 +27,12 @@ use crate::Error;
 use cutter::{Cut, Scanner};
 use state::{Checkpoints, Held};
 
+mod allowed;
 mod context;
 mod cutter;
 mod events;
 mod find;
+mod opened;
 mod projection;
 mod rule;
 mod state;
@@ -100,18 +103,18 @@ impl Scan {
         }
     }
 
-    /// Moves the front on, reading at most `budget` bytes with `read`, until its last cut is
-    /// past `byte` or the text ends. Whether it got there.
+    /// Moves the front on, reading with `read` and taking what it reads from `budget`, until
+    /// its last cut is past `byte` or the text ends. Whether it got there; `false` when the
+    /// budget ran out first.
     pub fn advance(
         &mut self,
         byte: u64,
-        budget: u64,
+        budget: &mut u64,
         read: &mut impl FnMut(Range<u64>) -> Result<Vec<u8>, Error>,
     ) -> Result<bool, Error> {
-        let mut spent = 0;
         let mut pieces = Pieces::default();
         while !self.complete && self.front.cut_to() <= byte {
-            if spent >= budget {
+            if *budget == 0 {
                 return Ok(false);
             }
             let from = self.front.read_to() + pieces.carried();
@@ -132,7 +135,7 @@ impl Scan {
                 break;
             }
             let piece = pieces.decode(read(from..to)?, to == self.byte_length)?;
-            spent += to - from;
+            *budget = budget.saturating_sub(to - from);
             front.push(&piece, held, &mut |cut, _| {
                 if cut.resumable {
                     checkpoints.push(cut.checkpoint());
@@ -144,20 +147,36 @@ impl Scan {
 
     /// The windows around `byte` with their texts, read again from the checkpoint before it:
     /// the window that holds it, then the one above and the one below while together they
-    /// stay under `json_budget` bytes of JSON text. The scan's front must be past `byte`.
+    /// stay under `json_budget` bytes of JSON text. The scan's front must be past `byte`. The
+    /// read takes what it reads from `budget`; when the budget runs out first it keeps its last
+    /// two cuts as checkpoints, so the next ask goes on from there, and gives `None`.
     pub fn windows(
-        &self,
+        &mut self,
         byte: u64,
         json_budget: usize,
+        budget: &mut u64,
         read: &mut impl FnMut(Range<u64>) -> Result<Vec<u8>, Error>,
-    ) -> Result<Vec<MarkdownWindow>, Error> {
+    ) -> Result<Option<Vec<MarkdownWindow>>, Error> {
         let Some(checkpoint) = self.checkpoints.before(byte) else {
-            return Ok(Vec::new());
+            return Ok(Some(Vec::new()));
         };
-        let mut scanner = Scanner::resume(checkpoint).ok_or(Error::Internal)?;
+        let mut scanner = Scanner::resume(checkpoint);
         let mut held = self.held.clone();
         let mut found: Vec<(Cut, String)> = Vec::new();
+        let mut passed: Vec<state::Checkpoint> = Vec::new();
         let mut pieces = Pieces::default();
+        let pass =
+            |cut: Cut,
+             text: &str,
+             (found, passed): (&mut Vec<(Cut, String)>, &mut Vec<state::Checkpoint>)| {
+                if cut.resumable && cut.end.byte <= byte {
+                    passed.push(cut.checkpoint());
+                    if passed.len() > 2 {
+                        passed.remove(0);
+                    }
+                }
+                keep(found, byte, cut, text);
+            };
         loop {
             let holding = found.iter().position(|(cut, _)| cut.end.byte > byte);
             if holding.is_some_and(|holding| found.len() >= holding + WINDOWS_AROUND) {
@@ -166,14 +185,21 @@ impl Scan {
             let from = scanner.read_to() + pieces.carried();
             if from >= self.byte_length {
                 scanner.finish(&mut held, &mut |cut, text| {
-                    keep(&mut found, byte, cut, text)
+                    pass(cut, text, (&mut found, &mut passed));
                 });
                 break;
             }
+            if *budget == 0 {
+                for checkpoint in passed {
+                    self.checkpoints.remember(checkpoint);
+                }
+                return Ok(None);
+            }
             let to = (from + PIECE_BYTES).min(self.byte_length);
             let piece = pieces.decode(read(from..to)?, to == self.byte_length)?;
+            *budget = budget.saturating_sub(to - from);
             scanner.push(&piece, &mut held, &mut |cut, text| {
-                keep(&mut found, byte, cut, text);
+                pass(cut, text, (&mut found, &mut passed));
             });
         }
         let Some(holding) = found
@@ -181,7 +207,7 @@ impl Scan {
             .position(|(cut, _)| cut.end.byte > byte)
             .or_else(|| found.len().checked_sub(1))
         else {
-            return Ok(Vec::new());
+            return Ok(Some(Vec::new()));
         };
         let window = |index: usize| {
             let (cut, text) = &found[index];
@@ -205,7 +231,7 @@ impl Scan {
                 windows.insert(0, above);
             }
         }
-        Ok(windows)
+        Ok(Some(windows))
     }
 
     /// Each window that ends past `bytes.start` and starts before `bytes.end`, with the text it
@@ -220,9 +246,7 @@ impl Scan {
         let Some(checkpoint) = self.checkpoints.before(bytes.start) else {
             return Ok(());
         };
-        let mut scanner = Scanner::resume(checkpoint)
-            .ok_or(Error::Internal)?
-            .projecting();
+        let mut scanner = Scanner::resume(checkpoint).projecting();
         let mut held = self.held.clone();
         let mut pieces = Pieces::default();
         let mut going = true;
@@ -468,6 +492,12 @@ fn project(
         utf16_end: count(cut.end.utf16)?,
         context: cut.context.clone(),
         open: cut.open.clone(),
+        open_starts: cut
+            .starts
+            .iter()
+            .map(|start| count(*start))
+            .collect::<Result<_, Error>>()?,
+        facts: facts(held, cut, next.map(|(next, _)| next))?,
         forced: cut.forced,
         footnotes_before: count(cut.footnotes_before as u64)?,
         footnotes: cut
@@ -491,6 +521,30 @@ fn project(
         next_line,
         text: text.map(str::to_owned),
     })
+}
+
+/// The late facts known about the blocks open at the window's start or at its end.
+fn facts(held: &Held, cut: &Cut, next: Option<&Cut>) -> Result<Vec<MarkdownFact>, Error> {
+    let mut starts = cut
+        .starts
+        .iter()
+        .chain(next.map_or(&[][..], |next| &next.starts))
+        .copied()
+        .collect::<Vec<_>>();
+    starts.sort_unstable();
+    starts.dedup();
+    starts
+        .into_iter()
+        .filter_map(|start| held.fact(start).map(|fact| (start, fact)))
+        .map(|(start, fact)| {
+            Ok(MarkdownFact {
+                start: count(start)?,
+                loose: fact.loose,
+                heading_level: fact.heading_level,
+                widths: fact.widths.clone(),
+            })
+        })
+        .collect()
 }
 
 fn definitions(held: &Held, from: usize) -> (Vec<MarkdownDefinition>, usize) {

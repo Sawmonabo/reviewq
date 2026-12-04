@@ -182,7 +182,7 @@ fn line_at(text: &str, at: usize) -> &str {
 }
 
 /// Whether the line before byte `at`, a line start, holds nothing before its line ending.
-fn after_empty_line(text: &str, at: usize) -> bool {
+pub(super) fn after_empty_line(text: &str, at: usize) -> bool {
     let bytes = text.as_bytes();
     if at == 0 || !matches!(bytes[at - 1], b'\n' | b'\r') {
         return false;

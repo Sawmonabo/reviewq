@@ -84,7 +84,7 @@ fn forward(
 ) -> Result<ScannedPage, Error> {
     let (from, skip) = ask.at.unwrap_or((0, 0));
     let target = from.saturating_add(BODY_STEP).min(length);
-    if !scan.advance(target, ask.budget, read)? {
+    if !scan.advance(target, &mut { ask.budget }, read)? {
         return Ok(ScannedPage {
             next: Some((from, skip)),
             ..ScannedPage::default()
@@ -134,7 +134,7 @@ fn backward(
     ask: &PageAsk<'_>,
 ) -> Result<ScannedPage, Error> {
     let (high, limit) = ask.at.unwrap_or((length, u64::MAX));
-    if !scan.advance(high, ask.budget, read)? {
+    if !scan.advance(high, &mut { ask.budget }, read)? {
         return Ok(ScannedPage {
             next: ask.at.or(Some((high, limit))),
             ..ScannedPage::default()

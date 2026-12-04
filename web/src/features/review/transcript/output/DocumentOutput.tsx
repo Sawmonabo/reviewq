@@ -163,6 +163,8 @@ export function DocumentOutput({
     !!data &&
     (!showSource || drawnText === textKey) &&
     !shown.whole &&
+    // A canonical page whose whole text did not come in time keeps today's page and notice.
+    !shown.formatUnavailable &&
     (shown.table !== undefined || shown.sourceOnly) &&
     !(data.byteStart === 0 && data.byteEnd === data.byteLength);
   const drawn = windowed && drawnText === textKey;

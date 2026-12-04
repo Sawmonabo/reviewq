@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useEffectEvent, useRef, useState } from "react";
 import { ApiResponseError } from "../../../api/client";
 import { byteLength } from "../../../api/bounded-bytes";
-import type { MarkdownDefinition } from "../../../api/generated/markdown";
+import type { MarkdownDefinition, MarkdownFact } from "../../../api/generated/markdown";
 import { cutMarkdown } from "../../../api/markdown";
 import { transcriptScan } from "../../../api/transcripts";
 import type { SessionAddress } from "../../../api/transcripts";
@@ -32,20 +32,27 @@ export type MarkdownWindows = {
   readonly windows: readonly ReaderWindow[];
   readonly byteLength: number;
   readonly held: ReadonlyMap<string, string>;
+  /** The late facts the answers carried, by the byte where their block starts. */
+  readonly facts: ReadonlyMap<number, MarkdownFact>;
   readonly error: string | undefined;
   /** Asks for the windows around `byte` when they are not held. At most one ask runs. */
   readonly ask: (byte: number) => void;
+  /** Keeps, of a transcript's windows, only those inside bytes `from` to `to` once the next
+   * answer comes; the others are asked again when the view returns. */
+  readonly hold: (from: number, to: number) => void;
   readonly retry: () => void;
 };
 
 // A text in hand of at most this many bytes is one window, drawn with no ask.
 const WINDOW_BYTES = 60 * 1024;
 
-export function useMarkdownWindows(source: MarkdownSource): MarkdownWindows {
+/** With `enabled` false, nothing is asked and no window comes. */
+export function useMarkdownWindows(source: MarkdownSource, enabled = true): MarkdownWindows {
   const [state, setState] = useState(() => initial(source));
   const asking = useRef<AbortController | undefined>(undefined);
   const reference = useRef({ ref: "", sha256: "" });
   const last = useRef(0);
+  const holding = useRef<readonly [number, number]>([0, Infinity]);
   if (state.key !== source.key) setState(initial(source));
 
   const ask = useCallback(
@@ -57,7 +64,11 @@ export function useMarkdownWindows(source: MarkdownSource): MarkdownWindows {
       void load(source, state, reference.current, byte, controller.signal)
         .then((found) => {
           if (!controller.signal.aborted)
-            setState((current) => (current.key === source.key ? merged(current, found) : current));
+            setState((current) =>
+              current.key === source.key
+                ? merged(current, found, source.kind === "transcript" ? holding.current : undefined)
+                : current,
+            );
         })
         .catch((error: unknown) => {
           if (controller.signal.aborted) return;
@@ -70,8 +81,13 @@ export function useMarkdownWindows(source: MarkdownSource): MarkdownWindows {
     [source, state],
   );
 
+  const hold = useCallback((from: number, to: number) => {
+    holding.current = [from, to];
+  }, []);
+
   // An ask starts once per text; later asks come from the reader's view.
   const begin = useEffectEvent(() => {
+    if (!enabled) return;
     if (source.kind === "transcript")
       reference.current = { ref: source.ref, sha256: source.sha256 };
     ask(source.kind === "transcript" ? (source.start ?? 0) : 0);
@@ -88,8 +104,10 @@ export function useMarkdownWindows(source: MarkdownSource): MarkdownWindows {
     windows: state.windows,
     byteLength: state.byteLength,
     held: state.held,
+    facts: state.facts,
     error: state.error,
     ask,
+    hold,
     retry: () => {
       setState((current) => ({ ...current, error: undefined }));
       ask(last.current);
@@ -102,11 +120,13 @@ type State = {
   readonly windows: readonly ReaderWindow[];
   readonly byteLength: number;
   readonly held: ReadonlyMap<string, string>;
+  readonly facts: ReadonlyMap<number, MarkdownFact>;
   readonly definitions: number;
   readonly error: string | undefined;
 };
 type Found = Pick<State, "windows" | "byteLength"> & {
   readonly definitions: readonly MarkdownDefinition[];
+  readonly facts: readonly MarkdownFact[];
   readonly count: number;
 };
 
@@ -121,6 +141,7 @@ function initial(source: MarkdownSource): State {
             text: source.text,
             context: "",
             open: [],
+            openStarts: [],
             forced: false,
             footnotes: [],
             definitions: [],
@@ -132,6 +153,7 @@ function initial(source: MarkdownSource): State {
     windows,
     byteLength: length,
     held: new Map(),
+    facts: new Map(),
     definitions: 0,
     error: undefined,
   };
@@ -154,6 +176,7 @@ async function load(
     const cuts = await cutMarkdown(source.text, signal);
     return {
       windows: cuts.windows.map((window) => readerWindow(window, source.text)),
+      facts: cuts.windows.flatMap((window) => window.facts),
       byteLength: state.byteLength,
       definitions: cuts.definitions,
       count: cuts.definitions.length,
@@ -173,6 +196,7 @@ async function load(
         if (scan.windows.length || scan.complete)
           return {
             windows: scan.windows.map((window) => readerWindow(window)),
+            facts: scan.windows.flatMap((window) => window.facts),
             byteLength: scan.byteLength,
             definitions: scan.definitions,
             count: scan.definitionCount,
@@ -192,17 +216,28 @@ async function load(
   }
 }
 
-function merged(state: State, found: Found): State {
-  const windows = new Map(state.windows.map((window) => [window.start, window]));
+// The held windows and the answer's. With `hold`, only the held windows inside it stay.
+function merged(state: State, found: Found, hold?: readonly [number, number]): State {
+  const [from, to] = hold ?? [0, Infinity];
+  const windows = new Map(
+    state.windows
+      .filter((window) => window.end > from && window.start < to)
+      .map((window) => [window.start, window]),
+  );
   for (const window of found.windows) windows.set(window.start, window);
   const held = new Map(state.held);
   for (const definition of found.definitions)
     held.set(definitionKey(definition.label), definition.markdown);
+  // Facts are numbers about blocks, bounded by the service; a new one redraws the windows of
+  // its block.
+  const facts = new Map(state.facts);
+  for (const fact of found.facts) facts.set(fact.start, fact);
   return {
     ...state,
     windows: [...windows.values()].sort((left, right) => left.start - right.start),
     byteLength: found.byteLength,
     held,
+    facts,
     definitions: Math.max(state.definitions, found.count),
     error: undefined,
   };

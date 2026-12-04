@@ -38,6 +38,12 @@ pub struct MarkdownWindow {
     pub context: String,
     /// The blocks open at the window's start, which continue the window before's.
     pub open: Vec<MarkdownContainer>,
+    /// The byte where each block of `open` starts, which names it in `facts`.
+    pub open_starts: Vec<SafeCount>,
+    /// What the scan has learned so far, past the window, about the blocks open at its start
+    /// or its end: a list that turns loose, a paragraph that turns into a heading, a table's
+    /// column widths.
+    pub facts: Vec<MarkdownFact>,
     /// Whether the window's start is a cut taken because no other cut fell within two
     /// windows. The reader checks every cut; this one never ends a run drawn as source.
     pub forced: bool,
@@ -54,6 +60,22 @@ pub struct MarkdownWindow {
     /// The window's text; absent where the browser holds the text and slices it itself.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
+}
+
+/// A late fact about the block that starts at `start`.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[derive(schemars::JsonSchema)]
+pub struct MarkdownFact {
+    pub start: SafeCount,
+    /// A list with a blank line between its items somewhere.
+    pub loose: bool,
+    /// A paragraph whose last line is followed by a setext underline: the heading's level.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub heading_level: Option<u8>,
+    /// A table's column widths in characters, by the rule of a table page, over the table's
+    /// first window.
+    pub widths: Vec<u8>,
 }
 
 #[derive(Debug, Serialize)]

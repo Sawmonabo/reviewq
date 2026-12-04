@@ -32,21 +32,26 @@ export function tablePageTree(
     delete table.position;
   }
 
+  sizeColumns(table, page.widths);
+  return result;
+}
+
+/** Gives `table` a table page's look: fixed columns of `widths` characters. */
+export function sizeColumns(table: Element, widths: readonly number[]) {
   table.properties.className = ["paged-markdown-table"];
-  const total = page.widths.reduce((sum, width) => sum + width, 0);
+  const total = widths.reduce((sum, width) => sum + width, 0);
   table.properties.style = `width: max(100%, ${total}ch)`;
   table.children.unshift({
     type: "element",
     tagName: "colgroup",
     properties: {},
-    children: page.widths.map((width) => ({
+    children: widths.map((width) => ({
       type: "element",
       tagName: "col",
       children: [],
       properties: { style: `width: ${(width / total) * 100}%` },
     })),
   });
-  return result;
 }
 
 function child(element: Element, tag: string) {

@@ -3,20 +3,28 @@
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use super::Units;
 use reviewq_protocol::api::markdown::MarkdownContainer;
 
 /// The most bytes of definitions a scan holds; past them a reference shows as written.
 const MAX_DEFINITION_BYTES: usize = 64 * 1024;
+/// The most bytes of late facts a scan holds; past them a block draws as its window reads it.
+const MAX_FACT_BYTES: usize = 64 * 1024;
 /// The most bytes of footnote and reference labels a scan holds.
 const MAX_LABEL_BYTES: usize = 64 * 1024;
-/// The most checkpoints a scan holds; past them every other one is dropped.
+/// The most checkpoints a scan holds at its cuts; past them every other one is dropped.
 const MAX_CHECKPOINTS: usize = 4096;
-/// The most bytes of context lines its checkpoints hold together.
-const MAX_CHECKPOINT_CONTEXT_BYTES: usize = 256 * 1024;
-/// The longest context lines a checkpoint keeps; one with longer ones cannot be resumed from.
-const MAX_KEPT_CONTEXT_BYTES: usize = 1024;
+/// The most bytes the checkpoints at a scan's cuts hold together, each counted with its fixed
+/// part, its context lines (one copy for a run of equal ones), its open list and those
+/// blocks' starts; past them
+/// every other one is dropped. A checkpoint's context lines are at most 16 KiB, so at least 32
+/// checkpoints stay, spread over the text.
+const MAX_CHECKPOINT_BYTES: usize = 1024 * 1024;
+/// The checkpoints a read that ran out of its budget keeps, so the next ask goes on from where
+/// it stopped: the last two cuts of each of the last four reads.
+const MAX_RECENT: usize = 8;
 
 /// The definitions and labels a scan passed, in the order passed, each kept once. A scan
 /// resumed from a checkpoint sees only those passed before it, so it cuts as the first pass
@@ -30,6 +38,16 @@ pub(crate) struct Held {
     footnote_index: HashMap<String, usize>,
     referenced: HashSet<String>,
     label_bytes: usize,
+    facts: HashMap<u64, Fact>,
+    fact_bytes: usize,
+}
+
+/// What the scan learned past a window about the block that starts at a byte.
+#[derive(Clone, Default)]
+pub(crate) struct Fact {
+    pub(crate) loose: bool,
+    pub(crate) heading_level: Option<u8>,
+    pub(crate) widths: Vec<u8>,
 }
 
 impl Held {
@@ -104,6 +122,31 @@ impl Held {
         Some(*seen)
     }
 
+    /// The late fact about the block that starts at `start`.
+    pub(crate) fn fact(&self, start: u64) -> Option<&Fact> {
+        self.facts.get(&start)
+    }
+
+    /// Learns a late fact about the block that starts at `start`, inside the facts' bound.
+    pub(super) fn learn(&mut self, start: u64, learn: impl FnOnce(&mut Fact)) {
+        if !self.facts.contains_key(&start) {
+            let bytes = size_of::<(u64, Fact)>();
+            if self.fact_bytes + bytes > MAX_FACT_BYTES {
+                return;
+            }
+            self.fact_bytes += bytes;
+        }
+        let fact = self.facts.entry(start).or_default();
+        let before = fact.widths.len();
+        learn(fact);
+        let grown = fact.widths.len().saturating_sub(before);
+        if self.fact_bytes + grown > MAX_FACT_BYTES {
+            fact.widths.truncate(before);
+        } else {
+            self.fact_bytes += grown;
+        }
+    }
+
     /// Passes a reference to the link label `label`.
     pub(super) fn pass_reference(&mut self, label: &str) {
         let key = normalize(label);
@@ -129,62 +172,96 @@ struct Definition {
 #[derive(Clone, Debug)]
 pub(crate) struct Checkpoint {
     pub(crate) start: Units,
-    /// The window's context lines, or `None` when they were too long to keep, so the scan
-    /// cannot start here.
-    pub(crate) context: Option<String>,
+    /// The window's context lines, at most 16 KiB.
+    pub(crate) context: Arc<str>,
     pub(crate) open: Vec<MarkdownContainer>,
+    /// The byte where each block of `open` starts.
+    pub(crate) starts: Vec<u64>,
     pub(crate) forced: bool,
     pub(crate) definitions: usize,
     pub(crate) footnotes: usize,
 }
 
-/// The checkpoints of one text in order, thinned to stay inside their bounds.
+impl Checkpoint {
+    /// The bytes it holds, with its context lines when they are its own.
+    fn bytes(&self, shared: bool) -> usize {
+        size_of::<Self>()
+            + self.open.len() * size_of::<MarkdownContainer>()
+            + self.starts.len() * size_of::<u64>()
+            + if shared { 0 } else { self.context.len() }
+    }
+}
+
+/// The checkpoints of one text in order, thinned to stay inside their bounds, and the last
+/// cuts of reads that ran out of their budget.
 #[derive(Default)]
 pub(crate) struct Checkpoints {
     list: Vec<Checkpoint>,
-    context_bytes: usize,
+    bytes: usize,
+    recent: Vec<Checkpoint>,
 }
 
 impl Checkpoints {
-    /// Keeps `checkpoint`, a later one than every kept one.
+    /// Keeps `checkpoint`, a later one than every kept one. Context lines equal to the last
+    /// kept one's are held once.
     pub(crate) fn push(&mut self, mut checkpoint: Checkpoint) {
-        if checkpoint
-            .context
-            .as_ref()
-            .is_some_and(|context| context.len() > MAX_KEPT_CONTEXT_BYTES)
-        {
-            checkpoint.context = None;
+        let shared = self
+            .list
+            .last()
+            .is_some_and(|last| last.context == checkpoint.context);
+        if shared && let Some(last) = self.list.last() {
+            checkpoint.context = Arc::clone(&last.context);
         }
-        self.context_bytes += checkpoint.context.as_ref().map_or(0, String::len);
+        self.bytes += checkpoint.bytes(shared);
         self.list.push(checkpoint);
-        while self.list.len() > MAX_CHECKPOINTS || self.context_bytes > MAX_CHECKPOINT_CONTEXT_BYTES
-        {
+        while self.list.len() > MAX_CHECKPOINTS || self.bytes > MAX_CHECKPOINT_BYTES {
             let mut index = 0;
             self.list.retain(|_| {
                 index += 1;
                 index % 2 == 1
             });
-            self.context_bytes = self
+            self.bytes = self
                 .list
                 .iter()
-                .map(|checkpoint| checkpoint.context.as_ref().map_or(0, String::len))
+                .enumerate()
+                .map(|(index, checkpoint)| {
+                    let shared = index.checked_sub(1).is_some_and(|before| {
+                        Arc::ptr_eq(&self.list[before].context, &checkpoint.context)
+                    });
+                    checkpoint.bytes(shared)
+                })
                 .sum();
         }
     }
 
-    /// The latest checkpoint the scan can start from at or before `byte`.
+    /// Keeps `checkpoint`, a cut a read passed before its budget ran out.
+    pub(crate) fn remember(&mut self, checkpoint: Checkpoint) {
+        self.recent
+            .retain(|known| known.start.byte != checkpoint.start.byte);
+        self.recent.push(checkpoint);
+        if self.recent.len() > MAX_RECENT {
+            self.recent.remove(0);
+        }
+    }
+
+    /// The latest checkpoint at or before `byte`.
     pub(crate) fn at_or_before(&self, byte: u64) -> Option<&Checkpoint> {
         let end = self
             .list
             .partition_point(|checkpoint| checkpoint.start.byte <= byte);
         self.list[..end]
-            .iter()
-            .rev()
-            .find(|checkpoint| checkpoint.context.is_some())
+            .last()
+            .into_iter()
+            .chain(
+                self.recent
+                    .iter()
+                    .filter(|checkpoint| checkpoint.start.byte <= byte),
+            )
+            .max_by_key(|checkpoint| checkpoint.start.byte)
     }
 
-    /// The latest checkpoint the scan can start from before the window that holds `byte`, so
-    /// a read from it gives that window and the one above.
+    /// The latest checkpoint before the window that holds `byte`, so a read from it gives that
+    /// window and the one above.
     pub(crate) fn before(&self, byte: u64) -> Option<&Checkpoint> {
         let held = self.at_or_before(byte)?;
         if held.start.byte == 0 {

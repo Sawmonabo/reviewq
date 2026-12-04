@@ -3,16 +3,21 @@
 
 use std::ops::Range;
 
-use satteri_pulldown_cmark::{
-    Alignment, BrokenLink, CodeBlockKind, CowStr, Event, LinkType, Parser, Tag, TagEnd,
-};
+use satteri_pulldown_cmark::{BrokenLink, CowStr, Event, LinkType, Parser, Tag, TagEnd};
 
+use super::opened::{Leaf, Opened, open};
 use super::projection::Token;
-use super::rule::{line_start, next_line};
+use super::rule::{after_empty_line, line_start, next_line};
 use super::state::Held;
 use crate::markdown::REPORT_MARKDOWN;
 use crate::markdown::is_mermaid;
 use reviewq_protocol::api::markdown::MarkdownContainer;
+
+/// The elements HTML gives no closing tag.
+const VOID_ELEMENTS: [&str; 14] = [
+    "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source",
+    "track", "wbr",
+];
 
 /// A top-level block of a parse, from the start of its first line to its end.
 pub(super) struct Block {
@@ -32,31 +37,14 @@ pub(super) enum BlockKind {
     Other,
 }
 
-/// A block or container opened before the cut limit, linked to the one it sits in.
-pub(super) struct Opened {
-    pub(super) kind: MarkdownContainer,
-    /// The marker and the spaces after it as written, for a quote, a list item, a list (its
-    /// first item's) or a footnote definition.
-    pub(super) marker: Range<usize>,
-    pub(super) leaf: Leaf,
-    pub(super) parent: Option<u32>,
-}
-
-/// What a leaf block replays ahead of a later part of it.
-pub(super) enum Leaf {
-    None,
-    Fence { indent: usize, fence: Range<usize> },
-    Indented,
-    Html(&'static str),
-    Table(Vec<Alignment>),
-}
-
 /// Where a cut may fall inside a block, with the innermost block open there.
 #[derive(Clone, Copy)]
 pub(super) struct Site {
     pub(super) at: usize,
     pub(super) kind: SiteKind,
     pub(super) top: Option<u32>,
+    /// For a site between children, how many children of `top` come before it.
+    pub(super) before: usize,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -67,6 +55,14 @@ pub(super) enum SiteKind {
     Lines,
     /// Inside a line of the leaf `top`.
     InLine,
+}
+
+/// Every site a parse passes and where each block it opened ends, for the gate that lists every
+/// cut the rule allows in a whole text.
+#[derive(Default)]
+pub(super) struct Listing {
+    pub(super) sites: Vec<Site>,
+    pub(super) ends: Vec<usize>,
 }
 
 /// A label the parse passes at a byte.
@@ -96,6 +92,12 @@ pub(super) struct Parsed {
     pub(super) site: Option<Site>,
     /// The innermost block open at the limit, for a cut inside a line.
     pub(super) at_limit: Option<u32>,
+    /// The inline spans that start at or before the limit, each from its first byte to its end:
+    /// emphasis, strong, links, code spans and inline HTML from a tag to its closing tag.
+    pub(super) spans: Vec<Range<usize>>,
+    /// The level of a heading that starts in the context lines: the paragraph they replay
+    /// turned out to be a setext heading.
+    pub(super) setext: Option<u8>,
 }
 
 /// The start of the line of each event's first byte, found from the last one's, since a parse's
@@ -128,6 +130,9 @@ struct Frame {
     html: bool,
     paragraph: bool,
     table: bool,
+    item: bool,
+    /// The paragraph a tight list item's text is, which the parser gives no event.
+    tight: bool,
 }
 
 /// Parses `text`, whose window starts at byte `window`. Sites inside blocks are listed up to
@@ -135,14 +140,15 @@ struct Frame {
 /// inline span shorter than a window that crosses it closes inside this parse and is seen open.
 /// No cut falls past `limit`, so the parse stops at the first top-level block that starts past
 /// it, and lists no definition or label past it: every block before it still has a later one.
-/// With `tokens`, it keeps the events a window's displayed text is read from.
+/// With `tokens`, it keeps the events a window's displayed text is read from; with `listing`,
+/// every site it passes.
 pub(super) fn parse(
     text: &str,
     window: usize,
     (limit, paragraph_limit): (usize, usize),
     held: &Held,
     seen: usize,
-    mut tokens: Option<&mut Vec<Token>>,
+    (mut tokens, mut listing): (Option<&mut Vec<Token>>, Option<&mut Listing>),
 ) -> Parsed {
     // The parser drops a leading byte-order mark and counts offsets without it.
     let skip = text.len() - text.trim_start_matches('\u{feff}').len();
@@ -180,9 +186,14 @@ pub(super) fn parse(
         opened: Vec::new(),
         site: None,
         at_limit: None,
+        spans: Vec::new(),
+        setext: None,
     };
+    // The table whose cells are being measured, the cell's column and its characters.
+    let mut measuring: Option<(usize, usize, u32)> = None;
     let mut frames: Vec<Frame> = Vec::new();
     let mut inline_open = 0_usize;
+    let mut html_open: Vec<(usize, String)> = Vec::new();
     let mut lines = Lines::default();
     for (event, range) in parser.into_offset_iter() {
         let range = range.start + skip..range.end + skip;
@@ -191,8 +202,21 @@ pub(super) fn parse(
         {
             tokens.push(token);
         }
+        tight_text(
+            &event,
+            (range.start, limit),
+            (&mut frames, &mut parsed.opened),
+            listing.as_deref_mut(),
+        );
         if range.start <= limit {
             parsed.at_limit = frames.iter().rev().find_map(|frame| frame.opened);
+            inline_span(&event, &range, &mut html_open, &mut parsed.spans);
+            measure(&event, &mut measuring, &mut parsed.opened);
+        }
+        if let Event::Start(Tag::Heading { level, .. }) = &event
+            && range.start < window
+        {
+            parsed.setext = Some(*level as u8);
         }
         match event {
             Event::Start(tag) => {
@@ -231,8 +255,12 @@ pub(super) fn parse(
                                     | MarkdownContainer::Table
                             )
                         });
-                    if between && line > window && line <= limit {
-                        parsed.site = Some(Site {
+                    if between
+                        && line > window
+                        && line <= limit
+                        && !after_interrupting_html(text, &parsed.blocks)
+                    {
+                        let site = Site {
                             at: line,
                             kind: if parent.table {
                                 SiteKind::Lines
@@ -240,7 +268,9 @@ pub(super) fn parse(
                                 SiteKind::Children
                             },
                             top: parent.opened,
-                        });
+                            before: parent.children,
+                        };
+                        offer(&mut parsed.site, listing.as_deref_mut(), site);
                     }
                     parent.children += 1;
                 }
@@ -265,11 +295,20 @@ pub(super) fn parse(
                     }
                 }
                 let parent = frames.iter().rev().find_map(|frame| frame.opened);
+                let index = frames
+                    .last()
+                    .map_or(0, |frame| frame.children.saturating_sub(1));
                 let opened = (block && range.start <= limit)
-                    .then(|| open(text, &tag, range.clone(), parent))
+                    .then(|| open(text, &tag, range.clone(), (&parsed.opened, parent, index)))
                     .flatten()
                     .map(|opened| {
+                        if opened.kind == MarkdownContainer::Table && range.start >= window {
+                            measuring = Some((parsed.opened.len(), 0, 0));
+                        }
                         parsed.opened.push(opened);
+                        if let Some(listing) = listing.as_deref_mut() {
+                            listing.ends.push(range.end);
+                        }
                         (parsed.opened.len() - 1) as u32
                     });
                 if let Tag::FootnoteDefinition(label) = &tag {
@@ -286,6 +325,8 @@ pub(super) fn parse(
                     html: matches!(tag, Tag::HtmlBlock),
                     paragraph: matches!(tag, Tag::Paragraph),
                     table: matches!(tag, Tag::Table(_)),
+                    item: matches!(tag, Tag::Item),
+                    tight: false,
                 });
             }
             Event::End(end) => {
@@ -308,10 +349,17 @@ pub(super) fn parse(
                 if frames.last().is_some_and(|frame| frame.code || frame.html) =>
             {
                 let top = frames.last().and_then(|frame| frame.opened);
-                line_sites(text, &range, (window, limit), top, &mut parsed.site);
+                line_sites(
+                    text,
+                    &range,
+                    (window, limit),
+                    top,
+                    (&mut parsed.site, listing.as_deref_mut()),
+                );
             }
             Event::SoftBreak | Event::HardBreak
                 if inline_open == 0
+                    && html_open.is_empty()
                     && frames
                         .iter()
                         .rev()
@@ -321,12 +369,15 @@ pub(super) fn parse(
                 if let Some(at) = next_line(text, range.start)
                     && at > window
                     && at <= paragraph_limit
+                    && !after_interrupting_html(text, &parsed.blocks)
                 {
-                    parsed.site = Some(Site {
+                    let site = Site {
                         at,
                         kind: SiteKind::Lines,
                         top: frames.iter().rev().find_map(|frame| frame.opened),
-                    });
+                        before: 0,
+                    };
+                    offer(&mut parsed.site, listing.as_deref_mut(), site);
                 }
             }
             Event::FootnoteReference(label) => {
@@ -370,30 +421,180 @@ pub(super) fn parse(
     parsed
 }
 
+/// Opens a paragraph for a tight list item's text at its first inline event, at or before
+/// `limit`, and closes it at the item's next block or its end, as the page's parser reads it.
+fn tight_text(
+    event: &Event<'_>,
+    (at, limit): (usize, usize),
+    (frames, opened): (&mut Vec<Frame>, &mut Vec<Opened>),
+    listing: Option<&mut Listing>,
+) {
+    let closes = matches!(event, Event::Start(tag) if is_block(tag))
+        || matches!(event, Event::End(TagEnd::Item) | Event::Rule);
+    if closes {
+        if frames.last().is_some_and(|frame| frame.tight)
+            && let Some(Some(index)) = frames.pop().map(|frame| frame.opened)
+            && let Some(listing) = listing
+        {
+            listing.ends[index as usize] = at;
+        }
+        return;
+    }
+    if matches!(event, Event::End(_)) || !frames.last().is_some_and(|frame| frame.item) {
+        return;
+    }
+    let parent = frames.last().and_then(|frame| frame.opened);
+    let index = (at <= limit).then(|| {
+        opened.push(Opened {
+            kind: MarkdownContainer::Paragraph,
+            marker: at..at,
+            leaf: Leaf::None,
+            parent,
+            number: None,
+            loose: false,
+            widths: Vec::new(),
+        });
+        if let Some(listing) = listing {
+            listing.ends.push(usize::MAX);
+        }
+        (opened.len() - 1) as u32
+    });
+    frames.push(Frame {
+        opened: index,
+        children: 0,
+        block: true,
+        code: false,
+        html: false,
+        paragraph: true,
+        table: false,
+        item: false,
+        tight: true,
+    });
+}
+
+/// Counts the characters of each cell of the table `measuring` names into its widths: a cell's
+/// width is its text and code characters and two more, from 8 to 56.
+fn measure(event: &Event<'_>, measuring: &mut Option<(usize, usize, u32)>, opened: &mut [Opened]) {
+    let Some((table, column, count)) = measuring else {
+        return;
+    };
+    match event {
+        Event::Start(Tag::TableHead | Tag::TableRow) => *column = 0,
+        Event::Start(Tag::TableCell) => *count = 0,
+        Event::Text(text) | Event::Code(text) => {
+            *count += text.encode_utf16().count() as u32;
+        }
+        Event::End(TagEnd::TableCell) => {
+            if let Some(table) = opened.get_mut(*table) {
+                if table.widths.len() <= *column {
+                    table.widths.resize(*column + 1, 8);
+                }
+                let width = (*count + 2).clamp(8, 56) as u8;
+                table.widths[*column] = table.widths[*column].max(width);
+            }
+            *column += 1;
+        }
+        Event::End(TagEnd::Table) => *measuring = None,
+        _ => {}
+    }
+}
+
+/// Keeps the span `event` closes or is, and the inline HTML tags still open in a leaf.
+fn inline_span(
+    event: &Event<'_>,
+    range: &Range<usize>,
+    html_open: &mut Vec<(usize, String)>,
+    spans: &mut Vec<Range<usize>>,
+) {
+    match event {
+        Event::Start(tag) if !is_block(tag) => spans.push(range.clone()),
+        Event::Code(_) => spans.push(range.clone()),
+        Event::InlineHtml(html) => {
+            let tag = html.trim();
+            if let Some(closing) = tag.strip_prefix("</") {
+                let name = tag_name(closing);
+                if let Some(index) = html_open.iter().rposition(|(_, open)| *open == name) {
+                    spans.push(html_open[index].0..range.end);
+                    html_open.truncate(index);
+                }
+            } else if let Some(opening) = tag.strip_prefix('<')
+                && !tag.ends_with("/>")
+            {
+                let name = tag_name(opening);
+                if !name.is_empty() && !VOID_ELEMENTS.contains(&name.as_str()) {
+                    html_open.push((range.start, name));
+                }
+            }
+        }
+        Event::End(TagEnd::Paragraph | TagEnd::Heading(_) | TagEnd::TableCell) => {
+            html_open.clear();
+        }
+        _ => {}
+    }
+}
+
+/// The lowercase element name an HTML tag's text starts with, after its `<` or `</`.
+fn tag_name(rest: &str) -> String {
+    rest.split(|ch: char| !ch.is_ascii_alphanumeric() && ch != '-')
+        .next()
+        .filter(|name| name.starts_with(|ch: char| ch.is_ascii_alphabetic()))
+        .unwrap_or_default()
+        .to_ascii_lowercase()
+}
+
+/// Whether the top-level block being read follows an HTML block that began on the line after
+/// the block before it. The parser lets such a block end a paragraph where the page's parser
+/// may read the line as part of the paragraph and the HTML that follows as running on, so no
+/// cut falls inside the next block, as none falls at its start.
+fn after_interrupting_html(text: &str, blocks: &[Block]) -> bool {
+    let [.., html, _] = blocks else {
+        return false;
+    };
+    html.kind == BlockKind::Html && html.start > 0 && !after_empty_line(text, html.start)
+}
+
+/// Keeps `site` as the latest, and lists it.
+fn offer(latest: &mut Option<Site>, listing: Option<&mut Listing>, site: Site) {
+    *latest = Some(site);
+    if let Some(listing) = listing {
+        listing.sites.push(site);
+    }
+}
+
 /// Each line start inside `range` of a code or HTML block's text, at or before `limit`, as a
-/// site between two of its lines.
+/// site between two of its lines: the latest, or with `listing` each one.
 fn line_sites(
     text: &str,
     range: &Range<usize>,
     (window, limit): (usize, usize),
     top: Option<u32>,
-    site: &mut Option<Site>,
+    (latest, listing): (&mut Option<Site>, Option<&mut Listing>),
 ) {
     if range.start > limit {
         return;
     }
     let end = range.end.min(limit);
-    if let Some(index) = text[range.start..end].rfind(['\n', '\r'])
-        && let Some(at) = next_line(text, range.start + index)
-        && at > window
-        && at < range.end
-        && at <= limit
-    {
-        *site = Some(Site {
+    let site = |at: usize| {
+        (at > window && at < range.end && at <= limit).then_some(Site {
             at,
             kind: SiteKind::Lines,
             top,
-        });
+            before: 0,
+        })
+    };
+    if let Some(listing) = listing {
+        for (index, _) in text[range.start..end].match_indices(['\n', '\r']) {
+            if let Some(found) = next_line(text, range.start + index).and_then(site)
+                && listing.sites.last().is_none_or(|last| last.at != found.at)
+            {
+                listing.sites.push(found);
+            }
+        }
+    }
+    if let Some(index) = text[range.start..end].rfind(['\n', '\r'])
+        && let Some(found) = next_line(text, range.start + index).and_then(site)
+    {
+        *latest = Some(found);
     }
 }
 
@@ -428,114 +629,6 @@ fn block_kind(text: &str, line: usize, tag: &Tag<'_>) -> BlockKind {
         },
         _ => BlockKind::Other,
     }
-}
-
-/// The container or leaf `tag` opens at `range`, with what replays it.
-fn open(text: &str, tag: &Tag<'_>, range: Range<usize>, parent: Option<u32>) -> Option<Opened> {
-    let at = range.start;
-    let (kind, marker, leaf) = match tag {
-        Tag::BlockQuote(_) => {
-            let rest = &text[at..];
-            let width = usize::from(rest.starts_with('>'))
-                + usize::from(rest[1.min(rest.len())..].starts_with([' ', '\t']));
-            (MarkdownContainer::Quote, at..at + width, Leaf::None)
-        }
-        Tag::List(..) => (MarkdownContainer::List, item_marker(text, at), Leaf::None),
-        Tag::Item => (MarkdownContainer::Item, item_marker(text, at), Leaf::None),
-        Tag::FootnoteDefinition(_) => {
-            let end = text[at..].find("]:").map_or(at, |index| at + index + 2);
-            let end = end + usize::from(text[end..].starts_with(' '));
-            (MarkdownContainer::Footnote, at..end, Leaf::None)
-        }
-        Tag::Paragraph => (MarkdownContainer::Paragraph, at..at, Leaf::None),
-        Tag::CodeBlock(CodeBlockKind::Fenced(_)) => {
-            let line = line_start(text, at);
-            let spaces = text[at..].bytes().take_while(|byte| *byte == b' ').count();
-            let start = at + spaces;
-            let indent = if spaces > 0 {
-                spaces
-            } else {
-                text[line..at]
-                    .bytes()
-                    .rev()
-                    .take_while(|byte| *byte == b' ')
-                    .count()
-                    .min(3)
-            };
-            let fence = text.as_bytes().get(start).copied().unwrap_or(b'`');
-            let length = text[start..]
-                .bytes()
-                .take_while(|byte| *byte == fence)
-                .count();
-            (
-                MarkdownContainer::Code,
-                at..at,
-                Leaf::Fence {
-                    indent,
-                    fence: start..start + length.max(3).min(text.len() - start),
-                },
-            )
-        }
-        Tag::CodeBlock(CodeBlockKind::Indented) => {
-            (MarkdownContainer::Code, at..at, Leaf::Indented)
-        }
-        Tag::HtmlBlock => (
-            MarkdownContainer::Html,
-            at..at,
-            Leaf::Html(html_opener(&text[at..])),
-        ),
-        Tag::Table(alignments) => (
-            MarkdownContainer::Table,
-            at..at,
-            Leaf::Table(alignments.clone()),
-        ),
-        _ => return None,
-    };
-    Some(Opened {
-        kind,
-        marker,
-        leaf,
-        parent,
-    })
-}
-
-/// A list item's marker at `at` and the spaces after it, as written: those spaces set the
-/// item's content column, unless there are five or more or nothing follows, when one does.
-fn item_marker(text: &str, at: usize) -> Range<usize> {
-    let rest = &text[at..];
-    let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
-    let width = if digits > 0 { digits + 1 } else { 1 };
-    let after = &rest[width.min(rest.len())..];
-    let spaces = after.bytes().take_while(|byte| *byte == b' ').count();
-    let blank = after[spaces..].starts_with(['\n', '\r']) || after.len() == spaces;
-    let spaces = if spaces >= 5 || blank { 1 } else { spaces };
-    at..(at + width + spaces).min(text.len())
-}
-
-/// A bare opener of the HTML block kind that `line` starts.
-fn html_opener(line: &str) -> &'static str {
-    let line = line.trim_start_matches(' ');
-    let lower = line
-        .get(..10.min(line.len()))
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    for (prefix, opener) in [
-        ("<pre", "<pre>"),
-        ("<script", "<script>"),
-        ("<style", "<style>"),
-        ("<textarea", "<textarea>"),
-        ("<!--", "<!--"),
-        ("<?", "<?"),
-        ("<![cdata[", "<![CDATA["),
-    ] {
-        if lower.starts_with(prefix) {
-            return opener;
-        }
-    }
-    if lower.starts_with("<!") {
-        return "<!X";
-    }
-    "<div>"
 }
 
 /// A definition as one line the browser puts ahead of a window that uses its label.

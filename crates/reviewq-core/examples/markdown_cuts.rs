@@ -1,13 +1,15 @@
 //! Cuts each text of the case file `make markdown-cuts` writes with the service's cutter, at the
 //! real window size, and writes the windows: one JSON object per line, `{"name", "windows",
-//! "definitions", "shown"}`. `shown` holds, for each window, the text it shows by the scan's
-//! projection on the parser's events and by markdown-rs (`null` where it refuses), which the
-//! browser's check compares with the text the page draws.
+//! "definitions", "shown", "allowed", "opens"}`. `shown` holds, for each window, the text it
+//! shows by the scan's projection on the parser's events and by markdown-rs (`null` where it
+//! refuses), which the browser's check compares with the text the page draws. `allowed` lists
+//! every cut the rule allows in the whole text, each `[UTF-16 offset, kind, index in opens]`,
+//! and `opens` the lists of blocks open at them.
 
 use std::io::{BufRead, BufReader, BufWriter, Write};
 use std::ops::Range;
 
-use reviewq_core::markdown::{Scan, displayed_markdown};
+use reviewq_core::markdown::{AllowedKind, Scan, allowed_cuts, displayed_markdown};
 use serde_json::{Value, json};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -26,14 +28,43 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             runtime.block_on(reviewq_core::markdown::cut_posted(text.as_bytes().to_vec()))?;
         let cuts = serde_json::to_value(cuts)?;
         let shown = shown(text, &cuts["windows"])?;
+        let (allowed, opens) = allowed(text)?;
         writeln!(
             written,
             "{}",
-            json!({ "name": case["name"], "windows": cuts["windows"], "definitions": cuts["definitions"], "shown": shown })
+            json!({ "name": case["name"], "windows": cuts["windows"], "definitions": cuts["definitions"], "shown": shown, "allowed": allowed, "opens": opens })
         )?;
     }
     written.flush()?;
     Ok(())
+}
+
+/// Every cut the rule allows in `text`, at its UTF-16 offset, and the lists of open blocks they
+/// name by index.
+fn allowed(text: &str) -> Result<(Vec<Value>, Vec<Value>), Box<dyn std::error::Error>> {
+    let mut opens: Vec<Value> = Vec::new();
+    let mut allowed = Vec::new();
+    let (mut byte, mut utf16) = (0, 0);
+    for cut in allowed_cuts(text) {
+        utf16 += text[byte..cut.byte].encode_utf16().count();
+        byte = cut.byte;
+        let open = serde_json::to_value(&cut.open)?;
+        let index = opens
+            .iter()
+            .position(|known| *known == open)
+            .unwrap_or_else(|| {
+                opens.push(open);
+                opens.len() - 1
+            });
+        let kind = match cut.kind {
+            AllowedKind::TopLevel => "top",
+            AllowedKind::Children => "children",
+            AllowedKind::Lines => "lines",
+            AllowedKind::InLine => "inline",
+        };
+        allowed.push(json!([utf16, kind, index]));
+    }
+    Ok((allowed, opens))
 }
 
 /// Each window's displayed text by the scan's projection and by markdown-rs.
@@ -42,7 +73,7 @@ fn shown(text: &str, windows: &Value) -> Result<Vec<Value>, Box<dyn std::error::
     let mut read =
         |range: Range<u64>| Ok(text.as_bytes()[range.start as usize..range.end as usize].to_vec());
     let mut scan = Scan::new(length);
-    scan.advance(length, u64::MAX, &mut read)?;
+    scan.advance(length, &mut { u64::MAX }, &mut read)?;
     let mut projected = Vec::new();
     scan.shown(0..length, &mut read, &mut |window| {
         projected.push((window.start, window.displayed));
