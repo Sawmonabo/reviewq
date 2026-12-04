@@ -59,6 +59,7 @@ mod dispositions;
 mod draft_pages;
 mod field_checks;
 pub(crate) mod findings;
+mod outline;
 pub mod passes;
 pub(crate) mod publishing;
 mod quotes;

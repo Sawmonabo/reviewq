@@ -18,6 +18,8 @@ use reviewq_protocol::tools::deadlines::LONG;
 use tokio::sync::Semaphore;
 
 pub(crate) use cutter::browser_nodes;
+pub use find::{WindowFind, WindowHit};
+pub use projection::{Displayed, Reading, Run};
 pub(crate) use rule::{Marker, context_sensitive_marker};
 
 use crate::Error;
@@ -27,6 +29,8 @@ use state::{Checkpoints, Held};
 mod context;
 mod cutter;
 mod events;
+mod find;
+mod projection;
 mod rule;
 mod state;
 
@@ -204,10 +208,66 @@ impl Scan {
         Ok(windows)
     }
 
+    /// Each window that ends past `bytes.start` and starts before `bytes.end`, with the text it
+    /// shows, read again from the checkpoint before. `each` answers whether to go on. The
+    /// scan's front must be past `bytes.end`, or the text complete.
+    pub fn shown(
+        &self,
+        bytes: Range<u64>,
+        read: &mut impl FnMut(Range<u64>) -> Result<Vec<u8>, Error>,
+        each: &mut impl FnMut(ShownWindow) -> bool,
+    ) -> Result<(), Error> {
+        let Some(checkpoint) = self.checkpoints.before(bytes.start) else {
+            return Ok(());
+        };
+        let mut scanner = Scanner::resume(checkpoint)
+            .ok_or(Error::Internal)?
+            .projecting();
+        let mut held = self.held.clone();
+        let mut pieces = Pieces::default();
+        let mut going = true;
+        let mut take = |cut: Cut, going: &mut bool| {
+            if !*going || cut.end.byte <= bytes.start {
+                return;
+            }
+            if cut.start.byte >= bytes.end {
+                *going = false;
+                return;
+            }
+            let inline = !cut.context.is_empty() && !cut.context.ends_with(['\n', '\r']);
+            *going = each(ShownWindow {
+                start: cut.start.byte,
+                end: cut.end.byte,
+                joined: if inline { "" } else { "\n" },
+                displayed: cut.displayed.unwrap_or_default(),
+            });
+        };
+        while going {
+            let from = scanner.read_to() + pieces.carried();
+            if from >= self.byte_length {
+                scanner.finish(&mut held, &mut |cut, _| take(cut, &mut going));
+                break;
+            }
+            let to = (from + PIECE_BYTES).min(self.byte_length);
+            let piece = pieces.decode(read(from..to)?, to == self.byte_length)?;
+            scanner.push(&piece, &mut held, &mut |cut, _| take(cut, &mut going));
+        }
+        Ok(())
+    }
+
     /// The definitions passed from `from` on, and how many the scan holds.
     pub fn definitions(&self, from: usize) -> (Vec<MarkdownDefinition>, usize) {
         definitions(&self.held, from)
     }
+}
+
+/// A window with the text it shows, and what the reader shows across the cut at its start: a
+/// line break, or nothing for a cut inside a line.
+pub struct ShownWindow {
+    pub start: u64,
+    pub end: u64,
+    pub joined: &'static str,
+    pub displayed: Displayed,
 }
 
 /// A text read in byte ranges, decoded with any character split at a range's end carried to
@@ -238,6 +298,83 @@ impl Pieces {
             Err(_) => return Err(Error::CursorExpired),
         }
         String::from_utf8(bytes).map_err(|_| Error::CursorExpired)
+    }
+}
+
+/// A text cut as it is read in pieces, for a reader that keeps nothing between asks: each
+/// window, without its text, comes with its text once the window after it is found.
+pub struct Cutting {
+    held: Held,
+    scanner: Scanner,
+    last: Option<(Cut, String)>,
+}
+
+impl Cutting {
+    pub fn new() -> Self {
+        Self {
+            held: Held::default(),
+            scanner: Scanner::new(),
+            last: None,
+        }
+    }
+
+    /// Takes the next piece of the text, and gives each window it completes with its text.
+    pub fn push(
+        &mut self,
+        piece: &str,
+        each: &mut impl FnMut(MarkdownWindow, String) -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        let mut found = Vec::new();
+        self.scanner.push(piece, &mut self.held, &mut |cut, text| {
+            found.push((cut, text.to_owned()));
+        });
+        self.give(found, each)
+    }
+
+    /// Ends the text, gives its last windows, and answers the definitions it passed.
+    pub fn finish(
+        &mut self,
+        each: &mut impl FnMut(MarkdownWindow, String) -> Result<(), Error>,
+    ) -> Result<Vec<MarkdownDefinition>, Error> {
+        let mut found = Vec::new();
+        self.scanner.finish(&mut self.held, &mut |cut, text| {
+            found.push((cut, text.to_owned()));
+        });
+        self.give(found, each)?;
+        if let Some((cut, text)) = self.last.take() {
+            each(project(&self.held, &cut, None, None)?, text)?;
+        }
+        Ok(definitions(&self.held, 0).0)
+    }
+
+    /// Whether a reference to `label` was passed; once the text ends, anywhere in it.
+    pub fn referenced(&self, label: &str) -> bool {
+        self.held.referenced(label)
+    }
+
+    fn give(
+        &mut self,
+        found: Vec<(Cut, String)>,
+        each: &mut impl FnMut(MarkdownWindow, String) -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        for (cut, text) in found {
+            if let Some((before, before_text)) = self.last.take() {
+                let line = first_line(&text);
+                let mut window = project(&self.held, &before, None, Some((&cut, Some(line))))?;
+                if let Some(next_line) = &mut window.next_line {
+                    next_line.text = None;
+                }
+                each(window, before_text)?;
+            }
+            self.last = Some((cut, text));
+        }
+        Ok(())
+    }
+}
+
+impl Default for Cutting {
+    fn default() -> Self {
+        Self::new()
     }
 }
 

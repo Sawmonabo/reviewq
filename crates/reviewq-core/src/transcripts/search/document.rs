@@ -7,6 +7,7 @@ use reviewq_utils::wait::{self, Budget};
 
 use super::matches::Matches;
 use super::scan::MatchSource;
+use super::scanned;
 use super::{DocumentMatch, DocumentMatchMode, SearchPoint};
 use crate::Error;
 use crate::markdown::{MAX_INDEXED_BYTES, displayed_document, displayed_markdown};
@@ -89,6 +90,7 @@ pub fn project(window: Window) -> Projection {
             hash,
             byte_start: bytes.start,
             mode,
+            scanned: None,
         },
         text,
         previous,
@@ -139,7 +141,7 @@ pub fn occurrences(
 
 pub(super) fn scan(matches: &mut Matches<'_>, reader: &MatchSource<'_, '_>) -> Result<bool, Error> {
     if matches.body.bytes > MAX_INDEXED_BYTES {
-        return Ok(false);
+        return scanned::search(matches, reader);
     }
     let offset = matches.point.window.unwrap_or_else(|| {
         if matches.reverse {
@@ -165,7 +167,7 @@ pub(super) fn scan(matches: &mut Matches<'_>, reader: &MatchSource<'_, '_>) -> R
         Err(error) => return Err(error),
     };
     if projection.literal_body {
-        return Ok(false);
+        return scanned::search(matches, reader);
     }
     if matches
         .point

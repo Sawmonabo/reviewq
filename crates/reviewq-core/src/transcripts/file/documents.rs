@@ -273,6 +273,29 @@ pub fn scan_step(
     Ok(answer)
 }
 
+/// What `use_text` makes of the text of the document `reference` names, given its hash, its
+/// length and a reader of its byte ranges.
+pub fn with_text<T>(
+    slot: &mut Option<Prepared>,
+    source: &FileSource,
+    reference: &FileContentRef,
+    cancel: &AtomicBool,
+    use_text: impl FnOnce(
+        &ReportHash,
+        u64,
+        &mut dyn FnMut(Range<u64>) -> Result<Vec<u8>, Error>,
+    ) -> Result<T, Error>,
+) -> Result<T, Error> {
+    let prepared = prepared(slot, source, reference, cancel)?;
+    let answer = use_text(
+        prepared.index.hash(),
+        prepared.index.byte_length(),
+        &mut |bytes| read_bytes(prepared, source, bytes, cancel),
+    )?;
+    scan::verify_observation(source, &prepared.observed)?;
+    Ok(answer)
+}
+
 /// The answer of a scan ask whose steps ended before it passed the asked byte.
 pub fn scan_behind(entry: &Option<Scan>, query: &ScanQuery) -> Result<MarkdownScan, Error> {
     let scan = entry.as_ref().ok_or(Error::Unavailable)?;

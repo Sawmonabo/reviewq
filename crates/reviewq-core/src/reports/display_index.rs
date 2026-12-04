@@ -15,7 +15,7 @@ use crate::markdown::{
 };
 use crate::{Core, Error};
 
-mod cards;
+pub(super) mod cards;
 mod spans;
 mod window;
 

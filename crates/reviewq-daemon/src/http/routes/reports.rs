@@ -127,6 +127,15 @@ struct TableQuery {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct ScanQuery {
+    sha256: String,
+    after: Option<u64>,
+    from: Option<u64>,
+    to: Option<u64>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct WindowQuery {
     sha256: String,
     byte_offset: Option<u64>,
@@ -164,6 +173,10 @@ pub(crate) fn routes() -> Router<Arc<ApiState>> {
         .route(
             "/runs/{run_id}/report/versions/{receipt}/table",
             get(read_table),
+        )
+        .route(
+            "/runs/{run_id}/report/versions/{receipt}/scan",
+            get(read_scan),
         )
         .route(
             "/runs/{run_id}/report/versions/{receipt}/quote/resolve",
@@ -585,6 +598,34 @@ async fn read_table(
         .read_table(actor, run, reference, query.byte_offset)
         .await?;
     Ok(Json(success(stored.value, stored.cursor)?))
+}
+
+/// A report past the reader's limits: its outline after a row, or one group's bytes.
+async fn read_scan(
+    State(entry): State<Arc<ApiState>>,
+    BrowserRead(actor): BrowserRead,
+    Path((run, receipt)): Path<(String, String)>,
+    Query(query): Query<ScanQuery>,
+) -> Result<Response, ApiError> {
+    let run: RunId = parse(&run)?;
+    let reference = ReportReference {
+        receipt_id: parse(&receipt)?,
+        sha256: parse(&query.sha256)?,
+    };
+    let reports = entry.core.reports();
+    Ok(match (query.after, query.from, query.to) {
+        (after, None, None) => {
+            let outline = reports
+                .scan_outline(actor, run, reference, after.unwrap_or(0))
+                .await?;
+            Json(success(outline.value, outline.cursor)?).into_response()
+        }
+        (None, Some(from), Some(to)) => {
+            let text = reports.scan_text(actor, run, reference, from..to).await?;
+            Json(success(text.value, text.cursor)?).into_response()
+        }
+        _ => return Err(Error::InvalidRequest.into()),
+    })
 }
 
 /// Version-bound browser cursors and the accepted Findings window projection.

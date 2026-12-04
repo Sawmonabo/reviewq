@@ -385,6 +385,14 @@ fn registry() -> Result<Registry, Box<dyn Error>> {
     registry.response::<Success<reports::ReportWindow>>("reports", "ReportWindowResponse")?;
     registry
         .response::<reports::table::ReportTableResponse>("reports::table", "ReportTableResponse")?;
+    registry.response::<reports::outline::ReportOutlineResponse>(
+        "reports::outline",
+        "ReportOutlineResponse",
+    )?;
+    registry.response::<reports::outline::ReportScanTextResponse>(
+        "reports::outline",
+        "ReportScanTextResponse",
+    )?;
     registry.response::<Success<reports::ReportContext>>("reports", "ReportContextResponse")?;
     registry.request::<reports::FeedbackRequest>("reports", "ReportFeedbackRequest")?;
     registry.request::<reports::DispositionRequest>("reports", "ReportDispositionRequest")?;

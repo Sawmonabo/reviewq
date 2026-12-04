@@ -34,6 +34,7 @@ labelled!(
         Canonical => "canonical",
         TableBody => "table_body",
         Source => "source",
+        Scanned => "scanned",
     }
 );
 

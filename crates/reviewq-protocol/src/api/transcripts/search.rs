@@ -42,6 +42,14 @@ pub struct TranscriptSearchDocument {
     pub sha256: ReportHash,
     pub byte_start: SafeCount,
     pub mode: TranscriptSearchDocumentMode,
+    /// For a scanned hit: the window after the cut it crosses, where `endUtf16` counts.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_window_start: Option<SafeCount>,
+    /// For a scanned hit: its source bytes, where its window's text has pieces.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_start: Option<SafeCount>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_end: Option<SafeCount>,
 }
 
 #[derive(Serialize)]

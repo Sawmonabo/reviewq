@@ -221,7 +221,7 @@ export type TranscriptPageResponse = Success;
  * This interface was referenced by `ApiSchema`'s JSON-Schema
  * via the `definition` "TranscriptSearchDocumentMode".
  */
-export type TranscriptSearchDocumentMode = "window" | "canonical" | "table_body" | "source";
+export type TranscriptSearchDocumentMode = "window" | "canonical" | "table_body" | "source" | "scanned";
 /**
  * This interface was referenced by `ApiSchema`'s JSON-Schema
  * via the `definition` "ChildResultFailure".
@@ -512,7 +512,16 @@ export interface TranscriptSearchDestination {
 export interface TranscriptSearchDocument {
   byteStart: SafeCount;
   mode: TranscriptSearchDocumentMode;
+  /**
+   * For a scanned hit: the window after the cut it crosses, where `endUtf16` counts.
+   */
+  nextWindowStart?: SafeCount | null;
   sha256: ReportHash;
+  sourceEnd?: SafeCount | null;
+  /**
+   * For a scanned hit: its source bytes, where its window's text has pieces.
+   */
+  sourceStart?: SafeCount | null;
   [k: string]: unknown;
 }
 /**

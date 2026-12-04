@@ -16,12 +16,14 @@ pub use search::NoteSearchQuery;
 use super::discussions::{DiscussionScope, check_discussions, discussion, project_anchor};
 use super::{Changes, SelectedSource, parse_review, patch_revision, read_source, valid_revision};
 use crate::actor::Actor;
-use crate::markdown::displayed_markdown;
+use crate::markdown::{WindowHit, displayed_markdown};
 use crate::providers::git_hosting::discussions::{DiscussionDraft, DiscussionTarget, NoteAddress};
 use crate::providers::link_base;
 use crate::queue::{DiscussionInvalidation, discussion_epoch, invalidate_discussions};
-use crate::search::TextMatch;
+use crate::search::{Literal, TextMatch, TextPoint};
 use crate::settings;
+use crate::transcripts::search::ScannedPlace;
+use crate::transcripts::search::scanned::{self, PageAsk};
 use crate::{Core, Error};
 
 mod search;
@@ -104,6 +106,10 @@ pub(super) struct Witness {
     pub(super) start: usize,
     pub(super) end: usize,
     pub(super) ordinal: usize,
+    /// For a note past the reader's limits, matched in its windows' text: the window `start`
+    /// counts in, and the rest of the hit's place.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) scanned: Option<(u64, ScannedPlace)>,
 }
 
 #[derive(Deserialize)]
@@ -122,6 +128,7 @@ pub(super) struct Hit {
 }
 
 pub(super) struct NoteOccurrence {
+    pub(super) scanned: Option<(u64, ScannedPlace)>,
     pub(super) span: TextMatch,
     pub(super) matched: String,
     pub(super) ordinal: usize,
@@ -218,12 +225,78 @@ pub(super) fn note_occurrence(text: &str, span: TextMatch) -> NoteOccurrence {
         .count();
     let highlight_start = text[left..start].encode_utf16().count();
     NoteOccurrence {
+        scanned: None,
         span,
         matched: matched.to_owned(),
         ordinal,
         snippet: text[left..right].to_owned(),
         highlight_start,
         highlight_end: highlight_start + span.end.utf16 - span.start.utf16,
+    }
+}
+
+/// Every hit of `query` in `source`, a note past the reader's limits, matched in the text its
+/// windows show, and whether a window was matched as written. `None` when the scan panicked.
+pub(super) fn scanned_hits(source: &str, query: &Literal) -> Option<(Vec<WindowHit>, bool)> {
+    let mut hits = Vec::new();
+    let mut partial = false;
+    let mut at = None;
+    let mut entry = None;
+    loop {
+        let found = scanned::page(
+            &mut entry,
+            source.len() as u64,
+            &mut |bytes| {
+                source
+                    .as_bytes()
+                    .get(bytes.start as usize..bytes.end as usize)
+                    .map(<[u8]>::to_vec)
+                    .ok_or(Error::CursorExpired)
+            },
+            &PageAsk {
+                query,
+                at,
+                reverse: false,
+                available: usize::MAX,
+                budget: u64::MAX,
+            },
+        )
+        .ok()??;
+        partial |= found.partial;
+        hits.extend(found.hits.into_iter().map(|(hit, _)| hit));
+        at = found.next;
+        if at.is_none() {
+            return Some((hits, partial));
+        }
+    }
+}
+
+/// The occurrence a scanned hit shows in a note's results.
+pub(super) fn scanned_occurrence(hit: WindowHit) -> NoteOccurrence {
+    let highlight_start = hit.before.encode_utf16().count();
+    let length = hit.matched.encode_utf16().count();
+    let point = |utf16: u64| TextPoint {
+        byte: 0,
+        utf16: utf16 as usize,
+    };
+    NoteOccurrence {
+        scanned: Some((
+            hit.window_start,
+            ScannedPlace {
+                next_window_start: hit.next_window_start,
+                source_start: hit.source_start,
+                source_end: hit.source_end,
+            },
+        )),
+        span: TextMatch {
+            start: point(hit.displayed_start),
+            end: point(hit.displayed_end),
+        },
+        snippet: format!("{}{}{}", hit.before, hit.matched, hit.after),
+        matched: hit.matched,
+        ordinal: 0,
+        highlight_start,
+        highlight_end: highlight_start + length,
     }
 }
 
@@ -295,6 +368,20 @@ fn resolve(
 }
 
 fn verify_occurrence(source: &str, witness: &Witness) -> Result<(), Error> {
+    if let Some((window, _)) = witness.scanned {
+        let query = Literal::new(&witness.matched).ok_or(Error::CursorExpired)?;
+        let (hits, _) = scanned_hits(source, &query).ok_or(Error::CursorExpired)?;
+        return hits
+            .iter()
+            .any(|hit| {
+                hit.window_start == window
+                    && hit.displayed_start == witness.start as u64
+                    && hit.displayed_end == witness.end as u64
+                    && hit.matched == witness.matched
+            })
+            .then_some(())
+            .ok_or(Error::CursorExpired);
+    }
     let displayed = displayed_markdown(source).ok_or(Error::CursorExpired)?;
     if witness.end <= witness.start
         || !displayed

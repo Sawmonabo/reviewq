@@ -5,6 +5,7 @@ import type { RootContent } from "hast";
 import type { ReportSummary } from "../../../api/generated/reports";
 import { DiagramDisplayContext } from "../../../components/markdown/diagram-cache";
 import { MarkdownTree } from "../../../components/markdown/MarkdownTree";
+import { MAX_MARKDOWN_NODES } from "../../../components/markdown/parse-markdown";
 import { REPORT_JUMP, bookmarkAt, readBookmark, restoreBookmark } from "./report-position";
 import { saveValue } from "../../../lib/view-preferences";
 import {
@@ -134,7 +135,11 @@ export function RichReport({
         indexes.add(destination);
         if (nextGroup !== undefined) indexes.add(nextGroup);
       }
-      return [...indexes].sort((a, b) => a - b);
+      return withinNodes(
+        [...indexes].sort((a, b) => a - b),
+        value,
+        (index) => latestReader.current.prepared(index),
+      );
     },
     [pinned, restoreIndex, focused, stage, destination, nextGroup],
   );
@@ -626,4 +631,37 @@ function blockIndex(node: Node) {
   const author = parentElement(node)?.closest(".report-authored");
   const value = author?.closest<HTMLElement>("[data-report-block]")?.dataset.reportBlock;
   return value === undefined ? -1 : Number(value);
+}
+
+// The drawn and pinned groups hold at most `MAX_MARKDOWN_NODES` nodes together: groups past the
+// visible ones are left out, the farthest first, once the bound is passed.
+function withinNodes(
+  indexes: number[],
+  value: Parameters<typeof defaultRangeExtractor>[0],
+  prepared: (index: number) => PreparedGroup | undefined,
+) {
+  const count = (index: number) => {
+    let nodes = 0;
+    const pending: RootContent[] = [...(prepared(index)?.block.nodes ?? [])];
+    for (let node = pending.pop(); node; node = pending.pop()) {
+      nodes++;
+      if ("children" in node) pending.push(...(node.children as RootContent[]));
+    }
+    return nodes;
+  };
+  const visible = (index: number) => index >= value.startIndex && index <= value.endIndex;
+  let total = indexes.reduce((sum, index) => sum + count(index), 0);
+  const kept = [...indexes];
+  while (total > MAX_MARKDOWN_NODES && kept.some((index) => !visible(index))) {
+    const far = kept.reduce((farthest, index) =>
+      visible(farthest) ||
+      (!visible(index) &&
+        Math.abs(index - value.startIndex) > Math.abs(farthest - value.startIndex))
+        ? index
+        : farthest,
+    );
+    total -= count(far);
+    kept.splice(kept.indexOf(far), 1);
+  }
+  return kept;
 }

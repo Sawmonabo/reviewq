@@ -25,7 +25,10 @@ pub use paged_table::{
 };
 pub use parse::code_ranges;
 pub(crate) use parse::{Parse, REPORT_MARKDOWN, fenced_code, shift_headings};
-pub use scan::{Scan, WINDOW_BYTES, cut_posted};
+pub use scan::{
+    Cutting, Displayed, Reading, Run, Scan, ShownWindow, WINDOW_BYTES, WindowFind, WindowHit,
+    cut_posted,
+};
 pub(crate) use table_cache::State;
 pub(crate) use text::displayed_document;
 pub use text::{MAX_DISCUSSION_TEXT_SOURCE_BYTES, discussion_text, displayed_markdown};

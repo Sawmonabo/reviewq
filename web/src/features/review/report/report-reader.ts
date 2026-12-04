@@ -6,8 +6,11 @@ import type {
   DrawingHint,
   ReportSummary,
 } from "../../../api/generated/reports";
-import { reportWindow } from "../../../api/reports";
-import { parseMarkdown } from "../../../components/markdown/parse-markdown";
+import type { ReportOutlineRow } from "../../../api/generated/reports/outline";
+import { reportOutline, reportScanText, reportWindow } from "../../../api/reports";
+import { definitionKey, drawRun } from "../../../components/markdown/document/window-tree";
+import type { ReaderWindow } from "../../../components/markdown/document/window-tree";
+import { literal, parseMarkdown } from "../../../components/markdown/parse-markdown";
 import { parseSettledMarkdown, tableCost } from "../../../components/markdown/settled";
 import { groupReportItems, reportBlocks } from "./report-presentation";
 import type { FindingSummary, GroupPosition, PreparedGroup } from "./report-presentation";
@@ -37,6 +40,8 @@ export type ReaderDocument = {
 };
 
 const MAX_GROUP_BYTES = 128 * 1024;
+// A scanned report keeps a finding's group and its cover whole up to this size.
+const MAX_WHOLE_GROUP_BYTES = 512 * 1024;
 const MAX_RETAINED_BYTES = 320 * 1024;
 const RANGE_BYTES = 64 * 1024;
 const utf8 = new TextEncoder();
@@ -318,10 +323,153 @@ export function indexedDocument(
   };
 }
 
+/**
+ * A report past the reader's limits, read through the report scan route: its outline gives the
+ * groups, and each group's text is drawn as windows are, through today's report blocks.
+ */
+export async function scannedDocument(
+  runId: string,
+  report: ReportSummary,
+  gitHostingColumns: readonly string[],
+  changes: Changes,
+  base: string | undefined,
+  signal: AbortSignal,
+) {
+  const rows: ReportOutlineRow[] = [];
+  const held = new Map<string, string>();
+  let cursor = "";
+  for (let after: number | undefined = 0; after !== undefined;) {
+    const result = await reportOutline(runId, report, after, signal);
+    signal.throwIfAborted();
+    const outline = result.data;
+    const first = outline.rows[0];
+    if (!first || first.window.byteStart !== (rows.at(-1)?.window.byteEnd ?? 0))
+      throw new Error("The report outline is incomplete.");
+    rows.push(...outline.rows);
+    for (const definition of outline.definitions)
+      held.set(definitionKey(definition.label), definition.markdown);
+    cursor = result.cursor;
+    after = outline.nextRow ?? undefined;
+    if (after !== undefined && after !== rows.length)
+      throw new Error("The report outline is incomplete.");
+  }
+  if (rows.at(-1)?.window.byteEnd !== report.byteLength)
+    throw new Error("The report outline is incomplete.");
+  const groups = scannedGroups(rows, base);
+  const prepared = new Map<number, PreparedGroup>();
+  const bytesOf = (group: Group) =>
+    rows[group.last]!.window.byteEnd - rows[group.first]!.window.byteStart;
+  let leads: ReadonlyMap<number, FindingSummary> | undefined;
+
+  async function compile(index: number, asked: AbortSignal) {
+    const group = groups[index]!;
+    const first = rows[group.first]!.window;
+    const last = rows[group.last]!.window;
+    const to = last.nextLine?.byteEnd ?? last.byteEnd;
+    const { data } = await reportScanText(runId, report, first.byteStart, to, asked);
+    const text = data.markdown;
+    const windows: ReaderWindow[] = rows.slice(group.first, group.last + 1).map(({ window }) => {
+      const from = window.utf16Start - first.utf16Start;
+      const end = window.utf16End - first.utf16Start;
+      const next = window.nextLine;
+      return {
+        start: window.byteStart,
+        end: window.byteEnd,
+        text: text.slice(from, end),
+        context: window.context,
+        open: window.open,
+        forced: window.forced,
+        footnotes: window.footnotes,
+        definitions: window.definitions,
+        next: next
+          ? { context: next.context, text: text.slice(end, next.utf16End - first.utf16Start) }
+          : undefined,
+      };
+    });
+    const drawn = drawRun(windows, held, base, literal);
+    if (!drawn.tree || !drawn.composed)
+      throw new Error("The report group exceeded its formatting limits.");
+    const composed = drawn.composed;
+    const blocks = reportBlocks(
+      drawn.tree,
+      composed.text,
+      gitHostingColumns,
+      changes,
+      index === 0 ? undefined : { previousThreads: group.previousThreads },
+    );
+    const block = blocks[0];
+    if (
+      !block ||
+      blocks.length !== 1 ||
+      block.name !== group.name ||
+      block.finding?.id !== group.findingId
+    )
+      throw new Error("This report requires full-document formatting.");
+    // The composed text's positions count from its lines ahead of the group's text.
+    const ahead = composed.text.slice(0, composed.start);
+    prepared.set(index, {
+      block,
+      source: {
+        text: composed.text,
+        utf16: first.utf16Start - ahead.length,
+        scalar: first.scalarStart - [...ahead].length,
+      },
+    });
+  }
+
+  async function prepare(
+    indexes: readonly number[],
+    asked: AbortSignal,
+    publish: () => void,
+    current: (preparing?: number) => boolean,
+    pinned: readonly number[],
+  ) {
+    // Keep the asked and pinned groups, then the most recently asked others, within the bound.
+    const kept = new Set([...indexes, ...pinned]);
+    let bytes = [...kept].reduce((sum, index) => sum + bytesOf(groups[index]!), 0);
+    for (const index of [...prepared.keys()].reverse()) {
+      if (kept.has(index)) continue;
+      const size = bytesOf(groups[index]!);
+      if (bytes + size > MAX_RETAINED_BYTES) prepared.delete(index);
+      else bytes += size;
+    }
+    for (const index of indexes) {
+      const value = prepared.get(index);
+      if (value) {
+        prepared.delete(index);
+        prepared.set(index, value);
+        continue;
+      }
+      if (!current(index)) return;
+      await compile(index, asked);
+      asked.throwIfAborted();
+      publish();
+      // Yield between independent groups so a jump can supersede look-ahead work.
+      if (indexes.length > 1) await new Promise<void>((resolve) => window.setTimeout(resolve, 0));
+      if (!current()) return;
+    }
+  }
+
+  const document: ReaderDocument = {
+    groups,
+    prepared: (index) => prepared.get(index),
+    finding: (index) => {
+      leads ??= cardLeads(rows, groups, base, gitHostingColumns);
+      return leads.get(index) ?? prepared.get(index)?.block.finding;
+    },
+    byteAt: (index) => rows[groups[index]!.first]!.window.byteStart,
+    prepare,
+  };
+  return { document, cursor };
+}
+
 // Each card's heading, card line and first location, which the layout carries, read with the
 // card parser in one pass. A card without that text has no summary here.
 function cardLeads(
-  spans: DisplayLayout["blocks"],
+  spans: readonly {
+    readonly headingMarkdown?: string | null | undefined;
+    readonly cardMarkdown?: string | null | undefined;
+  }[],
   groups: readonly Group[],
   base: string | undefined,
   gitHostingColumns: readonly string[],
@@ -403,4 +551,70 @@ function planGroups(layout: DisplayLayout, base: string | undefined) {
     first = last + 1;
     return entry;
   });
+}
+
+// The groups of a scanned report, by the rule `planGroups` keeps: the cover whole in the first
+// group up to 512 KiB, then a group per section and finding heading, each finding's group whole
+// up to 512 KiB and others up to 128 KiB.
+function scannedGroups(rows: readonly ReportOutlineRow[], base: string | undefined) {
+  const headings = rows.filter(
+    (row) => row.kind === "heading" && (row.headingLevel ?? 7) <= 3 && row.headingMarkdown,
+  );
+  const tree = headings.length
+    ? parseMarkdown(headings.map((row) => row.headingMarkdown).join("\n\n"), base, reportMarkdown)
+    : undefined;
+  const nodes = tree?.children.filter((node) => node.type === "element") ?? [];
+  const labels = new Map<number, { level: number; label: string; section: boolean }>();
+  for (const [index, row] of headings.entries()) {
+    const node = nodes[index];
+    if (node?.type !== "element" || node.tagName !== `h${row.headingLevel}`) continue;
+    labels.set(row.window.byteStart, {
+      level: row.headingLevel!,
+      label: reportText(node).trim(),
+      section: startsReportBody(node),
+    });
+  }
+  const found = rows.findIndex(
+    (row) => row.kind === "table" || labels.get(row.window.byteStart)?.section,
+  );
+  const body = found < 0 ? 0 : found;
+  const bytes = (first: number, last: number) =>
+    rows[last]!.window.byteEnd - rows[first]!.window.byteStart;
+  const cover = body > 0 && bytes(0, body - 1) <= MAX_WHOLE_GROUP_BYTES ? body : 0;
+  const pieces = groupReportItems(rows.slice(cover), (row) => {
+    const heading = labels.get(row.window.byteStart);
+    return {
+      offset: row.window.utf16Start,
+      ...(heading &&
+        row.window.byteStart >= (rows[body]?.window.byteStart ?? 0) && {
+          level: heading.level,
+          label: heading.label,
+        }),
+    };
+  });
+  const groups: Group[] = [];
+  if (cover) groups.push({ offset: 0, first: 0, last: cover - 1, previousThreads: false });
+  let first = cover;
+  let previousThreads = false;
+  for (const piece of pieces) {
+    const end = first + piece.items.length - 1;
+    const limit = piece.findingId ? MAX_WHOLE_GROUP_BYTES : MAX_GROUP_BYTES;
+    // A group past its bound goes on in groups of its own rows, the first keeping its name.
+    for (let start = first; start <= end;) {
+      let last = start;
+      while (last < end && bytes(start, last + 1) <= limit) last++;
+      groups.push({
+        offset: rows[start]!.window.utf16Start,
+        first: start,
+        last,
+        previousThreads,
+        ...(start === first && piece.name && { name: piece.name }),
+        ...(start === first && piece.findingId && { findingId: piece.findingId }),
+      });
+      start = last + 1;
+    }
+    if (piece.name) previousThreads = isThreadSection(piece.name);
+    first = end + 1;
+  }
+  return groups;
 }

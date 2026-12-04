@@ -7,6 +7,7 @@ use satteri_pulldown_cmark::{
     Alignment, BrokenLink, CodeBlockKind, CowStr, Event, LinkType, Parser, Tag, TagEnd,
 };
 
+use super::projection::Token;
 use super::rule::{line_start, next_line};
 use super::state::Held;
 use crate::markdown::REPORT_MARKDOWN;
@@ -84,8 +85,6 @@ pub(super) struct FoundDefinition {
 }
 
 pub(super) struct Parsed {
-    /// Where the window starts in the parsed text, after its context lines.
-    pub(super) window: usize,
     pub(super) blocks: Vec<Block>,
     /// Where each CR after the window's start is, in order.
     pub(super) carriages: Vec<usize>,
@@ -136,12 +135,14 @@ struct Frame {
 /// inline span shorter than a window that crosses it closes inside this parse and is seen open.
 /// No cut falls past `limit`, so the parse stops at the first top-level block that starts past
 /// it, and lists no definition or label past it: every block before it still has a later one.
+/// With `tokens`, it keeps the events a window's displayed text is read from.
 pub(super) fn parse(
     text: &str,
     window: usize,
     (limit, paragraph_limit): (usize, usize),
     held: &Held,
     seen: usize,
+    mut tokens: Option<&mut Vec<Token>>,
 ) -> Parsed {
     // The parser drops a leading byte-order mark and counts offsets without it.
     let skip = text.len() - text.trim_start_matches('\u{feff}').len();
@@ -168,7 +169,6 @@ pub(super) fn parse(
         .collect::<Vec<_>>();
     definitions.sort_by_key(|definition| definition.at);
     let mut parsed = Parsed {
-        window,
         blocks: Vec::new(),
         carriages: text[window..]
             .match_indices('\r')
@@ -186,6 +186,11 @@ pub(super) fn parse(
     let mut lines = Lines::default();
     for (event, range) in parser.into_offset_iter() {
         let range = range.start + skip..range.end + skip;
+        if let Some(tokens) = tokens.as_deref_mut()
+            && let Some(token) = Token::of(&event, range.clone())
+        {
+            tokens.push(token);
+        }
         if range.start <= limit {
             parsed.at_limit = frames.iter().rev().find_map(|frame| frame.opened);
         }

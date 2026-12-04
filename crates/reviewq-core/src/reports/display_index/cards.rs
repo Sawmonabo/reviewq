@@ -19,7 +19,7 @@ const LOCATION: &str = "**Location:** ";
 /// Gives each card's card line its whole text, and its Location field the text through its
 /// first location. A card whose text does not fit `MAX_DISPLAY_HEADING_BYTES` keeps none,
 /// and no card keeps any when together they pass `MAX_DISPLAY_CARD_LEADS_BYTES`.
-pub(super) fn mark(source: &str, blocks: &mut [DisplayBlock]) {
+pub(in crate::reports) fn mark(source: &str, blocks: &mut [DisplayBlock]) {
     lead(source, blocks);
     let total: usize = blocks
         .iter()

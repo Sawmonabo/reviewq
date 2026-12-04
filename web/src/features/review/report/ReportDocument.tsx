@@ -90,7 +90,6 @@ export default function ReportDocument({
   const body = useResource(
     JSON.stringify(["accepted-document", run.runId, report.receiptId, report.sha256]),
     async (signal) => {
-      if (!admitted) return { cursor: "", data: null };
       const position = readBookmark(bookmark);
       const result = await loadReport(
         run.runId,
@@ -99,6 +98,7 @@ export default function ReportDocument({
         position,
         full.current,
         signal,
+        admitted,
       );
       // The immutable receipt can refresh its accepted outcomes or formatting.
       // A selection made while that response was in flight still belongs to the live DOM.
@@ -114,7 +114,9 @@ export default function ReportDocument({
   const resolving = useRef<AbortController | undefined>(undefined);
   useEffect(() => () => resolving.current?.abort(), [quoteKey]);
   const formattingFailure = Boolean(displayed?.formattingFailure);
-  const sourceMode = source || !admitted || formattingFailure || Boolean(body.error);
+  // A report past the reader's limits reads formatted through its outline, else as today.
+  const largeSource = !admitted && !body.pending && !displayed?.reader;
+  const sourceMode = source || largeSource || formattingFailure || Boolean(body.error);
   function fallback() {
     if (!full.current) {
       full.current = true;
@@ -192,7 +194,7 @@ export default function ReportDocument({
 
   const tryTable =
     !source &&
-    (!admitted || formattingFailure) &&
+    (largeSource || formattingFailure) &&
     report.byteLength >= 8 * 1024 &&
     report.byteLength <= 32 * 1024 * 1024;
   function openSource(offset = 0) {
@@ -212,7 +214,7 @@ export default function ReportDocument({
       report={report}
       requestedOffset={sourceOffset}
       reason={
-        !admitted
+        largeSource
           ? "Large report · source view"
           : formattingFailure
             ? "Report formatting limit · Original source"
@@ -277,7 +279,7 @@ export default function ReportDocument({
         )}
       </div>
       <div className="report-source-tools spread">
-        {(admitted || (source && tableSource?.sha256 === report.sha256)) && (
+        {(admitted || displayed?.reader || (source && tableSource?.sha256 === report.sha256)) && (
           <button
             type="button"
             className="quiet-button"
@@ -288,7 +290,7 @@ export default function ReportDocument({
             }}
           >
             {source
-              ? admitted
+              ? admitted || displayed?.reader
                 ? "Read formatted report"
                 : "Return to table rows"
               : "Read original source"}

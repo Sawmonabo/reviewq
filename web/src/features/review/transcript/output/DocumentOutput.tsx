@@ -157,13 +157,14 @@ export function DocumentOutput({
   }
 
   // Past the page's limits a source or table page becomes the text in windows the service cut.
+  const textKey = data && `${target.runId}:${target.sessionKey}:${reference}:${data.sha256}`;
+  // Read source keeps the windows, shown as written, once they are drawn.
   const windowed =
     !!data &&
-    !showSource &&
+    (!showSource || drawnText === textKey) &&
     !shown.whole &&
     (shown.table !== undefined || shown.sourceOnly) &&
     !(data.byteStart === 0 && data.byteEnd === data.byteLength);
-  const textKey = data && `${target.runId}:${target.sessionKey}:${reference}:${data.sha256}`;
   const drawn = windowed && drawnText === textKey;
   const pageControls = (!shown?.whole || showSource) && !drawn;
   const navigation = data && (
@@ -244,7 +245,12 @@ export function DocumentOutput({
         tabIndex={-1}
         aria-label="Output"
         data-find-body={
-          prepared && !showSource && data?.byteStart === prepared.window.byteStart ? "" : undefined
+          prepared &&
+          (prepared.hit
+            ? data?.sha256 === prepared.window.sha256
+            : !showSource && data?.byteStart === prepared.window.byteStart)
+            ? ""
+            : undefined
         }
       >
         {!shown && range.pending && <Loading label="Reading output…" />}
@@ -267,6 +273,8 @@ export function DocumentOutput({
             viewIsSource={shown.table === undefined}
             selectionNotice={(clear) => <SelectionNotice onClear={clear} />}
             onRendered={() => setDrawnText(textKey)}
+            onUnplaced={() => setShowSource(true)}
+            written={showSource}
           >
             {shown.tree ? (
               <MarkdownContent tree={shown.tree} display={shown.display} />

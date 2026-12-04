@@ -26,7 +26,7 @@ type SyntaxPosition = NonNullable<SyntaxTree["position"]>;
 
 // `MAX_DEPTH` in crates/reviewq-core/src/markdown/text.rs and `MAX_PARSE_NODES` in
 // crates/reviewq-core/src/markdown.rs are the service's twins.
-const MAX_DEPTH = 128;
+export const MAX_DEPTH = 128;
 export const MAX_MARKDOWN_NODES = 60_000;
 const MARKDOWN_SYNTAX = /[*_`~[<>&\\|#]|^(?:[ \t]*[+-]|\d+[.)])[ \t]/m;
 const blockNodes = new Set(["root", "list", "listItem", "blockquote", "table"]);
@@ -45,7 +45,11 @@ export const rich = syntax()
   .use(remarkRehype, { allowDangerousHtml: true })
   .use(rehypeRaw)
   .use(rehypeSanitize, sanitizeSchema);
-const literal = syntax().use(literalHtml).use(remarkRehype).use(rehypeSanitize, sanitizeSchema);
+// The processor that shows raw HTML as written, as a report does.
+export const literal = syntax()
+  .use(literalHtml)
+  .use(remarkRehype)
+  .use(rehypeSanitize, sanitizeSchema);
 
 export function parseMarkdown(
   source: string,

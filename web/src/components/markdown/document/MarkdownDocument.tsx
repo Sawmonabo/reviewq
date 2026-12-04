@@ -11,9 +11,10 @@ import type { Element, Root } from "hast";
 import { Notice } from "../../Notice";
 import { MarkdownTree } from "../MarkdownTree";
 import { MAX_MARKDOWN_NODES } from "../parse-markdown";
-import { domRange } from "../reading-range";
 import { keepHeight, windowHeights } from "./heights";
 import { joinRuns } from "./merge";
+import { keepPlacer, placeHit } from "./placing";
+import type { MarkdownHit } from "./placing";
 import type { RunPart } from "./merge";
 import { placeReading, readingPoint } from "./switch";
 import type { ReadingPoint } from "./switch";
@@ -22,21 +23,6 @@ import type { MarkdownSource } from "./useMarkdownWindows";
 import { drawRun } from "./window-tree";
 import type { DrawnRun, ReaderWindow } from "./window-tree";
 
-/**
- * A find hit in a long text: `displayedStart` counts UTF-16 units of displayed text in the
- * window at `windowStart`; `displayedEnd` counts in the window at `nextWindowStart` when the
- * hit crosses its edge, else in the same window. Source bytes are absent where the service
- * could not project the window.
- */
-type MarkdownHit = {
-  readonly windowStart: number;
-  readonly displayedStart: number;
-  readonly nextWindowStart?: number | undefined;
-  readonly displayedEnd: number;
-  readonly matched: string;
-  readonly sourceStart?: number | undefined;
-  readonly sourceEnd?: number | undefined;
-};
 /** What a caller gets back from the reader. */
 export type MarkdownDocumentHandle = {
   /** The hit's range in the drawn text, or `undefined` when it is not placed. */
@@ -52,6 +38,11 @@ type Segment =
 const MAX_MERGE_BYTES = 2 * 1024 * 1024;
 // The height a byte is given before any window of the text has been measured.
 const DEFAULT_BYTE_HEIGHT = 0.3;
+// The span the reader's padding stands for: at most 4,096 windows of the service's 60 KiB, and
+// at most this height, under the smallest element height the engines draw (Firefox's, about
+// 17.9 million pixels). Past it the span moves with the view, and the switch holds the text.
+const MAX_SPAN_BYTES = 4096 * 60 * 1024;
+const MAX_SPAN_PIXELS = 15_000_000;
 // Drawn runs kept for redraws per first window, most recent last.
 const MAX_KEPT_RUNS = 4;
 const kept = new WeakMap<ReaderWindow, Map<string, DrawnRun>>();
@@ -69,7 +60,9 @@ export function MarkdownDocument({
   viewIsSource = false,
   selectionNotice,
   onRendered,
+  onUnplaced,
   handle,
+  written = false,
   children,
 }: {
   readonly source: MarkdownSource;
@@ -80,7 +73,11 @@ export function MarkdownDocument({
   readonly viewIsSource?: boolean;
   readonly selectionNotice?: ((clear: () => void) => ReactNode) | undefined;
   readonly onRendered?: (() => void) | undefined;
+  // A find hit drawn but not found in the drawn text: the reader's source mode opens at `byte`.
+  readonly onUnplaced?: ((byte: number) => void) | undefined;
   readonly handle?: Ref<MarkdownDocumentHandle> | undefined;
+  // Read source: the same windows shown as written.
+  readonly written?: boolean | undefined;
   // Today's view, shown until the first windows are drawn.
   readonly children: ReactNode;
 }) {
@@ -113,14 +110,28 @@ export function MarkdownDocument({
       ? []
       : drawnIndexes(loaded, holding);
   const runs = drawnRuns(loaded, indexes, loaded[holding]?.start ?? 0, (windows) =>
-    keptRun(windows, reader.held, base),
+    written
+      ? { windows, tree: undefined, nodes: 0, passes: true }
+      : keptRun(windows, reader.held, base),
   );
+  const drawnNow = useRef(runs);
   const first = runs[0]?.windows[0];
   const last = runs.at(-1)?.windows.at(-1);
   const segments = segmentsOf(runs);
   const byteHeight = averageHeight(loaded, heights);
-  const above = first ? spanHeight(loaded, heights, byteHeight, 0, first.start) : 0;
-  const below = last ? spanHeight(loaded, heights, byteHeight, last.end, reader.byteLength) : 0;
+  const spanStart = Math.max(
+    0,
+    Math.min(anchor - MAX_SPAN_BYTES / 2, reader.byteLength - MAX_SPAN_BYTES),
+  );
+  const spanEnd = Math.min(reader.byteLength, spanStart + MAX_SPAN_BYTES);
+  const padding = [
+    first
+      ? spanHeight(loaded, heights, byteHeight, Math.min(spanStart, first.start), first.start)
+      : 0,
+    last ? spanHeight(loaded, heights, byteHeight, last.end, Math.max(spanEnd, last.end)) : 0,
+  ];
+  const scale = Math.min(1, MAX_SPAN_PIXELS / Math.max(1, padding[0]! + padding[1]!));
+  const [above, below] = padding.map((height) => Math.round(height * scale)) as [number, number];
 
   const askAround = useEffectEvent(() => {
     if (holding < 0) return reader.ask(anchor);
@@ -141,6 +152,7 @@ export function MarkdownDocument({
 
   // The switch: every change of what is drawn keeps the byte under the view's top edge.
   useLayoutEffect(() => {
+    drawnNow.current = runs;
     const element = content.current;
     if (!element) return;
     if (segments.length) {
@@ -168,7 +180,13 @@ export function MarkdownDocument({
     }
     if (frozen) setFrozen(undefined);
     point.current = readingPoint(element);
-    const byte = viewByte(element, { above, below, first, last, byteLength: reader.byteLength });
+    const byte = viewByte(element, {
+      above,
+      below,
+      first,
+      last,
+      span: [Math.min(spanStart, first?.start ?? 0), Math.max(spanEnd, last?.end ?? 0)],
+    });
     if (byte === undefined) return;
     const next = holdingIndex(loaded, byte, reader.byteLength);
     if (frozen && !indexes.includes(next)) setBlocked(true);
@@ -183,13 +201,30 @@ export function MarkdownDocument({
     return () => events.abort();
   }, []);
 
+  const place = useEffectEvent((hit: MarkdownHit) => {
+    const element = content.current;
+    if (!element) return "pending" as const;
+    const placed = placeHit(element, drawnNow.current, hit);
+    if (placed === "pending") setAnchor(hit.windowStart);
+    else if (placed === "unplaced") {
+      setAnchor(hit.sourceStart ?? hit.windowStart);
+      onUnplaced?.(hit.sourceStart ?? hit.windowStart);
+    }
+    return placed;
+  });
+  useEffect(() => {
+    const element = root.current;
+    if (!element) return;
+    return keepPlacer(element, (hit) => place(hit));
+  }, []);
+
   useImperativeHandle(handle, () => ({
     place: (hit) => {
       const element = content.current;
       if (!element) return;
-      const range = placeHit(element, hit);
-      if (!range) setAnchor(hit.sourceStart ?? hit.windowStart);
-      return range;
+      const placed = placeHit(element, drawnNow.current, hit);
+      if (placed === "pending") setAnchor(hit.windowStart);
+      return placed instanceof Range ? placed : undefined;
     },
     position: () => (content.current ? readingPoint(content.current) : undefined),
   }));
@@ -197,7 +232,7 @@ export function MarkdownDocument({
   const notice = reader.error && <Notice retry={reader.retry}>{reader.error}</Notice>;
   if (!segments.length)
     return (
-      <div ref={root}>
+      <div ref={root} data-markdown-document="">
         {source.kind === "text" && notice}
         <div ref={content}>
           <div data-byte={start} data-source={viewIsSource ? "" : undefined}>
@@ -442,7 +477,8 @@ function viewByte(
     readonly below: number;
     readonly first: ReaderWindow | undefined;
     readonly last: ReaderWindow | undefined;
-    readonly byteLength: number;
+    // The bytes the padding stands for.
+    readonly span: readonly [number, number];
   },
 ): number | undefined {
   const scroller = element.closest(".timeline-viewport, .drawer-body");
@@ -450,15 +486,17 @@ function viewByte(
   const box = element.getBoundingClientRect();
   const y = scroller.getBoundingClientRect().top - box.top;
   const drawn = box.height - span.above - span.below;
+  const [from, to] = span.span;
   if (y < span.above)
-    return Math.max(0, Math.floor((y / Math.max(1, span.above)) * span.first.start));
+    return Math.max(
+      from,
+      from + Math.floor((y / Math.max(1, span.above)) * (span.first.start - from)),
+    );
   if (y > span.above + drawn)
     return Math.min(
-      span.byteLength - 1,
+      to - 1,
       span.last.end +
-        Math.floor(
-          ((y - span.above - drawn) / Math.max(1, span.below)) * (span.byteLength - span.last.end),
-        ),
+        Math.floor(((y - span.above - drawn) / Math.max(1, span.below)) * (to - span.last.end)),
     );
   const marks = [...element.querySelectorAll<HTMLElement>("[data-window]")];
   const edge = box.top + y;
@@ -476,38 +514,4 @@ function selected(element: HTMLElement) {
     selection.rangeCount > 0 &&
     element.contains(selection.getRangeAt(0).commonAncestorContainer)
   );
-}
-
-// The hit's range when its window is drawn: by its displayed offsets, else by its matched text
-// nearest them.
-function placeHit(element: HTMLElement, hit: MarkdownHit): Range | undefined {
-  const mark = element.querySelector<HTMLElement>(`[data-window="${hit.windowStart}"]`);
-  if (!mark) return;
-  const before = document.createRange();
-  before.setStart(element, 0);
-  before.setEndBefore(mark);
-  const base = before.toString().length;
-  const end =
-    hit.nextWindowStart === undefined
-      ? base + hit.displayedEnd
-      : base + hit.displayedStart + hit.matched.length;
-  const exact = domRange(element, {
-    startUtf16: base + hit.displayedStart,
-    endUtf16: end,
-    ordinal: 0,
-    matched: hit.matched,
-    markdown: false,
-  });
-  if (exact) return exact;
-  // The matched text's first occurrence in the hit's window, counted in the drawn text.
-  const text = element.textContent ?? "";
-  const found = text.indexOf(hit.matched, base);
-  if (found < 0) return;
-  return domRange(element, {
-    startUtf16: found,
-    endUtf16: found + hit.matched.length,
-    ordinal: text.slice(0, found).split(hit.matched).length - 1,
-    matched: hit.matched,
-    markdown: true,
-  });
 }

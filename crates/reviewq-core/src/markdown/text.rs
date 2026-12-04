@@ -211,7 +211,7 @@ fn attachment_label(alt: &str) -> &str {
     if alt.is_empty() { IMAGE_FALLBACK } else { alt }
 }
 
-fn html_text(source: &str) -> Option<String> {
+pub(super) fn html_text(source: &str) -> Option<String> {
     let stream = BufferQueue::default();
     stream.push_back(source.into());
     let tokenizer = Tokenizer::new(

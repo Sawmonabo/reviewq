@@ -3,12 +3,20 @@ import { providers } from "../../../api/providers";
 import { reportContext, reportView, reportWindow } from "../../../api/reports";
 import { parseSettledMarkdown } from "../../../components/markdown/settled";
 import type { readBookmark } from "./report-position";
-import { canWindowReport, indexedDocument, reportMarkdown, wholeDocument } from "./report-reader";
+import {
+  canWindowReport,
+  indexedDocument,
+  reportMarkdown,
+  scannedDocument,
+  wholeDocument,
+} from "./report-reader";
 import type { AcceptedFindingChange } from "./report-structure";
 
 /**
  * Reads a report for the reader: a window around the saved position when the report can be
- * windowed, otherwise the whole document, with its recorded finding outcomes.
+ * windowed, otherwise the whole document, with its recorded finding outcomes. A report past the
+ * reader's limits, or that its whole parse refuses, is read through its outline; after a failed
+ * read of that kind, `full` gives none.
  */
 export async function loadReport(
   runId: string,
@@ -17,19 +25,36 @@ export async function loadReport(
   position: ReturnType<typeof readBookmark>,
   full: boolean,
   signal: AbortSignal,
+  admitted: boolean,
 ) {
   // The Git hosting service's report column, lowercased as the reader compares table headings.
   const gitHostingColumns = [providers().gitHosting.reportColumn.toLowerCase()];
   const eligible = !full && canWindowReport(report);
+  const recorded = report.changeCount
+    ? acceptedChanges(runId, report, signal)
+        .then((changes) => ({ changes, error: false }))
+        .catch(() => {
+          signal.throwIfAborted();
+          return { changes: undefined, error: true };
+        })
+    : Promise.resolve({ changes: undefined, error: false });
+  const scanned = async (changes: Awaited<typeof recorded>["changes"]) =>
+    full
+      ? undefined
+      : scannedDocument(runId, report, gitHostingColumns, changes, base, signal).catch(() => {
+          signal.throwIfAborted();
+          return undefined;
+        });
+  if (!admitted) {
+    const outcomes = await recorded;
+    const read = await scanned(outcomes.changes);
+    return {
+      cursor: read?.cursor ?? "",
+      data: { reader: read?.document, formattingFailure: false, outcomeError: outcomes.error },
+    };
+  }
   const [outcomes, entry] = await Promise.all([
-    report.changeCount
-      ? acceptedChanges(runId, report, signal)
-          .then((changes) => ({ changes, error: false }))
-          .catch(() => {
-            signal.throwIfAborted();
-            return { changes: undefined, error: true };
-          })
-      : Promise.resolve({ changes: undefined, error: false }),
+    recorded,
     eligible
       ? reportWindow(runId, report, signal, {
           layout: true,
@@ -91,11 +116,14 @@ export async function loadReport(
   } catch {
     tree = undefined;
   }
+  const refused =
+    typeof markdown === "string" && !tree ? await scanned(outcomes.changes) : undefined;
   return {
-    cursor: response.cursor,
+    cursor: refused?.cursor ?? response.cursor,
     data: {
       reader:
-        tree && typeof markdown === "string"
+        refused?.document ??
+        (tree && typeof markdown === "string"
           ? wholeDocument(
               markdown,
               tree,
@@ -103,8 +131,8 @@ export async function loadReport(
               outcomes.changes,
               response.data.display,
             )
-          : undefined,
-      formattingFailure: typeof markdown === "string" && !tree,
+          : undefined),
+      formattingFailure: typeof markdown === "string" && !tree && !refused,
       outcomeError: outcomes.error,
     },
   };

@@ -5,7 +5,8 @@ import type {
   MarkdownFootnote,
   MarkdownWindow,
 } from "../../../api/generated/markdown";
-import { MAX_MARKDOWN_NODES, rich, safeTree } from "../parse-markdown";
+import { MAX_DEPTH, MAX_MARKDOWN_NODES, rich, safeTree } from "../parse-markdown";
+import { keepTextBytes } from "../projection";
 import { cutPasses } from "./check";
 import type { NextLine, SyntaxRoot } from "./check";
 
@@ -31,12 +32,18 @@ export type DrawnRun = {
   readonly tree: Root | undefined;
   readonly nodes: number;
   readonly passes: boolean;
+  /** The text the run was parsed from, which its tree's positions count in, and where its
+   * first window's text starts in it. */
+  readonly composed?: { readonly text: string; readonly start: number };
 };
 
 type SyntaxNode = SyntaxRoot | SyntaxRoot["children"][number];
 type Literal = Extract<SyntaxNode, { value: string }>;
 
 const LABEL = /\[([^\]\n]{1,999})\]/g;
+// A line nested in more quotes than a drawn tree keeps. The page's parser takes time that grows
+// with the square of the depth, so such a run shows as written without a parse.
+const DEEP_QUOTE = new RegExp(`^(?: {0,3}>){${MAX_DEPTH + 1}}`, "m");
 const encoder = new TextEncoder();
 
 /** A window as the page reads it, its text sliced from `whole` when the answer holds none. */
@@ -70,12 +77,13 @@ export function definitionKey(label: string) {
  * Draws `windows`, consecutive windows of one text, as one parse: the held definitions the run
  * uses and a stub for each footnote it calls go ahead, then its first window's context lines,
  * its text and its last window's next first line. What the context lines and that line draw
- * is dropped.
+ * is dropped. A report's text draws with the processor that shows its raw HTML as written.
  */
 export function drawRun(
   windows: readonly ReaderWindow[],
   held: ReadonlyMap<string, string>,
   base: string | undefined,
+  processor: typeof rich = rich,
 ): DrawnRun {
   const first = windows[0];
   const last = windows.at(-1);
@@ -88,15 +96,19 @@ export function drawRun(
   for (const window of windows)
     for (const footnote of window.footnotes)
       numbers.set(definitionKey(footnote.label), footnote.number);
-  for (const label of numbers.keys())
-    if (!new RegExp(`^ {0,3}\\[\\^${escape(label)}\\]:`, "im").test(text))
-      ahead.push(`[^${label}]: x`);
+  // A stub for each footnote the run calls, so the call reads as a call wherever its definition
+  // is. The stubs go with the lines ahead, so the list holds only the run's own definitions.
+  for (const label of numbers.keys()) ahead.push(`[^${label}]: x`);
+  // An unindented line ends the last stub, so a window that starts with indented code does not
+  // continue it. Like the stubs, it lies ahead of the window and is dropped.
+  if (numbers.size) ahead.push("<!-- -->");
   const prefix = ahead.length ? `${ahead.join("\n\n")}\n\n` : "";
   const composed = prefix + first.context + text + (last.next?.text ?? "");
   const start = prefix.length + first.context.length;
   const end = start + text.length;
+  if (DEEP_QUOTE.test(composed)) return { windows, tree: undefined, nodes: 0, passes: true };
   try {
-    const syntax = rich.parse(composed);
+    const syntax = processor.parse(composed);
     const passes = cutPasses(syntax, end, last.next);
     const unreferenced = new Set(
       windows.flatMap((window) =>
@@ -104,13 +116,20 @@ export function drawRun(
       ),
     );
     trim(syntax, composed, { start, end, inline: !first.context.endsWith("\n") });
-    showDefinitions(syntax, composed, unreferenced);
-    const tree = rich.runSync(syntax, composed);
+    showDefinitions(syntax, composed, { unreferenced, start });
+    const tree = processor.runSync(syntax, composed);
     dropTableHeads(tree, start);
     numberFootnotes(tree, numbers);
+    keepTextBytes(tree, composed, { start, end, startByte: first.start });
     markBytes(tree, composed, start, first.start);
     const nodes = safeTree(tree, base);
-    return { windows, tree: nodes > MAX_MARKDOWN_NODES ? undefined : tree, nodes, passes };
+    return {
+      windows,
+      tree: nodes > MAX_MARKDOWN_NODES ? undefined : tree,
+      nodes,
+      passes,
+      composed: { text: composed, start },
+    };
   } catch (error) {
     if (!(error instanceof RangeError)) throw error;
     return { windows, tree: undefined, nodes: 0, passes: true };
@@ -131,7 +150,13 @@ function trim(
     const from = child.position?.start.offset ?? edges.start;
     const to = child.position?.end.offset ?? edges.start;
     if (from >= edges.end) continue;
-    if (to <= edges.start && !(child.type === "tableRow" && node.type === "table")) continue;
+    // The held definitions ahead stay, drawing nothing, so the window's references resolve.
+    if (
+      to <= edges.start &&
+      child.type !== "definition" &&
+      !(child.type === "tableRow" && node.type === "table")
+    )
+      continue;
     if ("value" in child && typeof child.value === "string") {
       cutLiteral(child, source, from, to, edges);
       if (child.value || child.type === "code") kept.push(child);
@@ -169,7 +194,11 @@ function cutLiteral(
 }
 
 // A definition whose label nothing references draws as written, so its address can be read.
-function showDefinitions(tree: SyntaxRoot, source: string, unreferenced: ReadonlySet<string>) {
+function showDefinitions(
+  tree: SyntaxRoot,
+  source: string,
+  { unreferenced, start }: { readonly unreferenced: ReadonlySet<string>; readonly start: number },
+) {
   const pending: SyntaxNode[] = [tree];
   for (let node = pending.pop(); node; node = pending.pop()) {
     if (!("children" in node)) continue;
@@ -177,6 +206,7 @@ function showDefinitions(tree: SyntaxRoot, source: string, unreferenced: Readonl
     children.forEach((child, index) => {
       if (
         child.type !== "definition" ||
+        (child.position?.start.offset ?? 0) < start ||
         !unreferenced.has(definitionKey(child.label ?? child.identifier))
       )
         return pending.push(child);
@@ -251,8 +281,4 @@ function markBytes(tree: Root, source: string, start: number, startByte: number)
     at = offset;
     child.properties.dataByte = byte;
   }
-}
-
-function escape(text: string) {
-  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }

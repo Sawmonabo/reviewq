@@ -6,7 +6,10 @@ use reviewq_protocol::api::markdown::MarkdownContainer;
 use reviewq_utils::text::boundary_at_or_before;
 
 use super::context::replay;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+
 use super::events::{Parsed, SiteKind, parse};
+use super::projection::{self, Displayed, Reading, Run, Token};
 use super::rule::{self, line_start};
 use super::state::{Checkpoint, Held};
 use super::{Units, WINDOW_BYTES};
@@ -39,6 +42,8 @@ pub(crate) struct Cut {
     pub(crate) footnotes: Vec<(String, usize)>,
     /// Each link definition's label the window holds.
     pub(crate) definitions: Vec<String>,
+    /// The text the window shows, when the scan reads it.
+    pub(crate) displayed: Option<Displayed>,
 }
 
 impl Cut {
@@ -64,6 +69,8 @@ pub(crate) struct Scanner {
     forced: bool,
     definitions: usize,
     footnotes: usize,
+    /// The events of each parse, kept when the scan reads each window's displayed text.
+    tokens: Option<Vec<Token>>,
 }
 
 impl Scanner {
@@ -76,7 +83,14 @@ impl Scanner {
             forced: false,
             definitions: 0,
             footnotes: 0,
+            tokens: None,
         }
+    }
+
+    /// The same scan, reading each window's displayed text as it cuts.
+    pub(crate) fn projecting(mut self) -> Self {
+        self.tokens = Some(Vec::new());
+        self
     }
 
     /// A scan that starts again at `checkpoint`, or `None` when it cannot.
@@ -89,6 +103,7 @@ impl Scanner {
             forced: checkpoint.forced,
             definitions: checkpoint.definitions,
             footnotes: checkpoint.footnotes,
+            tokens: None,
         })
     }
 
@@ -134,12 +149,17 @@ impl Scanner {
         } else {
             text.len().saturating_sub(WINDOW_BYTES).min(limit)
         };
+        let mut tokens = self.tokens.take();
+        if let Some(tokens) = &mut tokens {
+            tokens.clear();
+        }
         let parsed = parse(
             &text,
             window,
             (limit, paragraph_limit),
             held,
             self.definitions,
+            tokens.as_mut(),
         );
         let settled = if finished {
             parsed.blocks.len()
@@ -163,26 +183,27 @@ impl Scanner {
                 resumable: from == window,
             };
             self.emit(
-                &text[from..to],
-                (&parsed, from - window),
+                (&text, from..to),
+                (&parsed, tokens.as_deref()),
                 start,
                 held,
                 found,
             );
             from = to;
         }
+        self.tokens = tokens;
         self.context = next.context;
         self.open = next.open;
         self.forced = next.forced;
         self.unsettled.drain(..end - window);
     }
 
-    /// Gives the window `text`, which starts `offset` bytes into the parsed unsettled text,
-    /// and passes the definitions and labels it holds.
+    /// Gives the window `range` of the parsed text `parsed_text`, and passes the definitions and
+    /// labels it holds. With `tokens`, it reads the text the window shows.
     fn emit(
         &mut self,
-        text: &str,
-        (parsed, offset): (&Parsed, usize),
+        (parsed_text, range): (&str, std::ops::Range<usize>),
+        (parsed, tokens): (&Parsed, Option<&[Token]>),
         start: Start,
         held: &mut Held,
         found: &mut impl FnMut(Cut, &str),
@@ -198,9 +219,10 @@ impl Scanner {
             footnotes_before: self.footnotes,
             footnotes: Vec::new(),
             definitions: Vec::new(),
+            displayed: None,
         };
-        let window = parsed.window;
-        let passed = window + offset..window + offset + text.len();
+        let text = &parsed_text[range.clone()];
+        let passed = range.clone();
         // Each list is in the text's order, so the window's part of it is one run.
         let inside = |at: &usize| passed.contains(at);
         let from = |at: usize| at < passed.start;
@@ -239,6 +261,9 @@ impl Scanner {
         {
             held.pass_reference(&reference.label);
         }
+        if let Some(tokens) = tokens {
+            cut.displayed = Some(shown(tokens, parsed_text, range, &cut));
+        }
         cut.end.advance(text);
         self.front = cut.end;
         found(cut, text);
@@ -259,6 +284,27 @@ struct Next {
     context: String,
     open: Vec<MarkdownContainer>,
     forced: bool,
+}
+
+/// The text the window `range` of `text` shows. A projection that panics, or that no reader
+/// reads, leaves the window's text as written, with no pieces.
+fn shown(tokens: &[Token], text: &str, range: std::ops::Range<usize>, cut: &Cut) -> Displayed {
+    let written = &text[range.clone()];
+    catch_unwind(AssertUnwindSafe(|| {
+        projection::displayed(tokens, text, range, &cut.context, &cut.footnotes)
+    }))
+    .ok()
+    .flatten()
+    .unwrap_or_else(|| Displayed {
+        text: written.to_owned(),
+        runs: vec![Run {
+            displayed: 0,
+            source: 0,
+            length: written.encode_utf16().count(),
+            exact: true,
+        }],
+        reading: Reading::Written,
+    })
 }
 
 /// The estimate of the page's nodes for a block of `events` parser events, as the report's

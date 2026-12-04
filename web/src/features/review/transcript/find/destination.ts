@@ -17,6 +17,8 @@ import {
 } from "../../../../api/transcripts";
 import type { SessionAddress } from "../../../../api/transcripts";
 import { parseMarkdown } from "../../../../components/markdown/parse-markdown";
+import { placeIn } from "../../../../components/markdown/document/placing";
+import type { MarkdownHit } from "../../../../components/markdown/document/placing";
 import {
   markdownText,
   domRange,
@@ -33,6 +35,8 @@ export type FindDocument = {
   readonly source: string;
   readonly tree: Root | undefined;
   readonly whole: boolean;
+  // A hit in a text past the reader's limits, placed by the reader in its windows.
+  readonly hit?: MarkdownHit | undefined;
 };
 
 export type FoundOutput = {
@@ -73,8 +77,13 @@ export async function prepareDestination(
         { byteOffset: byteStart, sha256 },
         signal,
       );
-      if (window.byteStart !== byteStart || window.sha256 !== sha256) throw new Error(changed);
+      if (window.sha256 !== sha256) throw new Error(changed);
       const source = documentSource(window);
+      if (mode === "scanned") {
+        const hit = scannedHit(destination);
+        return { destination, document: { window, source, tree: undefined, whole: false, hit } };
+      }
+      if (window.byteStart !== byteStart) throw new Error(changed);
       const whole = mode === "canonical";
       let tree;
       if (whole) {
@@ -155,7 +164,8 @@ export function holdOccurrence(
 ) {
   let frame = 0;
   let inset: number | undefined;
-  const deadline = performance.now() + 1200;
+  // A hit in a text past the reader's limits waits for the scan to reach its window.
+  const deadline = performance.now() + (match.document?.mode === "scanned" ? 15_000 : 1200);
   const observer = new ResizeObserver(() => {
     if (inset === undefined) return schedule();
     // Layout settled after the selected range was already visible. Correct its inset
@@ -211,7 +221,11 @@ function revealOccurrence(
   const row = view.querySelector(`[data-row="${CSS.escape(rowId)}"]`);
   const body = row?.querySelector<HTMLElement>("[data-find-body]");
   const scope = match.document?.mode === "table_body" ? body?.querySelector("tbody") : body;
-  const range = scope && domRange(scope, match);
+  const hit = match.document?.mode === "scanned" ? scannedHit(match) : undefined;
+  const placed = scope && (hit ? placeIn(scope, hit) : domRange(scope, match));
+  // Drawn but not found in the drawn text: the reader opened its source mode at the hit.
+  if (placed === "unplaced") return 0;
+  const range = placed === "pending" ? undefined : placed;
   if (!body || !range) return;
   revealDetails(range.startContainer, body);
   revealDetails(range.endContainer, body);
@@ -232,4 +246,18 @@ function revealOccurrence(
     return;
   setHighlight(highlightName, [range]);
   return visible.top - bounds.top;
+}
+
+function scannedHit(match: TranscriptSearchDestination): MarkdownHit | undefined {
+  const document = match.document;
+  if (!document) return;
+  return {
+    windowStart: document.byteStart,
+    displayedStart: match.startUtf16,
+    nextWindowStart: document.nextWindowStart ?? undefined,
+    displayedEnd: match.endUtf16,
+    matched: match.matched,
+    sourceStart: document.sourceStart ?? undefined,
+    sourceEnd: document.sourceEnd ?? undefined,
+  };
 }

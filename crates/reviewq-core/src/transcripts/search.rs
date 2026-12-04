@@ -36,6 +36,7 @@ pub mod index;
 pub mod large;
 pub mod matches;
 pub mod scan;
+pub mod scanned;
 
 pub const MAX_SEARCH_HITS: usize = 16;
 
@@ -71,6 +72,17 @@ pub struct DocumentMatch {
     pub hash: ReportHash,
     pub byte_start: u64,
     pub mode: DocumentMatchMode,
+    /// Where a hit in a scanned text ends and is written.
+    pub scanned: Option<ScannedPlace>,
+}
+
+/// A scanned hit's window after the cut it crosses, and its source bytes where its window's
+/// text has pieces.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize)]
+pub struct ScannedPlace {
+    pub next_window_start: Option<u64>,
+    pub source_start: Option<u64>,
+    pub source_end: Option<u64>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -79,6 +91,8 @@ pub enum DocumentMatchMode {
     Canonical,
     TableBody,
     Source,
+    /// Matched in the text its windows show, for a text past the reader's limits.
+    Scanned,
 }
 
 #[derive(Debug)]
@@ -183,6 +197,8 @@ struct Document {
     sha256: String,
     byte_start: u64,
     mode: TranscriptSearchDocumentMode,
+    #[serde(default)]
+    scanned: ScannedPlace,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -295,7 +311,9 @@ impl SearchScope<'_> {
                     DocumentMatchMode::Canonical => TranscriptSearchDocumentMode::Canonical,
                     DocumentMatchMode::TableBody => TranscriptSearchDocumentMode::TableBody,
                     DocumentMatchMode::Source => TranscriptSearchDocumentMode::Source,
+                    DocumentMatchMode::Scanned => TranscriptSearchDocumentMode::Scanned,
                 },
+                scanned: proof.scanned.unwrap_or_default(),
             }),
             matched: found.matched.clone(),
             ordinal: found.ordinal,
@@ -510,6 +528,13 @@ impl Transcripts<'_> {
                             sha256: ReportHash::new(&doc.sha256).map_err(|_| Error::Internal)?,
                             byte_start: count(doc.byte_start)?,
                             mode: doc.mode,
+                            next_window_start: doc
+                                .scanned
+                                .next_window_start
+                                .map(count)
+                                .transpose()?,
+                            source_start: doc.scanned.source_start.map(count).transpose()?,
+                            source_end: doc.scanned.source_end.map(count).transpose()?,
                         })
                     })
                     .transpose()?,

@@ -14,6 +14,7 @@ use crate::message_text::MessageText;
 use crate::reply::Page;
 use crate::timestamp::Timestamp;
 
+pub mod outline;
 pub mod table;
 
 /// Longest location path, in characters.

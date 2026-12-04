@@ -17,6 +17,7 @@ import type {
   ReportViewedResponse,
   ReportWindowResponse,
 } from "./generated/reports";
+import type { ReportOutlineResponse, ReportScanTextResponse } from "./generated/reports/outline";
 import type { ReportTableResponse } from "./generated/reports/table";
 import type { DeliveryReceiptResponse } from "./generated/sessions";
 import { verifyReceipt } from "./transcripts";
@@ -68,6 +69,41 @@ export async function reportWindow(
     returned.totalCodePoints !== report.totalCodePoints
   )
     throw new Error("The displayed report window changed.");
+  return result;
+}
+
+/** The outline rows of a report past the reader's limits, after row `after`. */
+export async function reportOutline(
+  runId: string,
+  report: ReportSummary,
+  after: number,
+  signal: AbortSignal,
+) {
+  const result = await read<ReportOutlineResponse>(
+    `${versionPath(runId, report.receiptId)}/scan${queryString({ sha256: report.sha256, after })}`,
+    signal,
+    640 * 1024,
+  );
+  if (result.data.sha256 !== report.sha256 || result.data.byteLength !== report.byteLength)
+    throw new Error("The report outline changed.");
+  return result;
+}
+
+/** A report's bytes from `from` to `to`, as Markdown. */
+export async function reportScanText(
+  runId: string,
+  report: ReportSummary,
+  from: number,
+  to: number,
+  signal: AbortSignal,
+) {
+  const result = await read<ReportScanTextResponse>(
+    `${versionPath(runId, report.receiptId)}/scan${queryString({ sha256: report.sha256, from, to })}`,
+    signal,
+    1280 * 1024,
+  );
+  if (result.data.sha256 !== report.sha256 || byteLength(result.data.markdown) !== to - from)
+    throw new Error("The report text changed.");
   return result;
 }
 

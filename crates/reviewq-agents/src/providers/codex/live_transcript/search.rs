@@ -5,8 +5,9 @@ use reviewq_core::markdown::displayed_markdown;
 use reviewq_core::search::{FoldedText, Literal, TextMatch};
 use reviewq_core::transcripts::document::{Position as DocumentPosition, Query as DocumentQuery};
 use reviewq_core::transcripts::search::document::{occurrences, project};
+use reviewq_core::transcripts::search::scanned::{self, PageAsk};
 use reviewq_core::transcripts::search::{
-    DocumentMatch, DocumentMatchMode, MAX_SEARCH_HITS, SearchHit,
+    DocumentMatch, DocumentMatchMode, MAX_SEARCH_HITS, ScannedPlace, SearchHit,
 };
 use reviewq_core::transcripts::search::{
     LiveSearchItem, LiveSearchPage, LiveSearchPoint, LiveSearchQuery,
@@ -402,6 +403,50 @@ async fn search_entry(
                     .await?,
             );
             if projection.literal_body {
+                // Past the reader's limits: matched in the text its windows show.
+                let found = scanned::page(
+                    &mut None,
+                    body.text.len() as u64,
+                    &mut |bytes| {
+                        body.text
+                            .as_bytes()
+                            .get(bytes.start as usize..bytes.end as usize)
+                            .map(<[u8]>::to_vec)
+                            .ok_or(Error::CursorExpired)
+                    },
+                    &PageAsk {
+                        query: literal,
+                        at: point.window.map(|window| (window, point.byte)),
+                        reverse,
+                        available,
+                        budget: u64::MAX,
+                    },
+                )?;
+                if let Some(found) = found {
+                    output.partial |= found.partial;
+                    let hits = found.hits.into_iter().map(|(hit, (window, index))| {
+                        scanned_hit(
+                            (&reference, &point, body.tool),
+                            (&projection.proof.hash, body.text.len() as u64),
+                            hit,
+                            (window, index),
+                        )
+                    });
+                    if reverse {
+                        output.hits.extend(hits.rev());
+                    } else {
+                        output.hits.extend(hits);
+                    }
+                    if let Some((window, byte)) = found.next {
+                        return Ok(Some(LiveSearchPoint {
+                            window: Some(window),
+                            byte,
+                            ..point
+                        }));
+                    }
+                    continue;
+                }
+                output.partial = true;
                 markdown = false;
                 None
             } else {
@@ -479,6 +524,43 @@ async fn search_entry(
         }
     }
     Ok(None)
+}
+
+/// A hit the scanned mode found in a body past the reader's limits.
+fn scanned_hit(
+    (reference, point, tool): (&LiveContentRef, &LiveSearchPoint, Option<&InputId>),
+    (hash, bytes): (&ReportHash, u64),
+    hit: reviewq_core::markdown::WindowHit,
+    (window, index): (u64, u64),
+) -> SearchHit<LiveContentRef, LiveSearchPoint> {
+    SearchHit {
+        reference: reference.clone(),
+        point: LiveSearchPoint {
+            window: Some(window),
+            byte: index,
+            ..point.clone()
+        },
+        tool_call: tool.cloned(),
+        before: hit.before,
+        matched: hit.matched,
+        after: hit.after,
+        output_offset: 0,
+        output_bytes: bytes,
+        start_utf16: hit.displayed_start,
+        end_utf16: hit.displayed_end,
+        markdown: true,
+        document: Some(DocumentMatch {
+            hash: hash.clone(),
+            byte_start: hit.window_start,
+            mode: DocumentMatchMode::Scanned,
+            scanned: Some(ScannedPlace {
+                next_window_start: hit.next_window_start,
+                source_start: hit.source_start,
+                source_end: hit.source_end,
+            }),
+        }),
+        ordinal: 0,
+    }
 }
 
 fn visible_digest(entry: &VisibleItem) -> ReportHash {

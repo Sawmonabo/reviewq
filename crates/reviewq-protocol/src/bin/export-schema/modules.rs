@@ -8,7 +8,7 @@ use std::error::Error;
 use std::fs;
 use std::path::Path;
 
-use reviewq_protocol::api::{decisions, launch, reports, sessions, settings};
+use reviewq_protocol::api::{decisions, launch, markdown, reports, sessions, settings};
 use reviewq_protocol::{ids, message_text, reply, timestamp};
 use schemars::JsonSchema;
 
@@ -52,8 +52,15 @@ const HOMES: &[fn() -> (String, String)] = &[
     home::<decisions::Disposition>,
     home::<launch::Invocation>,
     home::<launch::LaunchState>,
+    home::<markdown::MarkdownContainer>,
+    home::<markdown::MarkdownDefinition>,
+    home::<markdown::MarkdownDefinitionUse>,
+    home::<markdown::MarkdownFootnote>,
+    home::<markdown::MarkdownNextLine>,
+    home::<markdown::MarkdownWindow>,
     home::<reports::Coverage>,
     home::<reports::DisplayBlock>,
+    home::<reports::DisplayBlockKind>,
     home::<reports::DisplayFallback>,
     home::<reports::DocumentDisplay>,
     home::<reports::FindingConclusion>,

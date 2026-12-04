@@ -22,7 +22,10 @@ use super::super::discussions::{
 use super::super::{
     Changes, SelectedSource, parse_review, patch_revision, read_source, valid_revision,
 };
-use super::{Address, HIT, Hit, NoteOccurrence, Scope, Witness, note_kind, note_occurrence, token};
+use super::{
+    Address, HIT, Hit, NoteOccurrence, Scope, Witness, note_kind, note_occurrence, scanned_hits,
+    scanned_occurrence, token,
+};
 use crate::Error;
 use crate::actor::Actor;
 use crate::markdown::displayed_markdown;
@@ -103,6 +106,7 @@ impl Candidate<'_> {
                 start: item.span.start.utf16,
                 end: item.span.end.utf16,
                 ordinal: item.ordinal,
+                scanned: item.scanned,
             },
             kind,
             author: self.author.to_owned(),
@@ -423,12 +427,25 @@ fn scan<'a>(
         }
         bytes += candidate.body.len();
         let from = if note == start.note { start.byte } else { 0 };
-        if bytes > MAX_SCAN_BYTES {
+        // A note alone past the page's bytes is read whole, so the search moves on.
+        if bytes > MAX_SCAN_BYTES && note != start.note {
             page.next = Some(Point { note, byte: from });
             break;
         }
         let Some(text) = displayed_markdown(candidate.body) else {
-            page.limited = true;
+            // Past the reader's limits: matched in the text its windows show, counted by hit.
+            let Some((hits, partial)) = scanned_hits(candidate.body, query) else {
+                page.limited = true;
+                continue;
+            };
+            page.limited |= partial;
+            for (index, hit) in hits.into_iter().enumerate().skip(from) {
+                if page.items.len() == MAX_HITS {
+                    page.next = Some(Point { note, byte: index });
+                    return page;
+                }
+                page.items.push(candidate.found(scanned_occurrence(hit)));
+            }
             continue;
         };
         let folded = FoldedText::new(&text);

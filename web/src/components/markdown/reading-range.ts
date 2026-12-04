@@ -11,7 +11,12 @@ type ReaderOccurrence = {
 type Piece = { readonly value: string; readonly node?: Text };
 type Display<T> =
   | { readonly text: string; readonly node?: Text }
-  | { readonly tag: string; readonly children: readonly T[] };
+  | { readonly tag: string; readonly children: readonly T[]; readonly block?: boolean };
+
+// Elements a drawn text shows as blocks of their own, which the displayed text keeps apart.
+const blockTags = new Set(
+  "p,h1,h2,h3,h4,h5,h6,pre,li,ul,ol,blockquote,table,tr,div,details,summary,hr,section".split(","),
+);
 
 function pieces<T>(root: T, describe: (item: T) => Display<T> | undefined): Piece[] {
   const result: Piece[] = [];
@@ -22,6 +27,7 @@ function pieces<T>(root: T, describe: (item: T) => Display<T> | undefined): Piec
       result.push({ value: display.text, ...(display.node ? { node: display.node } : {}) });
       return;
     }
+    if (display.block && result.length) result.push({ value: "\n" });
     if (display.tag === "tr") {
       let first = true;
       for (const child of display.children) {
@@ -77,18 +83,53 @@ export function positions(text: string, match: ReaderOccurrence) {
 }
 
 export function domRange(body: HTMLElement, match: ReaderOccurrence) {
-  const text = pieces<Node>(body, (node) => {
+  const text = domPieces(body);
+  const span = positions(text.map(({ value }) => value).join(""), match);
+  if (!span) return;
+  return rangeOver(text, span[0], span[1]);
+}
+
+/**
+ * The range of the `ordinal`-th occurrence, counted from 0, of `matched` in the text `body`
+ * shows from the first text inside or after `from` on, its blocks kept apart by a line break.
+ */
+export function domRangeFrom(body: HTMLElement, from: Element, matched: string, ordinal: number) {
+  const text = domPieces(body, true);
+  let base = 0;
+  for (const { value, node } of text) {
+    if (
+      node &&
+      (from.contains(node) || from.compareDocumentPosition(node) & Node.DOCUMENT_POSITION_FOLLOWING)
+    )
+      break;
+    base += value.length;
+  }
+  const shown = text.map(({ value }) => value).join("");
+  let index = base - 1;
+  for (let seen = 0; seen <= ordinal; seen++) {
+    index = shown.indexOf(matched, index + 1);
+    if (index < 0) return;
+  }
+  return rangeOver(text, index, index + matched.length);
+}
+
+function domPieces(body: HTMLElement, blocks = false) {
+  return pieces<Node>(body, (node) => {
     if (node instanceof Text) return { text: node.data, node };
     if (
       !(node instanceof Element) ||
       node.matches("button,svg,style,script,[hidden],.mermaid-figure")
     )
       return;
-    return { tag: node.localName, children: [...node.childNodes] };
+    return {
+      tag: node.localName,
+      children: [...node.childNodes],
+      block: blocks && blockTags.has(node.localName),
+    };
   });
-  const span = positions(text.map(({ value }) => value).join(""), match);
-  if (!span) return;
-  const [start, end] = span;
+}
+
+function rangeOver(text: readonly Piece[], start: number, end: number) {
   let base = 0;
   let range: Range | undefined;
   let last: Text | undefined;
