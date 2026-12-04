@@ -40,6 +40,13 @@ export type ReviewqTurn = {
   lastPrompt?: string;
   lastPromptTurn?: string | null;
   lastPromptManual?: boolean;
+  /** The turn whose stop call this generation made, at most once per turn. */
+  stopCalled?: string | null;
+  /** The report on the stop ReviewQ named, kept so a reloaded copy sends the same one. */
+  stopReport?: {
+    turnId: string;
+    end: "aborted" | "answer" | "refusal" | "error" | "not_running" | "refused";
+  } | null;
 };
 
 /** The copy of the module that opened the presence last. */

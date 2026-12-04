@@ -28,6 +28,7 @@ mod delivery;
 pub(crate) mod descriptor;
 mod hooks;
 pub(crate) mod installer;
+mod interrupt;
 mod launch;
 mod live_transcript;
 mod polls;
@@ -74,6 +75,8 @@ pub(crate) struct Codex {
     capacity: tokio::sync::Mutex<Option<(std::time::Instant, recovery::Usage)>>,
     turn_settings: Option<(String, String)>,
     turn_lookups: live_transcript::turn_lookup::TurnLookups,
+    /// The daemon process that took each open stop's last `turn/interrupt`.
+    stops: interrupt::StopServers,
     document: std::sync::Arc<tokio::sync::Mutex<Option<live_transcript::reads::PreparedDocument>>>,
     restore_grace: std::time::Duration,
     /// The program and home folder as configured, which reopen a thread in a terminal.
@@ -123,6 +126,7 @@ impl Codex {
             home: AbsolutePath::from_canonical(home).map_err(|_| Error::InvalidRequest)?,
             turn_settings,
             turn_lookups: live_transcript::turn_lookup::TurnLookups::default(),
+            stops: interrupt::StopServers::default(),
             document: Default::default(),
             restore_grace: attention::RESTORE_GRACE,
             terminal,

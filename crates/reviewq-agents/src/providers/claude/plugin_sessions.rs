@@ -13,6 +13,7 @@ use reviewq_core::providers::agents::identity::LeadTarget;
 use reviewq_core::providers::agents::provider::{HostExpiry, HostProof, RequestProof};
 use reviewq_core::providers::agents::routes::HeaderMap;
 use reviewq_core::providers::agents::services::{AgentStore, Presence};
+use reviewq_core::sessions::interrupt::StopReport;
 use reviewq_core::sessions::readiness::ReadyWorkflow;
 use reviewq_core::sessions::{
     AgentPresence, AgentWrite, PermissionChange, PermissionPresence, PresenceCheck,
@@ -55,6 +56,8 @@ pub(crate) struct ClaudeReport {
     /// The SHA-256 of the companion proof the report carried, which its generation's first
     /// report registers and every later report and plugin request must match.
     pub(crate) proof: [u8; 32],
+    /// The plugin's report on a stop it was named.
+    pub(crate) stop: Option<StopReport>,
 }
 
 impl ClaudeReport {
@@ -116,6 +119,7 @@ impl ClaudeReport {
             latest_prompt_turn: self.latest_prompt_turn,
             model: self.model,
             effort: self.effort,
+            stop: self.stop,
         };
         (report, steps)
     }

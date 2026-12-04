@@ -3,7 +3,6 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use reviewq_core::Error;
 use reviewq_core::providers::agents::identity::LeadTarget;
-use reviewq_core::sessions::interrupt::InterruptState;
 use reviewq_core::sessions::readiness::{Readiness, ReadyWorkflow};
 use reviewq_core::sessions::recovery::{RecoveryAuthorization, RecoveryKind};
 use reviewq_protocol::api::sessions::QuestionState;
@@ -13,7 +12,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use super::Codex;
-use super::session::{ThreadState, TurnState};
+use super::session::TurnState;
 
 /// The kind of error Codex names in a failed turn's `codexErrorInfo`, read once from any
 /// value: one that is not one of these texts, or not a text, is `Other`.
@@ -153,79 +152,6 @@ impl Codex {
             },
             ready,
         ))
-    }
-
-    pub(super) async fn observe_exact_interrupt(
-        &self,
-        lead: LeadTarget,
-        id: TurnId,
-    ) -> Result<bool, Error> {
-        let thread = self.retained_thread(&lead).await?;
-        Ok(self
-            .original_turn(&thread, &id)
-            .await?
-            .is_some_and(|turn| turn.status == TurnState::Interrupted))
-    }
-
-    pub(super) async fn active_managed_turn(
-        &self,
-        lead: &LeadTarget,
-    ) -> Result<Option<TurnId>, Error> {
-        let thread = self.verified_thread(lead).await?;
-        match thread.status {
-            ThreadState::Active { .. } => {}
-            ThreadState::Idle => return Ok(None),
-            _ => return Err(Error::Unavailable),
-        }
-        let latest = self.turns(&thread.id, None, false, 1, false).await?;
-        latest
-            .data
-            .first()
-            .filter(|turn| turn.status == TurnState::InProgress)
-            .map(|turn| turn.id.parse().map_err(|_| Error::Unavailable))
-            .transpose()
-    }
-
-    pub(super) async fn stop_exact_turn(
-        &self,
-        lead: LeadTarget,
-        id: TurnId,
-    ) -> Result<InterruptState, Error> {
-        match self.active_managed_turn(&lead).await {
-            Ok(Some(current)) if current == id => {}
-            Ok(_) | Err(Error::Conflict | Error::Forbidden | Error::NotFound) => {
-                return Ok(InterruptState::Rejected);
-            }
-            Err(_) => return Ok(InterruptState::Deferred),
-        }
-        let thread_id = lead.binding().identity().agent_session_id().as_str();
-        match self
-            .connection
-            .interrupt(json!({"threadId":thread_id,"turnId":id.as_str()}))
-            .await
-        {
-            Err(super::connection::CallError::BeforeSend(_)) => {
-                return Ok(InterruptState::Deferred);
-            }
-            Err(super::connection::CallError::Denied(_)) => return Ok(InterruptState::Rejected),
-            _ => {}
-        }
-        for delay in [0, 100, 250] {
-            if delay != 0 {
-                tokio::time::sleep(Duration::from_millis(delay)).await;
-            }
-            let Ok(found) = self.turns(thread_id, None, false, 1, false).await else {
-                continue;
-            };
-            if found
-                .data
-                .first()
-                .is_some_and(|turn| turn.id == id.as_str() && turn.status == TurnState::Interrupted)
-            {
-                return Ok(InterruptState::Interrupted);
-            }
-        }
-        Ok(InterruptState::Uncertain)
     }
 }
 

@@ -4,6 +4,7 @@ use std::path::Path;
 
 use clap::ValueEnum;
 use reviewq_protocol::api::decisions as dto;
+use reviewq_protocol::control::REVIEW;
 use reviewq_protocol::ids::{GitSha, SubmissionId};
 use reviewq_utils::text::with_full_stop;
 
@@ -47,7 +48,7 @@ pub(crate) async fn review(
         submission_id: SubmissionId::new(submission.as_str())
             .map_err(|_| "Invalid submission ID.")?,
     })?;
-    client::request(data_dir, "/api/v1/control/review", &body, 8192)
+    client::request(data_dir, REVIEW, [body])
         .await
         .map_err(|error| {
             format!(

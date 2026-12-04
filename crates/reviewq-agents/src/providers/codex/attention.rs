@@ -251,7 +251,7 @@ impl Codex {
     }
 
     /// Whether no process holds the thread, probed off the async runtime.
-    async fn thread_free(&self, thread: &str) -> bool {
+    pub(super) async fn thread_free(&self, thread: &str) -> bool {
         let (home, thread) = (self.home.as_path().to_owned(), thread.to_owned());
         tokio::task::spawn_blocking(move || writer_gone(&home, &thread))
             .await

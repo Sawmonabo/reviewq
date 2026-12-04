@@ -11,6 +11,10 @@ use crate::timestamp::Timestamp;
 
 pub mod desktop;
 
+/// The most notifications one change may select: the browser's change and one piece of the
+/// command line's `ack`.
+pub const MAX_INBOX_SELECTION: usize = 2000;
+
 labelled!(
     InboxView {
         Unread => "unread",

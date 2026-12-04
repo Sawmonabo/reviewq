@@ -4,7 +4,7 @@
 use reviewq_protocol::ids::ProviderId;
 use reviewq_store::WriteTransaction;
 use reviewq_utils::clock::unix_millis;
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 
 use super::{LeaseOffer, PollingLeaseState, close, read, read_later, row_arrival};
 use crate::actor::Actor;
@@ -14,6 +14,7 @@ use crate::providers::agents::services::AgentStore;
 use crate::rows::parse;
 use crate::sessions::arrival::{Arrival, ArrivedCause, NoProofCause};
 use crate::sessions::delivery;
+use crate::sessions::presence::process_proved_gone;
 use crate::sessions::{DeliveryObservation, DeliveryWork, MessageBody};
 use crate::transcripts::TranscriptSession;
 use crate::{Core, Error};
@@ -72,6 +73,7 @@ pub async fn settle_unattended(core: &Core, agent: &ProviderId) -> Result<Option
             _ => vec![HostProof::Running; leases.len()],
         };
         for (lease, host) in leases.into_iter().zip(hosts) {
+            let gone = matches!(host, HostProof::Gone);
             let arrival = match host {
                 HostProof::Running => None,
                 HostProof::Unknown => Some(no_proof(NoProofCause::ProcessUnprovable)),
@@ -93,10 +95,34 @@ pub async fn settle_unattended(core: &Core, agent: &ProviderId) -> Result<Option
             let (lead, offer) = (lease.lead, lease.offer.clone());
             let settled = core
                 .store()
-                .write(move |tx| settle_lease(tx, lead, offer, arrival, now))
+                .write(move |tx| {
+                    // The process is proved gone, which ends its presence and its stops in
+                    // the same write.
+                    // The host read is the one stored with the session's presence, so only that
+                    // presence, while it is still the lease's generation, is proved gone.
+                    let stored: Option<String> = if gone {
+                        tx.query_row(
+                            "SELECT generation FROM session_presence WHERE session_key=?1",
+                            [lead.session_key().as_str()],
+                            |row| row.get(0),
+                        )
+                        .optional()?
+                    } else {
+                        None
+                    };
+                    let marked = match stored {
+                        Some(generation) if generation == offer.generation => {
+                            process_proved_gone(tx, lead.run_id(), lead.session_key(), &generation)?
+                        }
+                        _ => Vec::new(),
+                    };
+                    settle_lease(tx, lead, offer, arrival, now)?;
+                    Ok::<_, Error>(marked)
+                })
                 .await;
-            if settled.is_err() {
-                later.push(lease.offer);
+            match settled {
+                Ok(marked) => core.settle_marked_stops(marked),
+                Err(_) => later.push(lease.offer),
             }
         }
     }

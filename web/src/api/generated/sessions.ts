@@ -90,7 +90,7 @@ export type QuestionState = "pending" | "submitting" | "answered" | "closed" | "
  * This interface was referenced by `ApiSchema`'s JSON-Schema
  * via the `definition` "InterruptOutcome".
  */
-export type InterruptOutcome = "interrupted" | "deferred" | "rejected" | "uncertain";
+export type InterruptOutcome = "interrupted" | "rejected";
 /**
  * This interface was referenced by `ApiSchema`'s JSON-Schema
  * via the `definition` "RecordedPurpose".

@@ -188,7 +188,11 @@ pub(crate) async fn install(bundle_path: &Path) -> Result<(), Failure> {
             pending.store_id.as_deref(),
         )
         .await?;
-        approve_recovery(&paths, &next, &identity, &mut record).await
+        let recovered = approve_recovery(&paths, &next, &identity, &mut record).await?;
+        // A build that cannot read the saved queue or open the saved source settings is a
+        // start that failed, so the previous release is restored.
+        service::readable(&paths, &next.binary).await?;
+        Ok::<_, Failure>(recovered)
     }
     .await;
     let identity = match result {

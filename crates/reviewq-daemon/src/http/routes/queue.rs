@@ -33,7 +33,7 @@ use reviewq_protocol::timestamp::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use crate::http::ApiState;
-use crate::http::auth::signed;
+use crate::http::auth::Verified;
 use crate::http::error::ApiError;
 use crate::http::extract::{
     ApiJson, ApiPath as Path, ApiQuery as Query, BrowserRead, BrowserWrite,
@@ -224,12 +224,12 @@ pub(crate) async fn sync(
 
 pub(crate) async fn start_refresh(
     State(entry): State<Arc<ApiState>>,
-    OriginalUri(uri): OriginalUri,
+    verified: Option<Verified>,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
     respond(
         &entry,
-        &uri,
+        verified,
         &headers,
         "POST",
         StatusCode::ACCEPTED,
@@ -240,11 +240,11 @@ pub(crate) async fn start_refresh(
 
 pub(crate) async fn refresh_status(
     State(entry): State<Arc<ApiState>>,
-    OriginalUri(uri): OriginalUri,
+    verified: Option<Verified>,
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> Result<Response, ApiError> {
-    respond(&entry, &uri, &headers, "GET", StatusCode::OK, async {
+    respond(&entry, verified, &headers, "GET", StatusCode::OK, async {
         entry.core.queue().refresh_receipt(parse(&id)?).await
     })
     .await
@@ -445,20 +445,19 @@ pub(crate) async fn load_sprints(
     Ok(Json(entry.core.queue().load_sprints(actor, query).await?))
 }
 
+/// The refresh's reply to the command line, whose request the signing layer `verified`, or to
+/// the browser, after its checks.
 async fn respond(
     entry: &ApiState,
-    uri: &axum::http::Uri,
+    verified: Option<Verified>,
     headers: &HeaderMap,
     method: &'static str,
     status: StatusCode,
     value: impl std::future::Future<Output = Result<dto::RefreshResponse, Error>>,
 ) -> Result<Response, ApiError> {
-    if headers.contains_key("x-reviewq-control") {
-        let target = uri.path_and_query().ok_or(Error::InvalidRequest)?.as_str();
-        let proof = entry.auth.control(method, target, headers, b"")?;
-        return signed(entry, &proof, status, value.await);
+    if verified.is_none() {
+        entry.auth.browser_actor(headers, method == "POST")?;
     }
-    entry.auth.browser_actor(headers, method == "POST")?;
     Ok((status, Json(value.await?)).into_response())
 }
 

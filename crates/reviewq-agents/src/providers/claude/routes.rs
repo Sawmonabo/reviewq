@@ -1,7 +1,7 @@
 //! Claude Code's routes under `/api/v1`: each path once, which the service mounts and the
 //! hidden commands post to. The plugin links and registers its session, reports its presence,
-//! asks for a held message and reports how its send ended, holds its questions open, and
-//! calls the reviewing and managing tools. Each route answers whether or not this installation
+//! asks for a held message and reports how its send ended, holds its questions open and a
+//! request for the stop of its running turn, and calls the reviewing and managing tools. Each route answers whether or not this installation
 //! has Claude Code: what needs Claude Code itself answers `Unavailable` without it.
 
 use std::path::PathBuf;
@@ -36,6 +36,7 @@ use crate::providers::claude::plugin_sessions::PluginProof;
 use crate::tools::reviewing::MAX_TOOL_BODY_BYTES;
 
 mod delivery;
+mod interrupt;
 mod presence;
 mod questions;
 mod tools;
@@ -54,12 +55,15 @@ pub(crate) const HOOK: &str = "/agents/claude/hook";
 pub(crate) const QUESTION: &str = "/agents/claude/question";
 /// How a held question ended in the session.
 pub(crate) const QUESTION_FINISHED: &str = "/agents/claude/question-finished";
+/// A request held for the stop of the session's running turn.
+pub(crate) const INTERRUPT: &str = "/agents/claude/interrupt";
 /// One managing tool call; the body names the tool.
 pub(crate) const MANAGING: &str = "/tools/managing";
 /// The proof the plugin's module made with its generation and keeps only in memory. It reaches
 /// the hidden command on standard input and travels on in this header.
 pub(crate) const PROOF_HEADER: &str = "x-reviewq-session-proof";
-/// Largest body of the link, the registration, the heartbeat, the delivery check and the hook.
+/// Largest body of the link, the registration, the heartbeat, the delivery check, the hook and
+/// the request held for a stop.
 const SESSION_BODY_LIMIT: usize = 16_384;
 /// Largest body of a held question.
 const QUESTION_BODY_LIMIT: usize = 64 * 1024;
@@ -283,6 +287,7 @@ impl RouteHandler for Handler {
                 ClaudeRoute::Hook => delivery::hook(routes, request).await,
                 ClaudeRoute::Question => questions::watch(routes, request).await,
                 ClaudeRoute::QuestionFinished => questions::finish(routes, request).await,
+                ClaudeRoute::Interrupt => interrupt::hold(routes, request).await,
                 ClaudeRoute::Reviewing(tool) => tools::reviewing(routes, request, tool).await,
                 ClaudeRoute::Managing => tools::managing(routes, request).await,
             }
@@ -300,6 +305,7 @@ enum ClaudeRoute {
     Hook,
     Question,
     QuestionFinished,
+    Interrupt,
     Reviewing(Tool),
     Managing,
 }
@@ -375,6 +381,7 @@ pub(super) fn routes(services: RouteServices, claude: Weak<Claude>) -> Vec<Route
             QUESTION_FINISHED_BODY_LIMIT,
             ClaudeRoute::QuestionFinished,
         ),
+        (INTERRUPT, SESSION_BODY_LIMIT, ClaudeRoute::Interrupt),
         (MANAGING, MANAGING_BODY_LIMIT, ClaudeRoute::Managing),
     ];
     let reviewing = REVIEWING.iter().map(|(tool, path)| {

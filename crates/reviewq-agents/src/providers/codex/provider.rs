@@ -173,13 +173,20 @@ impl AgentInterrupts for Codex {
         Box::pin(async move { self.active_managed_turn(&lead).await })
     }
 
-    fn interrupt(&self, guard: InterruptGuard) -> BoxFuture<'_, Result<InterruptState, Error>> {
+    fn interrupt(
+        &self,
+        guard: InterruptGuard,
+    ) -> BoxFuture<'_, Result<Option<InterruptState>, Error>> {
         let claim = guard.claim();
         Box::pin(self.stop_exact_turn(claim.target.clone(), claim.turn.clone()))
     }
 
-    fn observe_interrupt(&self, claim: InterruptClaim) -> BoxFuture<'_, Result<bool, Error>> {
-        Box::pin(self.observe_exact_interrupt(claim.target, claim.turn))
+    fn settle_interrupt(
+        &self,
+        claim: InterruptClaim,
+        session: TranscriptSession,
+    ) -> BoxFuture<'_, Result<Option<InterruptState>, Error>> {
+        Box::pin(self.settle_stop(claim.target, claim.turn, session))
     }
 }
 

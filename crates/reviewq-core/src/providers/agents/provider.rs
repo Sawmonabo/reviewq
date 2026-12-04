@@ -222,11 +222,16 @@ pub trait AgentInterrupts: Send + Sync {
         running: Option<TurnId>,
     ) -> BoxFuture<'_, Result<Option<TurnId>>>;
 
-    /// Stops the claimed turn.
-    fn interrupt(&self, guard: InterruptGuard) -> BoxFuture<'_, Result<InterruptState>>;
+    /// Stops the claimed turn: its end, or `None` while the end is still to be read.
+    fn interrupt(&self, guard: InterruptGuard) -> BoxFuture<'_, Result<Option<InterruptState>>>;
 
-    /// Whether the claimed turn has stopped.
-    fn observe_interrupt(&self, claim: InterruptClaim) -> BoxFuture<'_, Result<bool>>;
+    /// Reads the open stop `claim` once for the settling task: its end, or `None` to read it
+    /// again at the task's pace. `session` is the lead's transcript.
+    fn settle_interrupt(
+        &self,
+        claim: InterruptClaim,
+        session: TranscriptSession,
+    ) -> BoxFuture<'_, Result<Option<InterruptState>>>;
 }
 
 /// Sending a message to a session now.

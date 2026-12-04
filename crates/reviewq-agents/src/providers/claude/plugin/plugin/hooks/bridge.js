@@ -56,6 +56,30 @@ export async function waitForQuestion($, state, address, questions, signal) {
   return stdout && !signal.aborted ? JSON.parse(stdout).data : undefined;
 }
 
+// Holds a request open until ReviewQ names a stop of `turnId`, or until `signal` aborts, which
+// ends the helper. Answers the named stop, or nothing when the request ended without one.
+export async function waitForStop($, state, turnId, signal) {
+  const argv = await programArgv($);
+  const env = argv && await $.process.hookEnv();
+  if (!argv || signal.aborted) return undefined;
+  argv.push("claude-bridge", "interrupt", state.id);
+  const input = JSON.stringify(withProof(state, { generation: state.generation, turnId }));
+  const stream = $.process.spawn({ argv, input, env });
+  const end = () => { void stream.return(undefined).catch(() => {}); };
+  signal.addEventListener("abort", end, { once: true });
+  let stdout = "";
+  try {
+    for await (const chunk of stream) {
+      if (chunk.stream !== "stdout") continue;
+      stdout += chunk.text;
+      if (stdout.length > 4096) return undefined;
+    }
+  } finally {
+    signal.removeEventListener("abort", end);
+  }
+  return stdout && !signal.aborted ? JSON.parse(stdout).data : undefined;
+}
+
 async function programArgv($) {
   const home = await $.env.get("HOME");
   const binary = await $.env.get("REVIEWQ_BIN");

@@ -22,6 +22,7 @@ pub(crate) mod cli;
 pub(crate) mod commands;
 pub(crate) mod descriptor;
 mod installer;
+mod interrupt;
 pub(crate) mod jobs;
 pub(crate) mod plugin_sessions;
 pub(crate) mod provider;
@@ -52,6 +53,7 @@ pub(crate) struct Claude {
     store: AgentStore,
     proof: plugin_sessions::PluginProof,
     routes: Vec<Route>,
+    stops: interrupt::HeldStops,
 }
 
 impl Claude {
@@ -74,6 +76,7 @@ impl Claude {
             proof: plugin_sessions::PluginProof::new(store.clone()),
             store,
             routes: Vec::new(),
+            stops: interrupt::HeldStops::default(),
         })
     }
 

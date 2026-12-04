@@ -4,7 +4,8 @@
 use std::collections::HashSet;
 
 use reviewq_protocol::api::notifications::{
-    self as dto, InboxView, NotificationAction, NotificationKind, NotificationSource, Tab,
+    self as dto, InboxView, MAX_INBOX_SELECTION, NotificationAction, NotificationKind,
+    NotificationSource, Tab,
 };
 use reviewq_protocol::events::ResourceKey;
 use reviewq_protocol::ids::numbers::{Revision, SafeCount};
@@ -28,8 +29,6 @@ use crate::{Core, Error};
 
 /// The most notifications one page holds, and the page size when the query names none.
 const MAX_INBOX_PAGE: u16 = 100;
-/// The most notifications one change may select.
-const MAX_INBOX_SELECTION: usize = 2000;
 /// What seals the inbox's page cursor, so no other page's cursor opens as one.
 const CURSOR_SCOPE: &[u8] = b"browser-inbox";
 /// Whether the notification's review is in the actor's reach: the local operator sees every

@@ -1,7 +1,9 @@
-//! The plugin's heartbeat: its session's presence, and the held message offered on it.
+//! The plugin's heartbeat: its session's presence, the held message offered on it, and the
+//! stop it is named, which it reports on in its next heartbeats until a reply names it no more.
 
 use reviewq_core::providers::agents::routes::{RouteRequest, reply};
 use reviewq_core::providers::agents::services::{Polling, Presence};
+use reviewq_core::sessions::interrupt::{StopReport, StoppedBy};
 use reviewq_core::sessions::{SessionActivity, SessionState};
 use reviewq_core::{Error, Result};
 use serde::{Deserialize, Serialize};
@@ -30,6 +32,31 @@ struct Heartbeat {
     effort: Option<String>,
     /// Added by the heartbeat helper, not the plugin: the process hosting the session.
     host: Option<Host>,
+    /// The plugin's report on the stop a reply named; a plugin without the stop never sends it.
+    interrupt: Option<InterruptReport>,
+}
+
+/// How the stop of `turn_id` ended in the session.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct InterruptReport {
+    turn_id: String,
+    end: TurnEnd,
+}
+
+/// Claude Code's own reason a turn completed, or the plugin's word that the turn was not
+/// running or that its stop call was refused.
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum TurnEnd {
+    Aborted,
+    Answer,
+    Refusal,
+    Error,
+    NotRunning,
+    Refused,
+    /// Named a stop, the plugin has no report on it yet.
+    Pending,
 }
 
 #[derive(Deserialize)]
@@ -56,11 +83,22 @@ struct HeartbeatResponse {
     protocol_version: u16,
     label: String,
     offer: Option<Offer>,
+    /// The open stop this generation is named; absent when there is none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    interrupt: Option<NamedStop>,
+}
+
+/// A stop the plugin is named.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct NamedStop {
+    turn_id: String,
 }
 
 /// Records one heartbeat of the session its context names, which must carry the module's
-/// proof, and answers with the session's label and, while sends are allowed, the held message
-/// offered to this generation.
+/// proof, and answers with the session's label, while sends are allowed the held message
+/// offered to this generation, and the open stop it is named. A refused stop call, or a plugin
+/// that cannot report on a stop, has the whole session's stop sent again, after the reply.
 pub(super) async fn heartbeat(
     routes: &ClaudeRoutes<'_>,
     request: RouteRequest,
@@ -77,6 +115,26 @@ pub(super) async fn heartbeat(
         },
         has_questions: command.has_questions,
     });
+    // A plugin that sends a report, or that it has none yet, can report on a stop.
+    let reported = command.interrupt.is_some();
+    let stop = command
+        .interrupt
+        .map(|report| {
+            let end = match report.end {
+                TurnEnd::Aborted => StoppedBy::Stop,
+                TurnEnd::Answer | TurnEnd::Refusal | TurnEnd::Error | TurnEnd::NotRunning => {
+                    StoppedBy::TurnEnd
+                }
+                TurnEnd::Refused => StoppedBy::Refusal,
+                TurnEnd::Pending => return Ok(None),
+            };
+            Ok::<_, Error>(Some(StopReport {
+                turn: parse(&report.turn_id)?,
+                end,
+            }))
+        })
+        .transpose()?
+        .flatten();
     let observation = ClaudeReport {
         generation: command.generation.clone(),
         sequence: command.sequence,
@@ -100,10 +158,33 @@ pub(super) async fn heartbeat(
             pid_namespace: host.pid_namespace,
         }),
         proof,
+        stop,
     };
     observation.validate()?;
     let (report, steps) = observation.into_steps(lead.session_key());
     let recorded = routes.core.report(lead.clone(), report, steps).await?;
+    let interrupt = recorded.value.interrupt.as_ref().map(|guard| NamedStop {
+        turn_id: guard.claim().turn.to_string(),
+    });
+    if let Some(claude) = routes.claude.clone() {
+        match recorded.value.interrupt {
+            Some(guard) => {
+                let silent = claude.stops.named(
+                    lead.session_key(),
+                    &command.generation,
+                    &guard.claim().turn,
+                    command.sequence,
+                    reported,
+                );
+                // A plugin that refused the stop, or cannot report on it, has the whole
+                // session's stop sent again.
+                if recorded.value.refused || silent {
+                    tokio::spawn(async move { claude.send_stop_again(guard).await });
+                }
+            }
+            None => claude.stops.unnamed(lead.session_key()),
+        }
+    }
     let offer = if routes.core.sends_allowed() {
         routes
             .core
@@ -118,5 +199,6 @@ pub(super) async fn heartbeat(
         protocol_version: 1,
         label: recorded.value.label,
         offer,
+        interrupt,
     })
 }

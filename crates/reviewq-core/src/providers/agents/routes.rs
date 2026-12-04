@@ -52,7 +52,10 @@ pub enum RouteAccess {
     Bridge,
     /// The signed check over the route's method, path, query and body, with a signed reply:
     /// the command-line program and the installer.
-    Control,
+    Control {
+        /// The longest reply the service signs, and the program reads.
+        reply_limit: usize,
+    },
 }
 
 /// What the service hands a route's handler.

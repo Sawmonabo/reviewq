@@ -21,7 +21,7 @@ use serde_json::Value;
 pub(crate) use self::hooks::trust_record;
 use crate::providers::codex::commands::HOOKS_PENDING;
 use crate::providers::codex::descriptor::DESCRIPTOR;
-use crate::providers::codex::routes::{HOOKS, HookReports};
+use crate::providers::codex::routes::{HOOKS, HOOKS_REPLY_LIMIT, HookReports};
 use crate::providers::codex::{HookRevocation, approve_hooks, revoke_hooks};
 use crate::providers::{content_version, manage_skill, stamp};
 
@@ -319,7 +319,7 @@ async fn stop_hook_unreported(cx: &InstallContext) -> bool {
     }
     let reported = async {
         let daemon = cx.daemon.as_ref().ok_or("The service is unknown.")?;
-        let body = daemon.control_get(HOOKS).await?;
+        let body = daemon.control_get(HOOKS, HOOKS_REPLY_LIMIT).await?;
         Ok::<_, InstallFailure>(
             serde_json::from_slice::<Reply>(&body)?
                 .data

@@ -111,8 +111,12 @@ pub trait DaemonClient: Send + Sync {
     fn post(&self, request: DaemonRequest) -> BoxFuture<'_, Result<DaemonReply, CommandError>>;
 
     /// One signed GET of a path under `/api/v1` that the agent declares, such as its hooks
-    /// route; the reply's bytes.
-    fn control_get(&self, path: &'static str) -> BoxFuture<'_, Result<Vec<u8>, CommandError>>;
+    /// route; the reply's bytes, read up to the route's declared `reply_limit`.
+    fn control_get(
+        &self,
+        path: &'static str,
+        reply_limit: usize,
+    ) -> BoxFuture<'_, Result<Vec<u8>, CommandError>>;
 
     /// The dashboard's address, for a link's URL.
     fn browser_address(&self) -> Result<String, CommandError>;

@@ -9,7 +9,7 @@ use reviewq_store::{Schema, SqlFunctions};
 use reviewq_utils::fs::AbsolutePath;
 
 use crate::Core;
-use crate::sessions::presence::PresenceWatch;
+use crate::sessions::presence::watch::PresenceWatch;
 
 pub use arrival::{
     AgentReply, Arrival, ArrivedCause, ArrivedInput, Dispatched, ErrorReply, NextRead,
@@ -33,10 +33,11 @@ pub use polling::{
     LeaseAck, LeaseOffer, LeaseOutcome, LeaseSend, PolledMessage, PollingLeaseState, fresh,
     settle_unattended,
 };
+pub use presence::watch::WATCH_TICK;
 pub use presence::{
     AgentPresence, AgentWrite, PermissionChange, PermissionPresence, PresenceCheck, PresenceEvent,
     PresenceGeneration, PresenceReply, PresenceReport, PresenceRow, PresenceSteps, ProofFacts,
-    StoredPresence, StoredReport, WATCH_TICK, proof_facts, stored_presence,
+    StoredPresence, StoredReport, proof_facts, stored_presence,
 };
 pub use questions::{
     AsyncQuestionDispatch, ObservedAgentQuestion, Question, QuestionAccess, QuestionAdmission,
@@ -80,6 +81,7 @@ pub(crate) const SCHEMA: Schema = Schema::new(
         include_str!("sessions/tables.sql"),
         include_str!("sessions/arrival_rule.sql"),
         include_str!("sessions/settling.sql"),
+        include_str!("sessions/interrupt_ends.sql"),
     ],
 );
 
@@ -94,19 +96,21 @@ pub struct Sessions<'a> {
 /// connections, behind the SQL functions every connection registers.
 pub(crate) struct State {
     pub(crate) presence: Arc<PresenceWatch>,
+    pub(crate) stops: interrupt::OpenStops,
 }
 
 impl State {
     pub(crate) fn new() -> Self {
         Self {
             presence: Arc::new(PresenceWatch::start()),
+            stops: interrupt::OpenStops::new(),
         }
     }
 
     /// Registers `reviewq_presence_live` and `reviewq_presence_gone` over this watch.
     pub(crate) fn sql_functions(&self) -> SqlFunctions {
         let watch = Arc::clone(&self.presence);
-        Arc::new(move |connection| presence::register(connection, &watch))
+        Arc::new(move |connection| presence::watch::register(connection, &watch))
     }
 }
 

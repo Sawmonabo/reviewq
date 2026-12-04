@@ -5,7 +5,7 @@ use reviewq_utils::clock::unix_millis;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::Error;
-use crate::sessions::presence::SILENCE;
+use crate::sessions::presence::watch::SILENCE;
 
 const COLUMNS: &str = "review_id,run_id,focus_run,focus_session,own,personal_approval,our_comments,
   unread_replies,has_questions,stage_reason,queue_state,full_mr_reviewed_sha,coverage,last_activity,hide_reviewed";

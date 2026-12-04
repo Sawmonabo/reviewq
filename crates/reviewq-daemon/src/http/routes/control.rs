@@ -1,22 +1,20 @@
 //! The signed control routes the command line posts: a terminal decision and the reading of
-//! notifications.
+//! notifications. The signing layer verifies each request and signs its reply.
 
 use std::sync::Arc;
 
-use axum::extract::{OriginalUri, State};
-use axum::http::{HeaderMap, StatusCode, Uri};
-use axum::response::Response;
+use axum::Json;
+use axum::extract::State;
 use reviewq_core::Error;
 use reviewq_core::actor::Actor;
 use reviewq_protocol::api::decisions as decision_dto;
-use reviewq_protocol::api::notifications::{NotificationAction, StateRequest};
+use reviewq_protocol::api::notifications::{NotificationAction, StateRequest, StateResult};
 use reviewq_protocol::ids::ResourceId;
 use reviewq_protocol::reply::Success;
 use serde::Deserialize;
 
-use crate::endpoint::signature::ControlRequest;
 use crate::http::ApiState;
-use crate::http::auth::signed;
+use crate::http::auth::Verified;
 use crate::http::error::ApiError;
 use crate::http::extract::ApiBytes;
 use crate::http::reply::success;
@@ -29,59 +27,33 @@ struct Ack {
 
 pub(crate) async fn review(
     State(entry): State<Arc<ApiState>>,
-    OriginalUri(uri): OriginalUri,
-    headers: HeaderMap,
+    _: Verified,
     ApiBytes(bytes): ApiBytes,
-) -> Result<Response, ApiError> {
-    let proof = authenticate(&entry, &uri, &headers, &bytes)?;
-    let result = decide(&entry, &bytes).await;
-    signed(&entry, &proof, StatusCode::OK, result)
-}
-
-async fn decide(
-    entry: &ApiState,
-    bytes: &[u8],
-) -> Result<Success<decision_dto::DecisionResult>, Error> {
+) -> Result<Json<Success<decision_dto::DecisionResult>>, ApiError> {
     let body: decision_dto::TerminalDecision =
-        serde_json::from_slice(bytes).map_err(|_| Error::InvalidRequest)?;
+        serde_json::from_slice(&bytes).map_err(|_| Error::InvalidRequest)?;
     let stored = entry
         .core
         .decisions()
         .save_terminal(Actor::local_operator(), body)
         .await?;
-    success(stored.value, stored.cursor)
+    Ok(Json(success(stored.value, stored.cursor)?))
 }
 
 pub(crate) async fn ack(
     State(entry): State<Arc<ApiState>>,
-    OriginalUri(uri): OriginalUri,
-    headers: HeaderMap,
+    _: Verified,
     ApiBytes(bytes): ApiBytes,
-) -> Result<Response, ApiError> {
-    let proof = authenticate(&entry, &uri, &headers, &bytes)?;
-    let result = async {
-        let body: Ack = serde_json::from_slice(&bytes).map_err(|_| Error::InvalidRequest)?;
-        let request = StateRequest {
-            action: NotificationAction::Read,
-            ids: body.ids,
-        };
-        let changed = entry
-            .core
-            .notifications()
-            .update(Actor::local_operator(), request)
-            .await?;
-        success(changed.value, changed.cursor)
-    }
-    .await;
-    signed(&entry, &proof, StatusCode::OK, result)
-}
-
-fn authenticate<'a>(
-    entry: &ApiState,
-    uri: &'a Uri,
-    headers: &HeaderMap,
-    bytes: &[u8],
-) -> Result<ControlRequest<'a>, Error> {
-    let target = uri.path_and_query().ok_or(Error::InvalidRequest)?.as_str();
-    entry.auth.control("POST", target, headers, bytes)
+) -> Result<Json<Success<StateResult>>, ApiError> {
+    let body: Ack = serde_json::from_slice(&bytes).map_err(|_| Error::InvalidRequest)?;
+    let request = StateRequest {
+        action: NotificationAction::Read,
+        ids: body.ids,
+    };
+    let changed = entry
+        .core
+        .notifications()
+        .update(Actor::local_operator(), request)
+        .await?;
+    Ok(Json(success(changed.value, changed.cursor)?))
 }

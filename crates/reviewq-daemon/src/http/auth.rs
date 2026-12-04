@@ -1,24 +1,24 @@
-use std::collections::HashMap;
+use std::collections::{HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use axum::extract::FromRequestParts;
+use axum::extract::{FromRequestParts, OptionalFromRequestParts};
 use axum::http::request::Parts;
-use axum::http::{HeaderMap, Method, StatusCode, Uri, header};
-use axum::response::{IntoResponse, Response};
+use axum::http::{HeaderMap, Method, Uri, header};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use reviewq_core::Error;
 use reviewq_core::actor::Actor;
-use serde::Serialize;
 use serde::de::DeserializeOwned;
 use subtle::ConstantTimeEq;
 
 use super::ApiState;
-use super::error::{ApiError, failure, retry_after};
+use super::error::ApiError;
 use crate::endpoint::ServiceEndpoint;
 use crate::endpoint::signature::{ControlRequest, MAX_CONTROL_AGE, decode, random, value};
 
-const MAX_NONCES: usize = 1024;
+/// The most nonces held at once: 528 verified requests a second for the 31 seconds each is
+/// held. A request past it is answered `Busy`, signed, and its client sends it again.
+const MAX_NONCES: usize = 16_384;
 const FETCH_SITE: &str = "sec-fetch-site";
 const CSRF: &str = "x-reviewq-csrf";
 
@@ -28,7 +28,7 @@ pub(crate) struct Auth {
     browser_host: String,
     hosts: Vec<String>,
     csrf: [u8; 32],
-    nonces: Mutex<HashMap<[u8; 32], Instant>>,
+    nonces: Mutex<Nonces>,
 }
 
 impl Auth {
@@ -82,31 +82,45 @@ impl Auth {
         Some(format!("{}{target}", self.origin))
     }
 
-    pub(super) fn control<'a>(
+    /// The signed control request over `method`, the path and query `url` and the body
+    /// `bytes`. Fails with `Unauthorized` when its proof does not hold.
+    pub(super) fn verify_control<'a>(
         &self,
         method: &'a str,
         url: &'a str,
         headers: &HeaderMap,
         bytes: &[u8],
     ) -> Result<ControlRequest<'a>, Error> {
-        let request = self
-            .endpoint
+        self.endpoint
             .control()
-            .verify_request(method, url, headers, bytes)?;
+            .verify_request(method, url, headers, bytes)
+    }
+
+    /// Holds the verified `request`'s nonce for as long as its proof could be sent again.
+    /// Fails with `Unauthorized` for a nonce already held, and with `Busy`, holding nothing,
+    /// when `MAX_NONCES` are held.
+    pub(super) fn hold(&self, request: &ControlRequest<'_>) -> Result<(), Error> {
         let mut nonces = self.nonces.lock().map_err(|_| Error::Internal)?;
         let now = Instant::now();
-        nonces.retain(|_, deadline| *deadline > now);
-        if nonces.contains_key(&request.nonce()) {
+        // Every nonce is held for the same time, so the oldest is always the first to expire.
+        while let Some(&(nonce, deadline)) = nonces.order.front()
+            && deadline <= now
+        {
+            nonces.order.pop_front();
+            nonces.held.remove(&nonce);
+        }
+        if nonces.held.contains(&request.nonce()) {
             return Err(Error::Unauthorized);
         }
-        if nonces.len() >= MAX_NONCES {
+        if nonces.held.len() >= MAX_NONCES {
             return Err(Error::Busy);
         }
-        nonces.insert(
+        nonces.held.insert(request.nonce());
+        nonces.order.push_back((
             request.nonce(),
             now + Duration::from_secs(MAX_CONTROL_AGE * 2 + 1),
-        );
-        Ok(request)
+        ));
+        Ok(())
     }
 
     pub(super) fn browser_actor(
@@ -174,6 +188,46 @@ impl Auth {
     }
 }
 
+/// The nonces of the control requests verified in the last 31 seconds: in arrival order, which
+/// is expiry order, and as a set.
+#[derive(Default)]
+struct Nonces {
+    order: VecDeque<([u8; 32], Instant)>,
+    held: HashSet<[u8; 32]>,
+}
+
+/// A request the signing layer verified: its control proof held, and its reply is signed.
+#[derive(Clone, Copy)]
+pub(super) struct Verified;
+
+impl FromRequestParts<Arc<ApiState>> for Verified {
+    type Rejection = ApiError;
+
+    /// Fails with `Unauthorized` for a request the signing layer did not verify.
+    async fn from_request_parts(
+        parts: &mut Parts,
+        _entry: &Arc<ApiState>,
+    ) -> Result<Self, ApiError> {
+        parts
+            .extensions
+            .get::<Self>()
+            .copied()
+            .ok_or_else(|| Error::Unauthorized.into())
+    }
+}
+
+impl OptionalFromRequestParts<Arc<ApiState>> for Verified {
+    type Rejection = ApiError;
+
+    /// `None` for a request the signing layer did not verify, such as the browser's.
+    async fn from_request_parts(
+        parts: &mut Parts,
+        _entry: &Arc<ApiState>,
+    ) -> Result<Option<Self>, ApiError> {
+        Ok(parts.extensions.get::<Self>().copied())
+    }
+}
+
 /// A request that carries the bridge credential and a JSON body, checked from its headers
 /// alone. Every bridge route takes it ahead of its body, so the body of a request
 /// without the credential, or of another content type, is never read, and decodes that body
@@ -219,36 +273,6 @@ impl FromRequestParts<Arc<ApiState>> for Bridge {
         }
         Ok(Self { arrived })
     }
-}
-
-pub(super) fn signed(
-    entry: &ApiState,
-    proof: &ControlRequest<'_>,
-    success_status: StatusCode,
-    result: Result<impl Serialize, Error>,
-) -> Result<Response, ApiError> {
-    let mut headers = HeaderMap::new();
-    let (status, body) = match result {
-        Ok(value) => (success_status, serde_json::to_vec(&value)),
-        Err(error) => {
-            if let Some(wait) = retry_after(&error) {
-                headers.insert(header::RETRY_AFTER, wait);
-            }
-            let (status, failure) = failure(error);
-            (status, serde_json::to_vec(&failure))
-        }
-    };
-    let body = body.map_err(|_| Error::Internal)?;
-    headers.insert(
-        header::CONTENT_TYPE,
-        header::HeaderValue::from_static("application/json"),
-    );
-    entry
-        .auth
-        .endpoint
-        .control()
-        .response_proof(proof, status.as_u16(), &mut headers, &body)?;
-    Ok((status, headers, body).into_response())
 }
 
 #[cfg(test)]

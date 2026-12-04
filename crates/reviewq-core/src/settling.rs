@@ -60,6 +60,15 @@ impl Settling {
         (due, next)
     }
 
+    /// How many paced reads each held row had.
+    #[cfg(test)]
+    pub(crate) fn reads(&self) -> Vec<u32> {
+        self.rows
+            .lock()
+            .map(|rows| rows.iter().map(|row| row.reads).collect())
+            .unwrap_or_default()
+    }
+
     fn put_back(&self, again: Vec<Due>) {
         if let Ok(mut rows) = self.rows.lock() {
             rows.extend(again);
@@ -101,6 +110,7 @@ impl Core {
 pub async fn run(core: Core, mut shutdown: watch::Receiver<bool>) {
     crate::launch::settling::load_open(&core).await;
     crate::sessions::questions::settling::load_open_answers(&core).await;
+    crate::sessions::interrupt::load_open_stops(&core).await;
     let settling = &core.0.settling;
     loop {
         let (due, next) = settling.take_due(Instant::now());

@@ -356,6 +356,7 @@ fn report(generation: &str, sequence: u64, phase: SessionState, turn: &str) -> C
         effort: None,
         host: ClaudeHost::of(std::process::id()),
         proof: [0; 32],
+        stop: None,
     }
 }
 

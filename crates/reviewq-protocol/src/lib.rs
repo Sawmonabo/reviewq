@@ -5,6 +5,7 @@
 pub use reply::{ErrorBody, ErrorCode, Failure, Page, Success};
 
 pub mod api;
+pub mod control;
 pub mod events;
 pub mod ids;
 pub mod labelled;

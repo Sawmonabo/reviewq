@@ -35,6 +35,8 @@ pub(crate) const REGISTRATION: &str = "/agents/codex/registration";
 /// Whether Codex's stop hook has reported on this installation; a signed control read the
 /// installer makes.
 pub(crate) const HOOKS: &str = "/agents/codex/hooks";
+/// The longest reply of the hooks route.
+pub(crate) const HOOKS_REPLY_LIMIT: usize = 8 * 1024;
 /// Codex's `Stop` hook asks whether the conversation's turn may end.
 pub(crate) const STOP_CHECK: &str = "/agents/codex/stop-check";
 /// Codex's `SessionStart` hook after compaction asks for the reminder.
@@ -311,7 +313,9 @@ pub(super) fn routes(core: WeakCore, store: AgentStore, codex: Weak<Codex>) -> V
             Method::Get,
             HOOKS,
             0,
-            RouteAccess::Control,
+            RouteAccess::Control {
+                reply_limit: HOOKS_REPLY_LIMIT,
+            },
             CodexRoute::Hooks,
         ),
         (

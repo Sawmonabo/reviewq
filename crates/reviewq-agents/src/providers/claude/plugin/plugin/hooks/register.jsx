@@ -1,4 +1,4 @@
-import { invoke } from "./bridge.js";
+import { invoke, waitForStop } from "./bridge.js";
 import { deliver, observeFirstStep, observeInput, reviewqOrigin } from "./delivery.js";
 import { actionToolId, registerWorkflowTools, reportTurn, stageAction } from "./workflow.js";
 import { callManage, callReviewing, manageToolIds, refusal, registerServedTools, reviewingToolIds } from "./tools.js";
@@ -11,11 +11,15 @@ const HEARTBEAT_MS = 5000;
 const OFFLINE_MS = 30000;
 const REGISTRATION_RETRY_MS = 400;
 const REGISTRATION_DEADLINE_MS = 12000;
+// Claude Code's own reasons a turn completes, which a report on a stop may carry.
+const TURN_ENDS = ["aborted", "answer", "refusal", "error"];
 let session;
 let opening;
 let timer;
 let checking = false;
 let recheck = false;
+// A new report on a stop waits for a heartbeat sent at once.
+let resend = false;
 // Why Claude Code refused this session's tools, until a registration succeeds.
 let toolsRefused;
 
@@ -77,7 +81,12 @@ export function register(on) {
     }
     const state = await current($);
     await keepTurn($, state, { turnId: event.turnId, activeTurn: event.turnId, step: null, phase: "working" });
-    if (state.linked) schedule($);
+    endHold(state);
+    state.holdRetryAt = 0;
+    if (state.linked) {
+      holdForStop($, state, event.turnId);
+      schedule($);
+    }
     return next(event);
   });
 
@@ -112,6 +121,10 @@ export function register(on) {
     if (event.agentId && session?.linked) schedule($);
     const state = event.agentId ? undefined : await current($);
     if (state && (await readTurn($, state)).turnId === event.turnId) {
+      // A turn whose stop this generation called ends with Claude Code's own reason.
+      await keepTurn($, state, kept => kept.stopCalled === event.turnId && kept.stopReport?.turnId !== event.turnId
+        ? { stopReport: { turnId: event.turnId, end: TURN_ENDS.includes(event.reason) ? event.reason : "not_running" } }
+        : {});
       if (state.linked) {
         await heartbeat($, state, false);
         await reportTurn($, state, event);
@@ -119,6 +132,7 @@ export function register(on) {
       // The turn ended, whatever a surface that has since detached last drew.
       state.working = false;
       await keepTurn($, state, { activeTurn: null, phase: event.reason === "error" ? "failed" : "idle", question: null });
+      if (state.hold?.turnId === event.turnId) endHold(state);
       if (state.linked) schedule($);
     }
     return result;
@@ -229,6 +243,7 @@ export function register(on) {
 function reset() {
   timer?.cancel();
   timer = undefined;
+  if (session) endHold(session);
   session = undefined;
 }
 
@@ -299,6 +314,12 @@ async function workflowLead($) {
 async function heartbeat($, state, allowDelivery = true) {
   const turn = await readTurn($, state);
   const settings = await currentSettings($, state);
+  // Only after a reply named the stop: a service that never names one never reads it. Until
+  // the report is worked out, the heartbeat says it has none yet, which shows ReviewQ this copy
+  // can report on a stop.
+  const report = !state.stopNamed ? undefined
+    : turn.stopReport?.turnId === state.stopNamed ? turn.stopReport
+    : { turnId: state.stopNamed, end: "pending" };
   const result = await invoke($, "heartbeat", state, {
     generation: state.generation,
     sequence: await keepCounters($, state, "sequence"),
@@ -312,11 +333,20 @@ async function heartbeat($, state, allowDelivery = true) {
     latestPromptManual: !!turn.lastPromptTurn && !!turn.lastPromptManual,
     model: settings?.model ?? null,
     effort: settings?.effort ?? null,
+    ...(report ? { interrupt: report } : {}),
   });
   if (state === session && await $.session.id() === state.id) {
     if (result.data?.protocolVersion === 1) {
       state.lastSeen = Date.now();
       state.label = result.data.label;
+      const named = result.data.interrupt?.turnId;
+      if (named) {
+        void onStop($, state, named).catch(() => {});
+      } else {
+        // A reply to the report that no longer names the stop ended it.
+        if (report && state.stopNamed === report.turnId) state.stopNamed = undefined;
+        if (turn.activeTurn) holdForStop($, state, turn.activeTurn);
+      }
       if (allowDelivery) {
         await deliver($, state, result.data.offer);
         await reconcileChildren($, state);
@@ -341,6 +371,71 @@ function settleRestored($, state) {
   });
 }
 
+// Opens the request held for a stop of `turnId`, when Claude Code has the stop call and none is
+// open. The hook does not wait for it. A request that ends without a stop while the turn runs
+// is opened again at the next heartbeat, sent at once unless it ended within one interval.
+function holdForStop($, state, turnId) {
+  if (typeof $.turn?.abort !== "function" || state.hold || Date.now() < (state.holdRetryAt ?? 0)) return;
+  const hold = { turnId, stop: new AbortController(), openedAt: Date.now() };
+  state.hold = hold;
+  const ended = () => { if (state.hold === hold) state.hold = undefined; };
+  void waitForStop($, state, turnId, hold.stop.signal).then(async named => {
+    ended();
+    if (hold.stop.signal.aborted || state !== session) return;
+    if (named?.turnId === turnId) return onStop($, state, turnId);
+    state.holdRetryAt = hold.openedAt + HEARTBEAT_MS;
+    if (Date.now() >= state.holdRetryAt) schedule($);
+  }).catch(ended);
+}
+
+function endHold(state) {
+  state.hold?.stop.abort();
+  state.hold = undefined;
+}
+
+// Works out the report on the stop of `turnId` ReviewQ named, keeps it in the kept turn so a
+// reloaded copy sends the same one, and sends it in a heartbeat at once. The stop call is made
+// at most once per turn; its rejection's text is not read.
+async function onStop($, state, turnId) {
+  // The held request and a heartbeat's reply may name the same stop at once.
+  if (state.stopping === turnId) return;
+  state.stopping = turnId;
+  // The turn's end may reach a heartbeat before the call resolves; it carries the report.
+  state.stopNamed = turnId;
+  try {
+    const kept = await readTurn($, state);
+    const prior = kept.stopReport?.turnId === turnId ? kept.stopReport : undefined;
+    let report = prior;
+    if (!prior || prior.end === "refused") {
+      if (kept.activeTurn !== turnId) {
+        report = { turnId, end: "not_running" };
+      } else if (typeof $.turn?.abort !== "function" || kept.stopCalled === turnId) {
+        report = { turnId, end: "refused" };
+      } else {
+        await keepTurn($, state, { stopCalled: turnId });
+        try {
+          await $.turn.abort({ turnId });
+          report = { turnId, end: "aborted" };
+        } catch {
+          report = { turnId, end: "refused" };
+        }
+      }
+      // A report Claude Code's own turn end kept meanwhile stands.
+      const stored = await keepTurn($, state, base =>
+        base.stopReport?.turnId === turnId && base.stopReport.end !== "refused" ? {} : { stopReport: report });
+      report = stored.stopReport ?? report;
+    }
+    state.stopNamed = turnId;
+    // A changed report goes at once; a kept one rides on the heartbeats that follow.
+    if (report.end !== prior?.end && state === session && state.linked) {
+      resend = true;
+      schedule($);
+    }
+  } finally {
+    state.stopping = undefined;
+  }
+}
+
 function hear(event) {
   if (!event.agentId && session?.restoredTurn === event.turnId) session.restoredTurn = undefined;
 }
@@ -352,6 +447,7 @@ function schedule($, delay = 0, registration = false) {
   timer = $.clock.after(delay, async () => {
     timer = undefined;
     checking = true;
+    resend = false;
     let owner = true;
     try {
       const previous = session;
@@ -369,7 +465,7 @@ function schedule($, delay = 0, registration = false) {
     } finally {
       checking = false;
       if (!owner) recheck = false;
-      else if (recheck) schedule($, 0);
+      else if (recheck || resend) schedule($, 0);
       else if (session?.linked) schedule($, HEARTBEAT_MS);
       else if (pending(session)) schedule($, REGISTRATION_RETRY_MS);
     }

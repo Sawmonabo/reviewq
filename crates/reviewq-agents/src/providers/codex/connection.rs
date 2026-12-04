@@ -340,11 +340,17 @@ impl Connection {
         })
     }
 
-    pub(super) async fn interrupt(&self, params: Value) -> Result<(), CallError> {
-        let (frame, _) = self
+    /// Sends `turn/interrupt`, and answers the process of the daemon that took it, when it is
+    /// visible from here.
+    pub(super) async fn interrupt(
+        &self,
+        params: Value,
+    ) -> Result<Option<ProcessIdentity>, CallError> {
+        let (frame, served) = self
             .round_trip("turn/interrupt", params, None, None)
             .await?;
-        rpc_result(frame).map(|_| ()).map_err(CallError::Remote)
+        rpc_result(frame).map_err(CallError::Remote)?;
+        Ok(served.server.process.clone())
     }
 
     /// Sends one request of a launch, checked against the attempt first, and written only by

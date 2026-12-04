@@ -1,5 +1,6 @@
 //! The service's one router: the `/api/v1` routes, `/mcp`, the stopped page, the web
-//! folder's assets and the app document, behind the start-up gate and the request checks.
+//! folder's assets and the app document, behind the signing of control requests, the start-up
+//! gate and the request checks.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -10,10 +11,13 @@ use axum::extract::DefaultBodyLimit;
 use axum::middleware;
 use axum::routing::{get, post};
 use reviewq_core::Error;
+use reviewq_protocol::control::{
+    ACK, REFRESH, REFRESH_STATUS, REVIEW, ROUTES, STATUS, STATUS_QUEUE,
+};
 use tower_http::services::ServeDir;
 
 use super::error::ApiError;
-use super::middleware::{checks, starting};
+use super::middleware::{Signing, checks, signing, starting};
 use super::routes::{
     self, changes, control, diagrams, launch, queue, sessions, settings, status, system,
     transcripts,
@@ -27,14 +31,17 @@ pub(crate) fn router(
     retained_assets: Option<&Path>,
     agent_verifier: [u8; 32],
 ) -> Result<Router, Error> {
+    let (agent_routes, mut control_routes) = agent_callbacks::routes(&entry.core)?;
+    control_routes.extend(ROUTES);
     let api = Router::new()
-        .route("/status", get(status::status))
+        .route(STATUS.path, get(status::status))
+        .route(STATUS_QUEUE.path, get(status::queue))
         .route("/providers", get(system::lists))
         .route("/drawings/{reference}", get(diagrams::read))
-        .route("/control/review", post(control::review))
+        .route(REVIEW.path, post(control::review))
         .route(
-            "/control/ack",
-            post(control::ack).layer(DefaultBodyLimit::max(160 * 1024)),
+            ACK.path,
+            post(control::ack).layer(DefaultBodyLimit::max(ACK.body_limit)),
         )
         .route("/settings", get(settings::read).put(settings::save))
         .route("/settings/test", post(settings::test))
@@ -47,8 +54,8 @@ pub(crate) fn router(
         .route("/queue", get(queue::queue))
         .route("/queue/sync", get(queue::sync))
         .route("/queue/sprints", post(queue::load_sprints))
-        .route("/queue/refresh", post(queue::start_refresh))
-        .route("/queue/refresh/{refresh_id}", get(queue::refresh_status))
+        .route(REFRESH.path, post(queue::start_refresh))
+        .route(REFRESH_STATUS.path, get(queue::refresh_status))
         .route("/tracking", post(queue::track))
         .route("/tickets/{key}", get(queue::ticket))
         .route("/reviews/resolve", get(queue::resolve))
@@ -122,7 +129,7 @@ pub(crate) fn router(
         .merge(routes::routes())
         .merge(system::routes())
         .merge(transcripts::routes())
-        .merge(agent_callbacks::routes(&entry.core)?)
+        .merge(agent_routes)
         .route(
             "/runs/{run_id}/sessions/{session_key}/history/page",
             get(transcripts::page),
@@ -168,6 +175,13 @@ pub(crate) fn router(
         .layer(middleware::from_fn_with_state(
             entry.startup.clone(),
             starting,
+        ))
+        .layer(middleware::from_fn_with_state(
+            Arc::new(Signing {
+                entry: entry.clone(),
+                routes: control_routes,
+            }),
+            signing,
         ))
         .with_state(entry))
 }

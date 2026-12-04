@@ -18,6 +18,7 @@ use reviewq_daemon::endpoint::{
 use reviewq_daemon::runtime_settings;
 use reviewq_platform::browser;
 use reviewq_protocol::api::queue::{RefreshReceipt, RefreshState};
+use reviewq_protocol::control::{ControlRoute, REFRESH, REFRESH_STATUS, STATUS, STATUS_QUEUE};
 use reviewq_protocol::ids::{ResourceId, SessionKey};
 use reviewq_protocol::reply::Success;
 use reviewq_utils::text::with_full_stop;
@@ -30,6 +31,15 @@ use crate::cli::Open;
 use crate::install;
 
 mod connect;
+
+/// The longest a command sends a request again after a busy refusal.
+const RETRY_WITHIN: Duration = Duration::from_secs(30);
+/// The first pause before a request is sent again.
+const FIRST_PAUSE: Duration = Duration::from_millis(125);
+/// The longest pause before a request is sent again.
+const LONGEST_PAUSE: Duration = Duration::from_secs(2);
+/// A reply that is not this installation's service instance's.
+const OTHER_INSTANCE: &str = "Service response identifies a different instance.";
 
 type Failure = Box<dyn std::error::Error + Send + Sync>;
 
@@ -56,16 +66,13 @@ impl DaemonClient for Daemon {
         })
     }
 
-    fn control_get(&self, path: &'static str) -> BoxFuture<'_, Result<Vec<u8>, Failure>> {
+    fn control_get(
+        &self,
+        path: &'static str,
+        reply_limit: usize,
+    ) -> BoxFuture<'_, Result<Vec<u8>, Failure>> {
         Box::pin(async move {
-            signed(
-                &client()?,
-                self.0.control(),
-                "GET",
-                &format!("/api/v1{path}"),
-                b"",
-            )
-            .await
+            signed(&client()?, self.0.control(), "GET", path, b"", reply_limit).await
         })
     }
 
@@ -89,8 +96,12 @@ impl DaemonClient for DataDir {
         Box::pin(async move { self.daemon()?.post(request).await })
     }
 
-    fn control_get(&self, path: &'static str) -> BoxFuture<'_, Result<Vec<u8>, Failure>> {
-        Box::pin(async move { self.daemon()?.control_get(path).await })
+    fn control_get(
+        &self,
+        path: &'static str,
+        reply_limit: usize,
+    ) -> BoxFuture<'_, Result<Vec<u8>, Failure>> {
+        Box::pin(async move { self.daemon()?.control_get(path, reply_limit).await })
     }
 
     fn browser_address(&self) -> Result<String, Failure> {
@@ -177,14 +188,53 @@ impl ReplyError {
     }
 }
 
-/// A request the service refused, with the error code it answered, so a caller can say what
-/// the code means for its own operation.
-#[derive(Debug)]
-pub(crate) struct Refused(pub(crate) String);
+/// A request the service refused in a signed reply: its error code, its sentence, which is the
+/// text a person reads, and whether the same request can succeed later.
+#[derive(Debug, Deserialize)]
+pub(crate) struct Refused {
+    code: String,
+    message: String,
+    retryable: bool,
+}
+
+impl Refused {
+    /// Whether `error` is a signed refusal that sending the request again cannot change.
+    pub(crate) fn is_final(error: &Failure) -> bool {
+        error
+            .downcast_ref::<Self>()
+            .is_some_and(|refused| !refused.retryable)
+    }
+
+    /// Whether `error` is a signed refusal the same request gets past a moment later: a busy
+    /// service, marked retryable. An unavailable part is not sent again, since it may last.
+    fn is_busy(error: &Failure) -> bool {
+        error
+            .downcast_ref::<Self>()
+            .is_some_and(|refused| refused.retryable && refused.code == "busy")
+    }
+
+    /// The refusal in the signed failure body `bytes`, when it is one.
+    fn read(bytes: &[u8]) -> Option<Self> {
+        #[derive(Deserialize)]
+        struct Body {
+            error: Refused,
+        }
+        let refused = serde_json::from_slice::<Body>(bytes).ok()?.error;
+        let known = !refused.code.is_empty()
+            && refused.code.len() <= 64
+            && refused
+                .code
+                .bytes()
+                .all(|byte| byte.is_ascii_lowercase() || byte == b'_')
+            && !refused.message.is_empty()
+            && !refused.message.chars().any(char::is_control);
+        known.then_some(refused)
+    }
+}
 
 impl std::fmt::Display for Refused {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(formatter, "ReviewQ returned {}.", self.0)
+        formatter.write_str(&self.message)
     }
 }
 
@@ -238,7 +288,7 @@ pub(crate) async fn bridge_as(
     headers: reqwest::header::HeaderMap,
 ) -> Result<reqwest::Response, Failure> {
     let control = endpoint.control();
-    let status = signed(client, control, "GET", "/api/v1/status", b"").await?;
+    let status = call(client, control, STATUS).await?;
     verify_ready(control, &status)?;
     let request = client
         .post(format!("http://{}{path}", control.bridge_address()))
@@ -249,6 +299,9 @@ pub(crate) async fn bridge_as(
     connect::send(client, control, request).await
 }
 
+/// Prints the service's status as one line: which service runs, whether it is ready and the
+/// queue's part, read together. When the queue's part fails, the rest is printed, and the
+/// failure is the command's.
 pub(crate) async fn status(data_dir: &Path) -> Result<(), Failure> {
     let path = runtime_settings::config_path(data_dir, false);
     if !has_descriptor(data_dir)? {
@@ -260,36 +313,61 @@ pub(crate) async fn status(data_dir: &Path) -> Result<(), Failure> {
     }
     let endpoint = read_endpoint(data_dir)?;
     let endpoint = endpoint.control();
-    let body = signed(&client()?, endpoint, "GET", "/api/v1/status", b"").await?;
+    let client = client()?;
+    let (body, queue) = tokio::join!(
+        call(&client, endpoint, STATUS),
+        call(&client, endpoint, STATUS_QUEUE)
+    );
+    let body = body?;
     verify_service(endpoint, &body)?;
     let mut status: serde_json::Value = serde_json::from_slice(&body)?;
+    let failure = match queue {
+        Ok(queue) => {
+            let queue: serde_json::Value = serde_json::from_slice(&queue)?;
+            if let (Some(data), Some(part)) =
+                (status["data"].as_object_mut(), queue["data"].as_object())
+            {
+                data.extend(part.clone());
+            }
+            status["cursor"] = queue["cursor"].clone();
+            None
+        }
+        Err(failure) => Some(failure),
+    };
     status["data"]["runtimeConfig"] = serde_json::to_value(path)?;
     println!("{status}");
-    Ok(())
+    failure.map_or(Ok(()), Err)
 }
 
 pub(crate) async fn refresh(data_dir: &Path) -> Result<(), Failure> {
     let endpoint = read_endpoint(data_dir)?;
     let endpoint = endpoint.control();
     let client = client()?;
-    let body = signed(&client, endpoint, "GET", "/api/v1/status", b"").await?;
+    let body = call(&client, endpoint, STATUS).await?;
     verify_ready(endpoint, &body)?;
-    let mut bytes = signed(&client, endpoint, "POST", "/api/v1/queue/refresh", b"").await?;
+    let mut bytes = call(&client, endpoint, REFRESH).await?;
     let mut receipt = serde_json::from_slice::<Success<RefreshReceipt>>(&bytes)?.data;
     let id = receipt.refresh_id;
-    let path = format!("/api/v1/queue/refresh/{}", id.get());
+    let path = format!("/queue/refresh/{}", id.get());
     let deadline = tokio::time::Instant::now() + Duration::from_secs(180);
     while receipt.state == RefreshState::Running && tokio::time::Instant::now() < deadline {
         tokio::time::sleep(Duration::from_millis(750)).await;
-        bytes = signed(&client, endpoint, "GET", &path, b"")
-            .await
-            .map_err(|error| {
-                format!(
-                    "{} Read refresh {} to inspect the recorded outcome.",
-                    with_full_stop(&error.to_string()),
-                    id.get()
-                )
-            })?;
+        bytes = signed(
+            &client,
+            endpoint,
+            REFRESH_STATUS.method,
+            &path,
+            b"",
+            REFRESH_STATUS.reply_limit,
+        )
+        .await
+        .map_err(|error| {
+            format!(
+                "{} Read refresh {} to inspect the recorded outcome.",
+                with_full_stop(&error.to_string()),
+                id.get()
+            )
+        })?;
         receipt = serde_json::from_slice::<Success<RefreshReceipt>>(&bytes)?.data;
         if receipt.refresh_id != id {
             return Err("The service returned a different refresh ID.".into());
@@ -306,7 +384,7 @@ pub(crate) async fn open(data_dir: &Path, options: Open) -> Result<(), Failure> 
     let endpoint = read_endpoint(data_dir)?;
     let endpoint = endpoint.control();
     let client = client()?;
-    let status = signed(&client, endpoint, "GET", "/api/v1/status", b"").await?;
+    let status = call(&client, endpoint, STATUS).await?;
     verify_ready(endpoint, &status)?;
     let url = reqwest::Url::parse(&format!("http://{}/", endpoint.browser()))?;
     if options.print_url {
@@ -319,43 +397,90 @@ pub(crate) async fn open(data_dir: &Path, options: Open) -> Result<(), Failure> 
     Ok(())
 }
 
-/// Sends a signed control request to the ready service of the data directory `data_dir` and
-/// prints its reply, read up to `limit` bytes.
+/// Sends each of `bodies` in order to the control route `route` of the ready service of the
+/// data directory `data_dir`, and prints each reply. Stops at the first failure, which is the
+/// command's, so nothing after it is sent.
 pub(crate) async fn request(
     data_dir: &Path,
-    path: &str,
-    body: &[u8],
-    limit: usize,
+    route: ControlRoute,
+    bodies: impl IntoIterator<Item = Vec<u8>>,
 ) -> Result<(), Failure> {
     let endpoint = read_endpoint(data_dir)?;
     let endpoint = endpoint.control();
     let client = client()?;
-    let status = signed(&client, endpoint, "GET", "/api/v1/status", b"").await?;
+    let status = call(&client, endpoint, STATUS).await?;
     verify_ready(endpoint, &status)?;
-    let response = signed_limit(&client, endpoint, "POST", path, body, limit).await?;
-    println!("{}", String::from_utf8(response)?);
+    for body in bodies {
+        let response = signed(
+            &client,
+            endpoint,
+            route.method,
+            route.path,
+            &body,
+            route.reply_limit,
+        )
+        .await?;
+        println!("{}", String::from_utf8(response)?);
+    }
     Ok(())
 }
 
+/// One signed request with no body to the control route `route`, as `signed` sends it.
+pub(crate) async fn call(
+    client: &Client,
+    endpoint: &ControlEndpoint,
+    route: ControlRoute,
+) -> Result<Vec<u8>, Failure> {
+    signed(
+        client,
+        endpoint,
+        route.method,
+        route.path,
+        b"",
+        route.reply_limit,
+    )
+    .await
+}
+
+/// A signed request to the path `path` under `/api/v1`, as `signed_once` sends it, sent again
+/// after a busy refusal the service marks retryable, at pauses of `FIRST_PAUSE` doubling to
+/// `LONGEST_PAUSE`, until `RETRY_WITHIN` is spent; then the last refusal.
 pub(crate) async fn signed(
     client: &Client,
     endpoint: &ControlEndpoint,
     method: &str,
-    target: &str,
-    body: &[u8],
-) -> Result<Vec<u8>, Failure> {
-    signed_limit(client, endpoint, method, target, body, 8192).await
-}
-
-pub(crate) async fn signed_limit(
-    client: &Client,
-    endpoint: &ControlEndpoint,
-    method: &str,
-    target: &str,
+    path: &str,
     body: &[u8],
     limit: usize,
 ) -> Result<Vec<u8>, Failure> {
-    let proof = endpoint.sign(method, target, body)?;
+    let deadline = tokio::time::Instant::now() + RETRY_WITHIN;
+    let mut pause = FIRST_PAUSE;
+    loop {
+        match signed_once(client, endpoint, method, path, body, limit).await {
+            Err(error)
+                if Refused::is_busy(&error) && tokio::time::Instant::now() + pause < deadline =>
+            {
+                tokio::time::sleep(pause).await;
+                pause = (pause * 2).min(LONGEST_PAUSE);
+            }
+            result => return result,
+        }
+    }
+}
+
+/// One signed request to the path `path` under `/api/v1`, its reply read up to `limit` bytes.
+/// The reply's signature is checked before anything else of it: a reply this service did not
+/// sign fails as another instance's. A signed failure fails as `Refused`.
+pub(crate) async fn signed_once(
+    client: &Client,
+    endpoint: &ControlEndpoint,
+    method: &str,
+    path: &str,
+    body: &[u8],
+    limit: usize,
+) -> Result<Vec<u8>, Failure> {
+    let target = format!("/api/v1{path}");
+    let proof = endpoint.sign(method, &target, body)?;
     let mut request = client
         .request(
             method.parse()?,
@@ -371,20 +496,14 @@ pub(crate) async fn signed_limit(
     let status = response.status();
     let headers = response.headers().clone();
     let bytes = bounded(response, limit).await?;
-    endpoint.verify_response(&proof, status.as_u16(), &headers, &bytes)?;
+    endpoint
+        .verify_response(&proof, status.as_u16(), &headers, &bytes)
+        .map_err(|_| OTHER_INSTANCE)?;
     if !status.is_success() {
-        if let Ok(failure) = serde_json::from_slice::<serde_json::Value>(&bytes)
-            && let Some(code) = failure
-                .pointer("/error/code")
-                .and_then(serde_json::Value::as_str)
-            && code.len() <= 64
-            && code
-                .bytes()
-                .all(|byte| byte.is_ascii_lowercase() || byte == b'_')
-        {
-            return Err(Refused(code.to_owned()).into());
-        }
-        return Err("ReviewQ rejected the operation.".into());
+        return Err(match Refused::read(&bytes) {
+            Some(refused) => refused.into(),
+            None => "ReviewQ rejected the operation.".into(),
+        });
     }
     Ok(bytes)
 }
@@ -406,7 +525,7 @@ pub(crate) fn verify_service(
         || ready.browser != endpoint.browser().to_string()
         || ready.bridge_address != endpoint.bridge_address().to_string()
     {
-        return Err("Service response identifies a different instance.".into());
+        return Err(OTHER_INSTANCE.into());
     }
     Ok(ready.state)
 }

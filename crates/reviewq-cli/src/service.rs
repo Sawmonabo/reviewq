@@ -5,13 +5,18 @@ use reviewq_daemon::runtime_settings;
 use reviewq_platform::desktop::{DesktopOutcome, notify_send_arguments};
 use reviewq_platform::folders::find_executable;
 use reviewq_platform::{process::run_command, systemd};
+use reviewq_protocol::control::{STATUS, STATUS_QUEUE};
 use reviewq_utils::text::with_full_stop;
 use tokio::process::Command;
 
+use crate::cli::Open;
+use crate::client::{self, Refused};
 use crate::install::{self, Failure, folders::Folders, unit};
-use crate::{cli::Open, client};
 
 pub(crate) const UNIT: &str = "reviewq.service";
+/// What a wait for the service says when it ends without the service ready.
+const NOT_READY: &str =
+    "ReviewQ did not become ready in 15 seconds. Run `reviewq logs` to see why.";
 /// The start door's socket unit. Each connection to it starts one `reviewq start-door`.
 pub(crate) const START_SOCKET: &str = "reviewq-start.socket";
 /// Every running start door connection.
@@ -53,27 +58,52 @@ pub(crate) async fn ready(
             && let Ok(endpoint) =
                 read_endpoint_with_build::<ControlEndpoint>(&paths.data_dir, digest)
         {
-            let status = client::signed(&client, &endpoint, "GET", "/api/v1/status", b"");
-            if let Ok(Ok(bytes)) = tokio::time::timeout_at(deadline, status).await {
-                let ready = client::verify_service(&endpoint, &bytes)?;
-                let identity = endpoint.identity().clone();
-                let confirmed = match check {
-                    StartupCheck::Identity => true,
-                    StartupCheck::Recovered => ready.recovery_complete,
-                    StartupCheck::Operational => ready.ready,
-                };
-                if confirmed {
-                    return Ok(identity);
+            let status = client::signed_once(
+                &client,
+                &endpoint,
+                STATUS.method,
+                STATUS.path,
+                b"",
+                STATUS.reply_limit,
+            );
+            match tokio::time::timeout_at(deadline, status).await {
+                Ok(Ok(bytes)) => {
+                    let ready = client::verify_service(&endpoint, &bytes)?;
+                    let identity = endpoint.identity().clone();
+                    let confirmed = match check {
+                        StartupCheck::Identity => true,
+                        StartupCheck::Recovered => ready.recovery_complete,
+                        StartupCheck::Operational => ready.ready,
+                    };
+                    if confirmed {
+                        return Ok(identity);
+                    }
                 }
+                // The service answered, and its answer does not change by waiting.
+                Ok(Err(error)) if Refused::is_final(&error) => return Err(error),
+                // No answer yet, an answer to send again, or another program's.
+                Ok(Err(_)) | Err(_) => {}
             }
         }
         if tokio::time::Instant::now() >= deadline {
-            return Err(
-                "ReviewQ did not become ready in 15 seconds. Run `reviewq logs` to see why.".into(),
-            );
+            return Err(NOT_READY.into());
         }
         tokio::time::sleep(Duration::from_millis(125)).await;
     }
+}
+
+/// One signed read of the queue's part of the status from the service of the build `digest`,
+/// so a build that cannot read the saved queue or open the saved source settings counts as a
+/// start that failed, with the service's sentence. A refusal the service marks retryable is
+/// sent again, within 15 seconds.
+pub(crate) async fn readable(paths: &Folders, digest: &str) -> Result<(), Failure> {
+    let endpoint = read_endpoint_with_build::<ControlEndpoint>(&paths.data_dir, digest)?;
+    let client = client::client()?;
+    let read = client::call(&client, &endpoint, STATUS_QUEUE);
+    tokio::time::timeout(Duration::from_secs(15), read)
+        .await
+        .map_err(|_| NOT_READY)??;
+    Ok(())
 }
 
 pub(crate) async fn operate(start: bool) -> Result<(), Failure> {

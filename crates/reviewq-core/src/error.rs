@@ -2,15 +2,23 @@
 
 use std::borrow::Cow;
 use std::fmt::{self, Display, Formatter};
-use std::time::Duration;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use reviewq_protocol::ids::ProviderId;
 use reviewq_protocol::labelled::UnknownValue;
 use reviewq_protocol::reply::{ErrorBody, ErrorCode};
 use reviewq_protocol::tools::field_errors::FieldError;
 use reviewq_utils::WaitError;
+use reviewq_utils::text::with_full_stop;
 
 use crate::providers::ProviderTexts;
+
+/// Store failures with the same reason less than this apart are one episode, logged once.
+const EPISODE: Duration = Duration::from_secs(60);
+
+/// The reason of the last store failure turned into `Internal`, and when it came.
+static LAST_STORE_FAILURE: Mutex<Option<(String, Instant)>> = Mutex::new(None);
 
 /// Core's error. Transport turns it into a reply: the status follows from [`Error::code`]
 /// alone, and a provider's wait becomes the Retry-After header.
@@ -199,7 +207,7 @@ impl From<rusqlite::Error> for Error {
             Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked) => {
                 Self::Busy
             }
-            _ => Self::Internal,
+            _ => internal(&error),
         }
     }
 }
@@ -217,7 +225,7 @@ impl From<reviewq_store::Error> for Error {
             reviewq_store::Error::Path { .. }
             | reviewq_store::Error::OtherBuild(_)
             | reviewq_store::Error::Internal
-            | reviewq_store::Error::Io(_) => Self::Internal,
+            | reviewq_store::Error::Io(_) => internal(&error),
         }
     }
 }
@@ -344,4 +352,22 @@ pub fn in_words(wait: Duration) -> String {
         2..120 => format!("in about {minutes} minutes"),
         _ => format!("in about {} hours", (minutes + 30) / 60),
     }
+}
+
+/// `Internal` for a store failure, whose own reason goes to standard error, which the service's
+/// log keeps: for the first failure, for a failure whose reason differs from the last one, and
+/// for one more than `EPISODE` after the last one.
+fn internal(reason: &dyn Display) -> Error {
+    let reason = reason.to_string();
+    let now = Instant::now();
+    if let Ok(mut last) = LAST_STORE_FAILURE.lock() {
+        let same_episode = last
+            .as_ref()
+            .is_some_and(|(previous, at)| *previous == reason && now.duration_since(*at) < EPISODE);
+        if !same_episode {
+            eprintln!("{}", with_full_stop(&reason));
+        }
+        *last = Some((reason, now));
+    }
+    Error::Internal
 }

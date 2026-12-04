@@ -186,12 +186,17 @@ impl AgentInterrupts for AbsentPart {
         Box::pin(async { Err(Error::Unavailable) })
     }
 
-    fn interrupt(&self, _: InterruptGuard) -> BoxFuture<'_, Result<InterruptState, Error>> {
+    fn interrupt(&self, _: InterruptGuard) -> BoxFuture<'_, Result<Option<InterruptState>, Error>> {
         Box::pin(async { Err(Error::Unavailable) })
     }
 
-    fn observe_interrupt(&self, _: InterruptClaim) -> BoxFuture<'_, Result<bool, Error>> {
-        Box::pin(async { Err(Error::Unavailable) })
+    /// No agent is here to hold the turn, so its stop ends `rejected`.
+    fn settle_interrupt(
+        &self,
+        _: InterruptClaim,
+        _: TranscriptSession,
+    ) -> BoxFuture<'_, Result<Option<InterruptState>, Error>> {
+        Box::pin(async { Ok(Some(InterruptState::Rejected)) })
     }
 }
 

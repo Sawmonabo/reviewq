@@ -92,7 +92,7 @@ pub(crate) enum Command {
     /// Mark only the named notification receipts as read.
     #[command(display_order = 12)]
     Ack {
-        #[arg(required = true, num_args = 1..=2000)]
+        #[arg(required = true, num_args = 1..)]
         ids: Vec<NotificationId>,
     },
     /// Record or reconcile publication intent for the current registered lead.

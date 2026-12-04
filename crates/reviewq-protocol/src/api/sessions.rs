@@ -87,9 +87,7 @@ impl RecoveryState {
 labelled!(
     InterruptOutcome {
         Interrupted => "interrupted",
-        Deferred => "deferred",
         Rejected => "rejected",
-        Uncertain => "uncertain",
     }
 );
 

@@ -249,7 +249,6 @@ impl Core {
     /// not. Answers it left submitting stay so, for the settling task's one read.
     pub async fn recover_on_start(&self) -> Result<(), Error> {
         self.store().write(|tx| {
-            tx.execute("UPDATE interrupts SET state='uncertain' WHERE state='reserved'",[])?;
             let recovered = tx.execute(
                 "UPDATE outbox SET due_at_ms=min(due_at_ms, ?1), claim_kind=NULL
                  WHERE claim_kind IS NOT NULL AND delivery_id NOT IN (SELECT delivery_id FROM polling_leases WHERE state IN ('offered','authorized'))",

@@ -15,7 +15,7 @@ pub(crate) const MAX_CONTROL_AGE: u64 = 15;
 pub(crate) const INSTANCE: &str = "x-reviewq-instance";
 const NONCE: &str = "x-reviewq-nonce";
 const ISSUED: &str = "x-reviewq-issued";
-const PROOF: &str = "x-reviewq-control";
+pub(crate) const PROOF: &str = "x-reviewq-control";
 pub(crate) const BRIDGE: &str = "x-reviewq-bridge";
 
 type HmacSha256 = Hmac<Sha256>;

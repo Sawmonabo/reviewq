@@ -86,9 +86,10 @@ impl AgentProvider for Claude {
     }
 
     fn interrupts(&self) -> &dyn AgentInterrupts {
-        match self.cli.as_ref() {
-            Some(cli) => cli,
-            None => &AbsentPart,
+        if self.cli.is_some() {
+            self
+        } else {
+            &AbsentPart
         }
     }
 

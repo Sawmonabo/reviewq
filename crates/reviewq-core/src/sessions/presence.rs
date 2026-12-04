@@ -22,8 +22,7 @@
 //! `reviewq_presence_gone(seen_at_ms)`, and a display shows the stored state while
 //! `NOT reviewq_presence_gone(seen_at_ms)`. Each answers NULL for a missing report time.
 
-use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::sync::Arc;
 
 use futures_util::future::BoxFuture;
 use reviewq_protocol::api::notifications::NotificationKind;
@@ -31,7 +30,6 @@ use reviewq_protocol::events::ResourceKey;
 use reviewq_protocol::ids::{InputId, NotificationId, RunId, SessionKey, TurnId};
 use reviewq_store::WriteTransaction;
 use reviewq_utils::clock::unix_millis;
-use rusqlite::functions::FunctionFlags;
 use rusqlite::{Connection, OptionalExtension, params};
 
 pub use facts::{PresenceGeneration, ProofFacts, StoredPresence, proof_facts, stored_presence};
@@ -43,6 +41,7 @@ use crate::providers::agents::identity::SessionTarget;
 use crate::providers::agents::provider::AgentProvider;
 use crate::providers::agents::services::{AgentStore, Presence};
 use crate::queue;
+use crate::sessions::interrupt::{self, InterruptClaim, InterruptGuard, StopKey, StopReport};
 use crate::sessions::linking::{allow_target, ensure_lead};
 use crate::sessions::session_state::{activity_columns, record_session_state};
 use crate::sessions::turns::record_turn;
@@ -51,90 +50,7 @@ use crate::{Core, Error};
 use facts::{OpenPresences, open_presences};
 
 mod facts;
-
-/// How long a presence may stay silent before it counts as gone.
-pub(crate) const SILENCE: Duration = Duration::from_secs(30);
-/// How long ReviewQ watches without a break before silence counts: the 30 seconds a presence
-/// may stay silent, and one more of its 5-second reports.
-const WATCH_BEFORE_SILENCE_COUNTS: Duration = Duration::from_secs(35);
-/// How far the wall clock may move apart from elapsed time between two reads. More means the
-/// machine slept or the clock was set, and stored report times say nothing yet.
-const CLOCK_TOLERANCE: Duration = Duration::from_secs(5);
-/// How often ReviewQ reads the watch at least, from its periodic tick. Readings further apart
-/// than this and the tolerance mean ReviewQ was not running.
-pub const WATCH_TICK: Duration = Duration::from_secs(10);
-
-/// Since when ReviewQ has watched presences without a break. One per open store.
-pub(crate) struct PresenceWatch(Mutex<Watch>);
-
-impl PresenceWatch {
-    /// A watch that begins now, as ReviewQ opens its store.
-    pub(crate) fn start() -> Self {
-        let now = Instant::now();
-        Self(Mutex::new(Watch {
-            since: now,
-            read: (now, SystemTime::now()),
-        }))
-    }
-
-    /// The wall-clock time in Unix milliseconds, and whether the watch has run long enough
-    /// for silence to count. Starts the watch again when the wall clock and elapsed time moved
-    /// apart since the last read, or when that read is longer ago than a tick allows.
-    pub(crate) fn now(&self) -> (i64, bool) {
-        let now = (Instant::now(), SystemTime::now());
-        let mut watch = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        let elapsed = now.0.duration_since(watch.read.0);
-        let apart = match now.1.duration_since(watch.read.1) {
-            Ok(wall) => wall.abs_diff(elapsed),
-            Err(backwards) => backwards.duration() + elapsed,
-        };
-        if apart > CLOCK_TOLERANCE || elapsed > WATCH_TICK + CLOCK_TOLERANCE {
-            watch.since = now.0;
-        }
-        watch.read = now;
-        let established = now.0.duration_since(watch.since) >= WATCH_BEFORE_SILENCE_COUNTS;
-        let wall = now.1.duration_since(UNIX_EPOCH).unwrap_or_default();
-        (millis(wall), established)
-    }
-
-    /// As if ReviewQ had watched without a break for as long as silence needs to count.
-    #[cfg(test)]
-    pub(crate) fn watched_long_enough(&self) {
-        let mut watch = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        let now = Instant::now();
-        watch.since = now
-            .checked_sub(WATCH_BEFORE_SILENCE_COUNTS)
-            .unwrap_or(watch.since);
-        watch.read = (now, SystemTime::now());
-    }
-
-    /// As if ReviewQ had been stopped for `gap` since the last reading, which moves both clocks.
-    #[cfg(test)]
-    pub(crate) fn stopped_for(&self, gap: Duration) {
-        let mut watch = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        let (elapsed, wall) = watch.read;
-        watch.read = (elapsed.checked_sub(gap).unwrap_or(elapsed), wall - gap);
-    }
-
-    /// The state of a presence that last reported at `seen`, now.
-    fn state(&self, seen: i64) -> PresenceState {
-        let (wall, established) = self.now();
-        presence_state(seen, established, wall)
-    }
-}
-
-struct Watch {
-    since: Instant,
-    read: (Instant, SystemTime),
-}
-
-/// Whether a session's agent is there, as its last report and the watch tell.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum PresenceState {
-    Live,
-    Unknown,
-    Gone,
-}
+pub(crate) mod watch;
 
 /// The agent's half of a write: core runs it inside its own write, after its own reads, so
 /// both commit or neither does, and an error from it fails the whole write. `I` is what core
@@ -163,10 +79,18 @@ pub struct PresenceReport {
     pub latest_prompt_turn: Option<TurnId>,
     pub model: Option<String>,
     pub effort: Option<String>,
+    /// The plugin's report on a stop it was named, which it repeats until a reply no longer
+    /// names that stop.
+    pub stop: Option<StopReport>,
 }
 
 pub struct PresenceReply {
     pub label: String,
+    /// The open stop this presence is named, which its plugin stops, with the guard an agent
+    /// sends its own stop again with.
+    pub interrupt: Option<InterruptGuard>,
+    /// The report refused the named stop: the plugin could not stop the turn itself.
+    pub refused: bool,
 }
 
 /// The agent's own steps of a presence report, which core runs inside the report's write in
@@ -230,6 +154,22 @@ pub enum PermissionChange {
     Bound,
 }
 
+/// What a report's write gives: the reply, or the report's refusal; the stops it marked over,
+/// which go to the settling task once it commits; and whether the session still has an open
+/// stop of an agent launched as a job, as far as the write read.
+struct Reported {
+    reply: Result<Snapshot<StoredReply>, Error>,
+    marked: Vec<StopKey>,
+    open: bool,
+}
+
+/// The reply a report's write answers.
+struct StoredReply {
+    label: String,
+    interrupt: Option<InterruptClaim>,
+    refused: bool,
+}
+
 impl Sessions<'_> {
     /// Stores each presence that counts as gone by silence as ended, as an agent that reports
     /// disconnecting is, and announces each change; then each agent that reports presence
@@ -249,20 +189,23 @@ impl Sessions<'_> {
             .collect();
         let OpenPresences { silent, not_gone } = core.store().read(|db| open_presences(db)).await?;
         if !silent.is_empty() {
-            core.store()
+            let marked = core
+                .store()
                 .write(move |tx| {
+                    let mut marked = Vec::new();
                     for presence in &silent {
-                        store_ended(
+                        marked.extend(store_ended(
                             tx,
                             &presence.run,
                             &presence.session,
                             &presence.generation,
                             true,
-                        )?;
+                        )?);
                     }
-                    Ok::<_, Error>(())
+                    Ok::<_, Error>(marked)
                 })
                 .await?;
+            core.settle_marked_stops(marked);
         }
         if not_gone.is_empty() {
             return Ok(());
@@ -287,8 +230,21 @@ impl Presence for Core {
         write: AgentWrite<()>,
     ) -> BoxFuture<'_, Result<(), Error>> {
         Box::pin(async move {
+            // A session with no open stop runs no statement for stops.
+            let open = self.0.sessions.stops.holds(lead.session_key());
             self.store()
-                .write(move |tx| record_turn(tx, &lead, result, write))
+                .write(move |tx| {
+                    let finished = open.then(|| (result.generation.clone(), result.turn.clone()));
+                    let normal = result.normal;
+                    record_turn(tx, &lead, result, write)?;
+                    // A turn that finished by itself was not stopped.
+                    match finished {
+                        Some((generation, turn)) if normal => {
+                            interrupt::end_finished_turn(tx, &lead, &generation, &turn)
+                        }
+                        _ => Ok(()),
+                    }
+                })
                 .await
         })
     }
@@ -332,25 +288,25 @@ impl Presence for Core {
 
     fn end(&self, presence: PresenceGeneration) -> BoxFuture<'_, Result<(), Error>> {
         Box::pin(async move {
-            self.store()
+            let marked = self
+                .store()
                 .write(move |tx| {
-                    store_ended(
-                        tx,
-                        &presence.run,
-                        &presence.session,
-                        &presence.generation,
-                        false,
-                    )
+                    process_proved_gone(tx, &presence.run, &presence.session, &presence.generation)
                 })
-                .await
+                .await?;
+            self.settle_marked_stops(marked);
+            Ok(())
         })
     }
 
     fn event(&self, lead: LeadTarget, event: PresenceEvent) -> BoxFuture<'_, Result<(), Error>> {
         Box::pin(async move {
-            self.store()
+            let marked = self
+                .store()
                 .write(move |tx| record_event(tx, lead, event))
-                .await
+                .await?;
+            self.settle_marked_stops(marked);
+            Ok(())
         })
     }
 
@@ -381,9 +337,31 @@ impl Presence for Core {
                 .descriptor()
                 .capabilities
                 .reports_presence;
-            self.store()
-                .write(move |tx| heartbeat(tx, lead, reports_presence, report, steps))
-                .await?
+            let stops = &self.0.sessions.stops;
+            let session = lead.session_key().clone();
+            // A session with no open stop runs no statement for stops.
+            let open = report.stop.is_some() || stops.holds(&session);
+            let Reported {
+                reply,
+                marked,
+                open,
+            } = self
+                .store()
+                .write(move |tx| heartbeat(tx, lead, reports_presence, report, steps, open))
+                .await?;
+            if !open {
+                stops.remove(&session);
+            }
+            self.settle_marked_stops(marked);
+            let Snapshot { value, cursor } = reply?;
+            Ok(Snapshot {
+                value: PresenceReply {
+                    label: value.label,
+                    interrupt: value.interrupt.map(|claim| self.interrupt_guard(claim)),
+                    refused: value.refused,
+                },
+                cursor,
+            })
         })
     }
 }
@@ -403,38 +381,6 @@ pub(crate) fn presence_unknown(db: &Connection, lead: &LeadTarget) -> Result<boo
 /// A reader that would act on absence waits while it holds.
 pub(crate) fn unknown(seen: &str) -> String {
     format!("(NOT reviewq_presence_live({seen}) AND NOT reviewq_presence_gone({seen}))")
-}
-
-/// The one rule of presence: a report at `seen_at_ms` (0 once ended) at wall-clock time
-/// `now_ms`, with the watch `established` or not.
-pub(crate) fn presence_state(seen_at_ms: i64, established: bool, now_ms: i64) -> PresenceState {
-    if seen_at_ms == 0 {
-        PresenceState::Gone
-    } else if live(seen_at_ms, now_ms) {
-        PresenceState::Live
-    } else if established {
-        PresenceState::Gone
-    } else {
-        PresenceState::Unknown
-    }
-}
-
-/// Registers `reviewq_presence_live(seen_at_ms)` and `reviewq_presence_gone(seen_at_ms)` on
-/// a connection of the store that owns `watch`.
-pub(crate) fn register(db: &Connection, watch: &Arc<PresenceWatch>) -> rusqlite::Result<()> {
-    let flags = FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_INNOCUOUS;
-    let live = Arc::clone(watch);
-    db.create_scalar_function("reviewq_presence_live", 1, flags, move |context| {
-        Ok(context
-            .get::<Option<i64>>(0)?
-            .map(|seen| live.state(seen) == PresenceState::Live))
-    })?;
-    let gone = Arc::clone(watch);
-    db.create_scalar_function("reviewq_presence_gone", 1, flags, move |context| {
-        Ok(context
-            .get::<Option<i64>>(0)?
-            .map(|seen| gone.state(seen) == PresenceState::Gone))
-    })
 }
 
 /// Stores whether a permission prompt waits in `session`, the neutral copy of the agent's
@@ -458,7 +404,8 @@ fn heartbeat(
     reports_presence: bool,
     report: PresenceReport,
     steps: PresenceSteps,
-) -> Result<Result<Snapshot<PresenceReply>, Error>, Error> {
+    open: bool,
+) -> Result<Reported, Error> {
     let db = &**tx;
     let identity = lead.binding().identity();
     if !reports_presence
@@ -476,15 +423,20 @@ fn heartbeat(
     let stored = stored_presence(db, lead.session_key(), report.turn.as_ref(), None)?;
     let generation = stored.as_ref().map(|stored| stored.generation.clone());
     let check = (steps.check)(tx, stored)?;
+    let mut marked = Vec::new();
     // A stored presence whose process is proven dead ends now, and no longer shows. A report
     // of its own generation, as from a helper that outlived the process, is refused; another
     // generation takes the session over at once.
     if check.dead
-        && let Some(generation) = generation
+        && let Some(generation) = &generation
     {
-        store_ended(tx, lead.run_id(), lead.session_key(), &generation, false)?;
-        if generation == report.generation {
-            return Ok(Err(Error::StaleRevision));
+        marked = process_proved_gone(tx, lead.run_id(), lead.session_key(), generation)?;
+        if *generation == report.generation {
+            return Ok(Reported {
+                reply: Err(Error::StaleRevision),
+                marked,
+                open,
+            });
         }
     }
     let (was_connected, binds, proven) = (
@@ -524,6 +476,31 @@ fn heartbeat(
             seen_at_ms: now,
         },
     )?;
+    let (mut interrupt, mut refused, mut open) = (None, false, open);
+    if open {
+        // ReviewQ's own records of the stops of this session: another generation took
+        // it over, so the stops of the one it replaced are over; the report on a stop it was
+        // named; and the turn it runs, which ends its stops of other turns.
+        if let Some(replaced) = generation
+            .as_ref()
+            .filter(|stored| **stored != report.generation)
+        {
+            marked.extend(interrupt::mark_over(
+                tx,
+                lead.run_id(),
+                lead.session_key(),
+                replaced,
+                now,
+            )?);
+        }
+        if let Some(stop) = &report.stop {
+            refused = interrupt::record_stop_report(tx, &lead, &report.generation, stop)?;
+        }
+        if let Some(turn) = &report.turn {
+            interrupt::end_other_turns(tx, &lead, &report.generation, turn)?;
+        }
+        (interrupt, open) = interrupt::named_stop(tx, &lead, &report.generation)?;
+    }
     let db = &**tx;
     set_permission_pending(db, key, presence.permission_pending)?;
     let mut visible = !was_connected;
@@ -591,18 +568,28 @@ fn heartbeat(
         [lead.review_id().as_str()],
         |row| row.get(0),
     )?;
-    Ok(Ok(snapshot(tx, PresenceReply { label })?))
+    Ok(Reported {
+        reply: Ok(snapshot(
+            tx,
+            StoredReply {
+                label,
+                interrupt,
+                refused,
+            },
+        )?),
+        marked,
+        open,
+    })
 }
 
 fn record_event(
     tx: &mut WriteTransaction<'_>,
     lead: LeadTarget,
     event: PresenceEvent,
-) -> Result<(), Error> {
+) -> Result<Vec<StopKey>, Error> {
     ensure_lead(tx, &lead)?;
     if let PresenceEvent::Disconnected { generation } = event {
-        store_ended(tx, lead.run_id(), lead.session_key(), &generation, false)?;
-        return Ok(());
+        return store_ended(tx, lead.run_id(), lead.session_key(), &generation, false);
     }
     // The agent runs this hook as a command from the running session, and a hook that fails
     // is not sent again, so the event shows the session present and is accepted until the
@@ -615,7 +602,7 @@ fn record_event(
         tx,
         &[ResourceKey::History(Some(lead.session_key().clone()))],
     )?;
-    Ok(())
+    Ok(Vec::new())
 }
 
 /// A permission prompt the agent reports. While the presence is live, its stored turn is the
@@ -705,27 +692,55 @@ fn permission_alert(
     )
 }
 
+/// Records that the process of the presence `generation` of `session` in `run` is proved gone:
+/// it stores that presence as ended, as `store_ended` does, and ends `interrupted` each open
+/// stop it held, unless a report already ended it, then announces what changed. Every place
+/// that proves the process gone calls it. Answers the stops written before ReviewQ kept a
+/// generation, which it marks over for the settling task.
+pub(crate) fn process_proved_gone(
+    tx: &mut WriteTransaction<'_>,
+    run: &RunId,
+    session: &SessionKey,
+    generation: &str,
+) -> Result<Vec<StopKey>, Error> {
+    let now = unix_millis().ok_or(Error::Internal)?;
+    let changed = tx.execute(
+        "UPDATE session_presence SET seen_at_ms=0 WHERE session_key=?1 AND generation=?2
+           AND seen_at_ms<>0",
+        params![session.as_str(), generation],
+    )?;
+    let (stopped, marked) = interrupt::end_dead_generation(tx, run, session, generation, now)?;
+    if changed != 0 || stopped {
+        announce(tx, run, session)?;
+    }
+    Ok(marked)
+}
+
 /// Stores `generation` of the presence of `session` as ended, which counts as gone at once,
-/// and announces the change. A presence that said it disconnected is ended as it is; with
-/// `if_silent`, as the tick ends presences that went silent, only while it still counts as
-/// gone, because a report may have landed since the tick read it. The next report of the same
-/// generation makes it live again, and a different generation may take it over at once.
+/// marks over the open stops it held, and announces the change. A presence that said it
+/// disconnected is ended as it is; with `if_silent`, as the tick ends presences that went
+/// silent, only while it still counts as gone, because a report may have landed since the tick
+/// read it. The next report of the same generation makes it live again, and a different
+/// generation may take it over at once. Answers the stops it marked over.
 fn store_ended(
     tx: &mut WriteTransaction<'_>,
     run: &RunId,
     session: &SessionKey,
     generation: &str,
     if_silent: bool,
-) -> Result<(), Error> {
+) -> Result<Vec<StopKey>, Error> {
     let changed = tx.execute(
         "UPDATE session_presence SET seen_at_ms=0 WHERE session_key=?1 AND generation=?2
            AND seen_at_ms<>0 AND (?3=0 OR reviewq_presence_gone(seen_at_ms))",
         params![session.as_str(), generation, if_silent],
     )?;
-    if changed != 0 {
-        announce(tx, run, session)?;
+    if changed == 0 {
+        return Ok(Vec::new());
     }
-    Ok(())
+    let now = unix_millis().ok_or(Error::Internal)?;
+    let marked = interrupt::mark_over(tx, run, session, generation, now)?;
+    announce(tx, run, session)?;
+    Ok(marked)
 }
 
 fn affected(tx: &mut WriteTransaction<'_>, lead: &LeadTarget) -> Result<(), Error> {
@@ -743,14 +758,4 @@ fn announce(tx: &mut WriteTransaction<'_>, run: &RunId, session: &SessionKey) ->
         ],
     )?;
     Ok(())
-}
-
-/// Whether a report at `seen` is live at wall-clock time `wall`.
-fn live(seen: i64, wall: i64) -> bool {
-    seen > wall.saturating_sub(millis(SILENCE))
-        && seen <= wall.saturating_add(millis(CLOCK_TOLERANCE))
-}
-
-fn millis(duration: Duration) -> i64 {
-    i64::try_from(duration.as_millis()).unwrap_or(i64::MAX)
 }

@@ -19,7 +19,7 @@ use crate::providers::claude::plugin_sessions::{
     ClaudeHost, ClaudeQuestionAnswers, claude_answer_digest,
 };
 use crate::providers::claude::routes::{
-    DELIVERY_CHECK, HEARTBEAT, HOOK, QUESTION, QUESTION_FINISHED,
+    DELIVERY_CHECK, HEARTBEAT, HOOK, INTERRUPT, QUESTION, QUESTION_FINISHED,
 };
 
 /// Largest input of the heartbeat, the delivery check, the hook and an action's read-back.
@@ -81,6 +81,7 @@ pub(crate) enum BridgeOperation {
     Hook,
     Question,
     QuestionFinished,
+    Interrupt,
     Action,
     ActionStatus,
     Ledger,
@@ -90,12 +91,13 @@ pub(crate) enum BridgeOperation {
 impl BridgeOperation {
     /// Each operation with its name as `claude-bridge` takes it, in the order the help lists
     /// them.
-    pub(crate) const ALL: [(Self, &'static str); 9] = [
+    pub(crate) const ALL: [(Self, &'static str); 10] = [
         (Self::Heartbeat, "heartbeat"),
         (Self::DeliveryCheck, "delivery-check"),
         (Self::Hook, "hook"),
         (Self::Question, "question"),
         (Self::QuestionFinished, "question-finished"),
+        (Self::Interrupt, "interrupt"),
         (Self::Action, "action"),
         (Self::ActionStatus, "action-status"),
         (Self::Ledger, "ledger"),
@@ -103,8 +105,8 @@ impl BridgeOperation {
     ];
 
     /// The operations' names, in the same order.
-    pub(crate) const NAMES: [&'static str; 9] = {
-        let mut names = [""; 9];
+    pub(crate) const NAMES: [&'static str; 10] = {
+        let mut names = [""; 10];
         let mut index = 0;
         while index < names.len() {
             names[index] = Self::ALL[index].1;
@@ -154,6 +156,7 @@ pub(crate) async fn run_bridge(
         BridgeOperation::Hook => (HOOK, SESSION_INPUT_LIMIT),
         BridgeOperation::Question => (QUESTION, QUESTION_INPUT_LIMIT),
         BridgeOperation::QuestionFinished => (QUESTION_FINISHED, QUESTION_FINISHED_INPUT_LIMIT),
+        BridgeOperation::Interrupt => (INTERRUPT, SESSION_INPUT_LIMIT),
         BridgeOperation::Action => (DECLARE, ACTION_INPUT_LIMIT),
         BridgeOperation::ActionStatus => (RECONCILE, SESSION_INPUT_LIMIT),
     };
@@ -198,12 +201,13 @@ pub(crate) async fn run_bridge(
     }
     let proof = plugin_proof(proof)?;
     let body = serde_json::to_vec(&payload)?;
-    // A held question and an action wait as long as the service takes; every other request
-    // keeps the client's own limit.
+    // A held question, a request held for a stop and an action wait as long as the service
+    // takes; every other request keeps the client's own limit.
     let per_try = match operation {
-        BridgeOperation::Question | BridgeOperation::Action | BridgeOperation::ActionStatus => {
-            RequestLimit::Unbounded
-        }
+        BridgeOperation::Question
+        | BridgeOperation::Interrupt
+        | BridgeOperation::Action
+        | BridgeOperation::ActionStatus => RequestLimit::Unbounded,
         _ => RequestLimit::Client,
     };
     let request = DaemonRequest {

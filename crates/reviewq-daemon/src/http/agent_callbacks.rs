@@ -8,9 +8,8 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use axum::body::Bytes;
-use axum::extract::{DefaultBodyLimit, OriginalUri, State};
-use axum::http::{HeaderMap, StatusCode};
-use axum::response::Response;
+use axum::extract::{DefaultBodyLimit, State};
+use axum::http::HeaderMap;
 use axum::routing::{MethodFilter, MethodRouter, on};
 use axum::{Json, Router};
 use reviewq_core::error::{ProblemKind, ProviderProblem};
@@ -18,12 +17,13 @@ use reviewq_core::providers::agents::routes::{
     Method, Route, RouteAccess, RouteHandler, RouteRequest,
 };
 use reviewq_core::{Core, Error};
+use reviewq_protocol::control::ControlRoute;
 use reviewq_protocol::reply::Success;
 use serde_json::value::RawValue;
 use tokio::time::Instant;
 
 use super::ApiState;
-use super::auth::{Bridge, signed};
+use super::auth::{Bridge, Verified};
 use super::error::ApiError;
 use super::extract::ApiBytes;
 use super::reply::success;
@@ -31,11 +31,12 @@ use super::reply::success;
 /// The body every route accepts at most, unless its own limit is larger.
 const DEFAULT_BODY_LIMIT: usize = 64 * 1024;
 
-/// Each registered agent's routes, in the registry's order. Fails, naming the agent, when a
-/// path is declared twice.
-pub(super) fn routes(core: &Core) -> Result<Router<Arc<ApiState>>, Error> {
+/// Each registered agent's routes, in the registry's order, and the declarations of those the
+/// signed control check admits. Fails, naming the agent, when a path is declared twice.
+pub(super) fn routes(core: &Core) -> Result<(Router<Arc<ApiState>>, Vec<ControlRoute>), Error> {
     let mut paths = HashSet::new();
     let mut router = Router::new();
+    let mut controlled = Vec::new();
     for agent in core.providers()?.agents().iter() {
         for route in agent.provider.routes() {
             if !paths.insert(route.path) {
@@ -46,10 +47,18 @@ pub(super) fn routes(core: &Core) -> Result<Router<Arc<ApiState>>, Error> {
                     retry_after: None,
                 }));
             }
+            if let RouteAccess::Control { reply_limit } = route.access {
+                controlled.push(ControlRoute {
+                    method: route.method.as_str(),
+                    path: route.path,
+                    body_limit: route.body_limit,
+                    reply_limit,
+                });
+            }
             router = router.route(route.path, mount(route));
         }
     }
-    Ok(router)
+    Ok((router, controlled))
 }
 
 /// One route, with its access check, its body limits and its reply.
@@ -72,31 +81,42 @@ fn mount(route: Route) -> MethodRouter<Arc<ApiState>> {
                   bridge: Bridge,
                   headers: HeaderMap,
                   ApiBytes(body): ApiBytes| {
-                bridged(entry, bridge, headers, body, body_limit, handler.clone())
+                answer(
+                    entry,
+                    bridge.arrived,
+                    headers,
+                    body,
+                    body_limit,
+                    handler.clone(),
+                )
             },
         ),
-        RouteAccess::Control => on(
+        RouteAccess::Control { .. } => on(
             filter,
             move |State(entry): State<Arc<ApiState>>,
-                  OriginalUri(uri): OriginalUri,
+                  _: Verified,
                   headers: HeaderMap,
                   ApiBytes(body): ApiBytes| {
-                let handler = handler.clone();
-                async move {
-                    let target = uri.path_and_query().ok_or(Error::InvalidRequest)?.as_str();
-                    controlled(&entry, target, method, headers, body, body_limit, handler).await
-                }
+                answer(
+                    entry,
+                    Instant::now(),
+                    headers,
+                    body,
+                    body_limit,
+                    handler.clone(),
+                )
             },
         ),
     };
     mounted.layer(DefaultBodyLimit::max(body_limit.max(DEFAULT_BODY_LIMIT)))
 }
 
-/// A route the bridge credential admits: the request's body is refused past `limit` before
-/// `handler` runs.
-async fn bridged(
+/// A route its access check admitted, the request having arrived at `arrived`: the request's
+/// body is refused past `limit` before `handler` runs. The signing layer signs the reply of
+/// a control route.
+async fn answer(
     entry: Arc<ApiState>,
-    bridge: Bridge,
+    arrived: Instant,
     headers: HeaderMap,
     body: Bytes,
     limit: usize,
@@ -109,40 +129,8 @@ async fn bridged(
         .handle(RouteRequest {
             headers,
             body,
-            arrived: bridge.arrived,
+            arrived,
         })
         .await?;
     Ok(Json(success(data, entry.committed()?)?))
-}
-
-/// A route the signed control check admits, over its own method, the path and query `target`
-/// and the body; the reply is signed whatever it is.
-async fn controlled(
-    entry: &ApiState,
-    target: &str,
-    method: Method,
-    headers: HeaderMap,
-    body: Bytes,
-    limit: usize,
-    handler: Arc<dyn RouteHandler>,
-) -> Result<Response, ApiError> {
-    let arrived = Instant::now();
-    let proof = entry
-        .auth
-        .control(method.as_str(), target, &headers, &body)?;
-    let result = async {
-        if body.len() > limit {
-            return Err(Error::InvalidRequest);
-        }
-        let data = handler
-            .handle(RouteRequest {
-                headers,
-                body,
-                arrived,
-            })
-            .await?;
-        success(data, entry.committed()?)
-    }
-    .await;
-    signed(entry, &proof, StatusCode::OK, result)
 }
