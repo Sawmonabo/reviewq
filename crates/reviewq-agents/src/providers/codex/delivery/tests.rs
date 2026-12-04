@@ -201,10 +201,10 @@ async fn a_message_in_a_turn_codex_no_longer_holds_ends_and_the_next_is_sent() {
         generation: None,
     };
     let codex = core.providers().unwrap().agents().get(&agent).unwrap();
-    let before = script.turn_reads.load(Ordering::Relaxed);
+    let before = script.seen.turn_reads.load(Ordering::Relaxed);
     let check = codex.provider.interrupts().settle_interrupt(claim, session);
     assert_eq!(check.await.unwrap(), Some(InterruptState::Rejected));
-    assert_eq!(script.turn_reads.load(Ordering::Relaxed) - before, 2);
+    assert_eq!(script.seen.turn_reads.load(Ordering::Relaxed) - before, 2);
 }
 
 /// A `turn/start` whose reply was lost, in a conversation with no end of older turns: the
